@@ -1667,7 +1667,7 @@ fn a_stored_spotify_alarm_rings_the_chime_until_soloist_alarms_are_switched_on()
             name: "Wake up".into(),
         }
     });
-    assert_eq!(h.source_of("bedroom"), Source::Stream);
+    assert_eq!(h.source_of("bedroom"), Source::None);
     let mono = h.mono;
     let out = h.rt.on_alarm_source_failed(
         "wake",
