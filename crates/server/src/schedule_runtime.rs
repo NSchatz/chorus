@@ -814,11 +814,28 @@ impl Runtime {
         now_mono_ns: u64,
         zones: &mut Zones,
     ) -> Vec<Effect> {
+        self.on_input_failed(input, "input-gone", now_mono_ns, zones)
+    }
+
+    /// (ADR 0129's follow-up) An input whose endpoint is still there but
+    /// cannot be played: its start was refused (`input-refused`) or never
+    /// answered (`input-unanswered`). It counts as gone
+    /// ([`Runtime::on_input_gone`]), with `reason` in the log lines, so an
+    /// alarm playing it rings the fallback chime. It is offered again at the
+    /// endpoint's next `source_offer` that changes something, or its next
+    /// session.
+    pub fn on_input_failed(
+        &mut self,
+        input: &InputId,
+        reason: &str,
+        now_mono_ns: u64,
+        zones: &mut Zones,
+    ) -> Vec<Effect> {
         self.connected.retain(|i| i != input);
         self.started.retain(|i| i != input);
         zones.withdraw_input(input);
         if self.playing.iter().any(|p| p.input == *input) {
-            self.end_autoplay(input, "input-gone", zones);
+            self.end_autoplay(input, reason, zones);
         }
         let line_in = Source::LineIn(input.clone());
         let fallback = Source::Chime(FALLBACK_CHIME.name().to_string());
@@ -830,8 +847,9 @@ impl Runtime {
                 }
                 self.ringing[i].source = fallback.clone();
                 let line = format!(
-                    "schedule alarm={} fallback=chime reason=input-gone input={}",
+                    "schedule alarm={} fallback=chime reason={} input={}",
                     self.ringing[i].id,
+                    reason,
                     input.literal()
                 );
                 self.log(line);
@@ -841,8 +859,9 @@ impl Runtime {
             if zones.source(&g.id) == line_in {
                 let _ = zones.set_group_source(&g.id, Source::None);
                 self.log(format!(
-                    "schedule group={} source=none reason=input-gone input={}",
+                    "schedule group={} source=none reason={} input={}",
                     g.id,
+                    reason,
                     input.literal()
                 ));
             }

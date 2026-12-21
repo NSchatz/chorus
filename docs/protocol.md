@@ -933,6 +933,13 @@ Clarified in goal 11 (ADR 0079, the server accepting a line-in):
   One that is not is refused on the server: it sends `stop` and logs `line-in
   refused reason=format-mismatch`, and nothing that input sends is played.
   (Conversion is a follow-up.)
+- (ADR 0282) A start the server sent and that has no `stream_format` within
+  3 s (ASSUMED, on the server's monotonic clock) is treated the same way: the
+  server sends `stop`, logs `line-in unanswered`, and ignores a late
+  `stream_format`. After either, the server takes the input out of its state
+  until the endpoint's next `source_offer` (any, even one with the same
+  signal) or next session; the endpoint's own refusal above sends nothing, so
+  it reaches the server as this bound.
 - The server plays an input's PCM in order and does not read its chunk
   timestamps: a line-in goes out on the server's own grid of stream slots
   (`docs/control-plane.md`, "The schedule runtime"), which is what lets a

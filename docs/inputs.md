@@ -44,7 +44,7 @@ an alarm must still wake.
 | Source | Spelling | Plays through | Rings the chime instead when |
 |---|---|---|---|
 | A chime | `chime:<name>` | the chime rendered at start, repeated with a gap (`docs/chimes.md`) | the name is not a chime (`unknown-chime`) |
-| A line-in | `line-in:<endpoint>/<input>` | the input's port, shared with any group already playing it | it is not offered when the alarm fires (`not-offered`); its endpoint goes while it rings (`input-gone`) |
+| A line-in | `line-in:<endpoint>/<input>` | the input's port, shared with any group already playing it | it is not offered when the alarm fires (`not-offered`); its endpoint goes while it rings (`input-gone`); its start is refused or not answered within 3 s (`input-refused`, `input-unanswered`; below) |
 | A stored stream URL | `stored:<id>`, kind `url` | a network media player (`--players`), fetched under the fetch policy | below |
 | A Spotify URI (a playlist, album, track or episode) | `stored:<id>`, kind `spotify` | the Soloist receiver of the alarm's room or saved group (`--soloist-receivers`, `docs/soloist.md`) | below; **off by default** (`--soloist-alarms`) |
 
@@ -174,6 +174,16 @@ play it too.
   keep lip sync in the TV's room, do not share its input.
 - A line-in whose format is not the server's own is still refused
   (`line-in refused reason=format-mismatch`); the endpoint is told by the `stop` it is sent.
+- A started line-in that sends no `stream_format` within 3 s (ASSUMED, not measured) is
+  stopped too (`line-in unanswered reason=no-stream-format waited_ms=`). An endpoint does
+  that when it refuses the start itself or has stalled.
+- Either way the input counts as gone for whatever plays it, as when its endpoint
+  disconnects: an alarm on it rings the fallback chime and keeps ringing
+  (`schedule alarm=<id> fallback=chime reason=input-refused` or `reason=input-unanswered`),
+  an autoplay stops and restores its rooms, and any other group playing it goes to `none`.
+  The input leaves the state's `inputs` until its endpoint offers it again (any
+  `source_offer`, which a failed start makes fresh, or a new session; the Linux client offers
+  only on a signal change, so there it is the next change or reconnect).
 
 ## A streamer on a line-in
 
