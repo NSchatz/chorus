@@ -21,7 +21,11 @@
 //! - a line-in labelled as a streamer plays into its endpoint's room when
 //!   its signal appears, with no autoplay rule, shows its label as what the
 //!   room is playing (`via` `streamer`), is shared to a second group like
-//!   any line-in, and leaves that group playing when its own hold runs out.
+//!   any line-in, and leaves that group playing when its own hold runs out;
+//! - an alarm whose line-in never answers its start, or answers in a format
+//!   this server refuses, rings the fallback chime and keeps ringing, with
+//!   the reason in the log, and the input is stopped (ADR 0129's follow-up:
+//!   the unanswered one waits `linein::START_BOUND`, 3 s of real time).
 //!
 //! Nothing here is timing evidence: what is graded is values, orders and
 //! counts. Byte equality between groups holds whatever the machine does (the
@@ -498,4 +502,88 @@ fn a_streamer_on_a_line_in_plays_into_its_room_shows_its_label_and_is_shared() {
     line.hears
         .until_hearing("the stream again", Duration::from_secs(5), is_stream);
     let _ = std::fs::remove_file(&source);
+}
+
+/// An alarm on a line-in whose endpoint answers the start as `answer` says
+/// (never, or in a format this server refuses): the input counts as gone
+/// (`reason` in the log), the alarm rings the fallback chime and keeps
+/// ringing, and the input is stopped.
+fn an_alarm_on_a_line_in_that_cannot_play_rings_the_chime(
+    answer: StartAnswer,
+    said: &str,
+    reason: &str,
+) {
+    let source = constant_source(reason);
+    let mut server = server(&source, "2026-10-05T06:59:30Z", "10", &["kitchen"]);
+    let amp = fresh_id("asa-lf-amp");
+    let speaker = fresh_id("asa-lf-kitchen");
+    server.applied(&format!(
+        r#"{{"v":1,"t":"attach","zone":"kitchen","endpoint":"{}"}}"#,
+        speaker
+    ));
+    let kitchen = Recorder::player(&server.audio, &speaker);
+    let line = LineIn::start_answering(
+        &server.audio,
+        &amp,
+        true,
+        chorus_protocol::v2::SourceKind::LineIn,
+        answer,
+    );
+    let input = format!("{}/line-1", amp);
+    wait_for("the input is offered", Duration::from_secs(5), || {
+        server.state().contains(&input)
+    });
+    server.applied(&format!(
+        r#"{{"v":2,"t":"alarm_set","alarm":"radio","target":"kitchen","time":"07:00","days":[],"source":"line-in:{}","volume":0.500,"ramp_s":20,"duration_min":5,"enabled":true}}"#,
+        input
+    ));
+    wait_for("the alarm rings", Duration::from_secs(10), || {
+        ringing(&server.state(), "radio")
+    });
+    wait_for("the line-in is started", Duration::from_secs(5), || {
+        line.starts.load(Ordering::SeqCst) == 1
+    });
+    server.wait_for_all(&[said, format!("input={}", input).as_str()]);
+    server.wait_for_all(&[
+        "schedule alarm=radio fallback=chime",
+        format!("reason={}", reason).as_str(),
+    ]);
+    wait_for(
+        "the kitchen plays the chime",
+        Duration::from_secs(5),
+        || room(&server.state(), "kitchen").2 == "chime:bell",
+    );
+    assert!(ringing(&server.state(), "radio"), "the alarm still rings");
+    assert!(
+        !server.state().contains(&format!(r#""{}""#, input)),
+        "the input is no longer offered"
+    );
+    wait_for("the line-in is stopped", Duration::from_secs(5), || {
+        line.stops.load(Ordering::SeqCst) == 1
+    });
+    kitchen.until_hearing("the chime", Duration::from_secs(5), |c| {
+        !is_silent(c) && !is_stream(c)
+    });
+    assert_eq!(line.starts.load(Ordering::SeqCst), 1, "started once");
+    server.applied(r#"{"v":2,"t":"alarm_stop","alarm":"radio"}"#);
+    kitchen.until_hearing("the stream again", Duration::from_secs(10), is_stream);
+    let _ = std::fs::remove_file(&source);
+}
+
+#[test]
+fn an_alarm_whose_line_in_never_answers_its_start_rings_the_chime() {
+    an_alarm_on_a_line_in_that_cannot_play_rings_the_chime(
+        StartAnswer::Nothing,
+        "line-in unanswered",
+        "input-unanswered",
+    );
+}
+
+#[test]
+fn an_alarm_whose_line_in_answers_in_another_format_rings_the_chime() {
+    an_alarm_on_a_line_in_that_cannot_play_rings_the_chime(
+        StartAnswer::Rate(44_100),
+        "line-in refused",
+        "input-refused",
+    );
 }
