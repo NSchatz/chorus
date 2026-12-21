@@ -44,6 +44,11 @@ where it runs (CI, not the development host) and what a merge waits for (a revie
    (a merge waits for the pull request's run, 0283, not for main's), and every commit on main needs a finished result
    (a shared `main` group holds one pending run, so a third push would cancel the second's).
 
+Since 2026-12-21 ([0276](0276-a-pull-request-runs-the-steps-its-scripts-feed.md), the owner's
+decision on P15): a pull request also runs a full-gate step whose own script it changes, and one
+labelled `full-gate` runs the full gate in place of the changed-only one. Both are that pull
+request's CI, which a merge waits for since 0283.
+
 ## Why
 
 - The policy is the owner's, adopted for chorus on 2026-10-04.

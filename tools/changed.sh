@@ -10,13 +10,38 @@
 #                              the ESP32-S3 endpoint (firmware/)
 # A file under fixtures/, config/ or third_party/, or a root .conf, touches every crate and tree
 # that names its path. The workspace manifest, the lock file, the toolchain pin and the nextest
-# configuration touch every crate. Anything else (docs, tools, workflows) prints nothing: the
-# conventions checks, which the changed-only gate always runs, are what hold those.
+# configuration touch every crate.
+#   step <name>                a full-gate step (tools/gate.sh) whose own script changed, with the
+#                              steps it needs before it (P15, decided by the owner 2026-12-21;
+#                              docs/decisions/0276-a-pull-request-runs-the-steps-its-scripts-
+#                              feed.md), one line each, in the full gate's order:
+#     tools/image.sh, tools/zig-musl-cc.sh, deploy/compose.yaml
+#                                                image
+#     tools/build-dir.sh, tools/soloist-image.sh, tools/soloist-image-test.py,
+#     tools/soloist-lists.py, deploy/soloist/*
+#                                                image soloist-image soloist-lists
+#                                                (soloist-lists reads both images' trees)
+#     tools/qemu-boot-run.sh                     build firmware-esp32s3-qemu qemu-boot
+#     tools/qemu/*, tools/qemu-env.sh            build firmware-esp32s3-qemu qemu-boot ota-qemu
+#     tools/ota-qemu-run.sh, tools/firmware-stage.sh
+#                                                build firmware-esp32s3-qemu ota-qemu
+#     tools/endpoint-package.sh                  endpoint-packages
+#   (tools/web.sh prints `web`, as web/ does, without chorus-server's tests.)
+# Anything else (docs, other tools, workflows) prints nothing: the conventions checks, which the
+# changed-only gate always runs, are what hold those. tools/gate.sh, tools/changed.sh,
+# tools/lib.sh and tools/firmware-image.sh feed nearly every step; their test is the full gate,
+# which a pull request labelled `full-gate` runs (.github/workflows/ci.yml).
 #
 #   tools/changed.sh BASE
+#   tools/changed.sh --steps BASE   the step lines only, with no cargo (ci.yml's plan step)
 set -u
 cd "$(dirname "$0")/.." || exit 2
-base="${1:?usage: tools/changed.sh BASE}"
+steps_only=0
+if [ "${1:-}" = --steps ]; then
+    steps_only=1
+    shift
+fi
+base="${1:?usage: tools/changed.sh [--steps] BASE}"
 
 mapfile -t files < <({
     git diff --name-only "$base"...HEAD
@@ -29,7 +54,25 @@ all=0
 web=0
 ha=0
 firmware=0
+steps=()
 for f in "${files[@]}"; do
+    # A gate step's own script: that step and the steps it needs before it (the table above).
+    case "$f" in
+        tools/image.sh | tools/zig-musl-cc.sh | deploy/compose.yaml)
+            steps+=(image) ;;
+        tools/build-dir.sh | tools/soloist-image.sh | tools/soloist-image-test.py | \
+            tools/soloist-lists.py | deploy/soloist/*)
+            steps+=(image soloist-image soloist-lists) ;;
+        tools/qemu-boot-run.sh)
+            steps+=(build firmware-esp32s3-qemu qemu-boot) ;;
+        tools/qemu/* | tools/qemu-env.sh)
+            steps+=(build firmware-esp32s3-qemu qemu-boot ota-qemu) ;;
+        tools/ota-qemu-run.sh | tools/firmware-stage.sh)
+            steps+=(build firmware-esp32s3-qemu ota-qemu) ;;
+        tools/endpoint-package.sh)
+            steps+=(endpoint-packages) ;;
+        tools/web.sh) web=1 ;;
+    esac
     case "$f" in
         Cargo.toml | Cargo.lock | rust-toolchain.toml | .config/nextest.toml) all=1 ;;
         crates/*/*) d="${f#crates/}"; dirs+=("crates/${d%%/*}") ;;
@@ -53,6 +96,17 @@ for f in "${files[@]}"; do
     esac
 done
 
+# The steps once each, in the full gate's order.
+for s in build firmware-esp32s3-qemu qemu-boot ota-qemu image soloist-image soloist-lists \
+    endpoint-packages; do
+    for want in "${steps[@]}"; do
+        if [ "$want" = "$s" ]; then
+            echo "step $s"
+            break
+        fi
+    done
+done
+[ "$steps_only" = 1 ] && exit 0
 [ "$web" = 1 ] && echo web
 [ "$ha" = 1 ] && echo ha
 [ "$firmware" = 1 ] && echo firmware
