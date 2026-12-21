@@ -73,6 +73,9 @@ question and four choices to the owner; the owner approved its Recommendation.
   nothing and a person's `alarm_set` clears one), and the app's button test.
 - If the civil clock jumps past a pending snooze, or the snooze falls in the same tick as an
   earlier ring of the same alarm, it is dropped and logged rather than rung late.
+- A snooze is a UTC instant on the civil clock, as the alarms are, not a span on the monotonic
+  clock as a sleep timer is: if the civil clock steps back during a snooze, the snooze lasts
+  that much longer. Nothing here is the audio path.
 
 ## What was read
 
