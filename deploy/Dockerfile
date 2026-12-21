@@ -61,6 +61,10 @@ COPY --from=build /src/target/release/chorus-rt-spin /usr/local/bin/chorus-rt-sp
 # The wakeup-jitter probe, for the owner's production run inside this container
 # (docs/measurements/host-wakeup-jitter.md, "Next"). It never runs unless invoked.
 COPY --from=build /src/target/release/chorus-wakeup-probe /usr/local/bin/chorus-wakeup-probe
+# The command line over the control API (docs/chorusctl.md): `docker exec <c>
+# chorusctl rooms list` reaches this server on its control port.
+COPY --from=build /src/target/release/chorusctl /usr/local/bin/chorusctl
+ENV CHORUS_SERVER=127.0.0.1:4020
 COPY config/verification.conf /etc/chorus/verification.conf
 # The notices the binary's third-party code asks for: libopus's licence text
 # (BSD-3-Clause) and where Symphonia's MPL-2.0 source is.

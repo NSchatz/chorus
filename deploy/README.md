@@ -73,6 +73,17 @@ it starts nothing, sends `GET /api/state` to the control plane, and exits 0 on
 a 200 answer and 1 otherwise (Docker's healthcheck contract). `make image`
 runs it against the unpacked image, both ways.
 
+## chorusctl in the image
+
+Both images carry `chorusctl` (`docs/chorusctl.md`) beside the server, with
+`CHORUS_SERVER=127.0.0.1:4020` set, the control port of the image's own
+command. `docker exec` runs it in the server's own network namespace, so the
+loopback address reaches the server whatever the network mode:
+`docker exec <container> chorusctl rooms list`. `deploy/run-server.sh`
+sets it to the port it chose; another run that moves the control port sets
+`CHORUS_SERVER` too, or passes `--server`.
+`make image` runs `chorusctl rooms list` against the unpacked server.
+
 ## The daemonless image (`make image`)
 
 `make image` builds the same server as an OCI image tarball without a container

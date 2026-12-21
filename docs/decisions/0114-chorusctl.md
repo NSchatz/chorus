@@ -145,6 +145,8 @@ envelope offered alternatives (`join`/`leave`, `select`, `list` and `status` as 
 ## Follow-ups
 
 - Packaging: chorusctl in the server image and as a release artifact, with the image test
-  running its `--help`.
+  running its `--help`. (2026-12-21: the image part landed in #279. Both images carry it with
+  `CHORUS_SERVER` set to their own control port, and `make image` runs `chorusctl rooms list`
+  against the unpacked server. A release artifact is still open.)
 - The catalog's remaining commands as nouns (`alarms`, `sound`, `bonds`), and a `watch` verb over
   the event stream, when a goal asks for them.

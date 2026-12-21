@@ -88,6 +88,7 @@ exec docker run \
     --ulimit "rtprio=$RTPRIO" \
     --ulimit "memlock=$MEMLOCK" \
     --cpus "${CHORUS_CPUS:-1.0}" \
+    --env "CHORUS_SERVER=127.0.0.1:$CONTROL_PORT" \
     "$IMAGE" \
     --listen "0.0.0.0:$AUDIO_PORT" \
     --control-listen "0.0.0.0:$CONTROL_PORT" \
