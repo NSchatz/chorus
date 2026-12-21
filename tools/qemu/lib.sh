@@ -130,24 +130,43 @@ qemu_require() {
 }
 
 # The code behind each crash a console shows: every `Backtrace:` line's program counters,
-# resolved against the image's ELF by the toolchain's addr2line (on PATH once ESP-IDF is
-# exported). A crash the gate sees once in many nights is then named by function and line in
-# that night's log, not only by addresses no later build can resolve. Prints nothing for a
-# console with no backtrace; says so, and fails nothing, without the ELF or addr2line.
+# resolved by the toolchain's addr2line (on PATH once ESP-IDF is exported) against the ELF of
+# the image that crashed. A crash the gate sees once in many nights is then named by function
+# and line in that night's log, not only by addresses no later build can resolve.
+#
+#   qemu_decode_backtraces <serial log> <elf> [<elf> ...]
+#
+# With several images on one console (the OTA run), the ELF is the one whose sha256 begins with
+# the `ELF file SHA256:` the panic handler prints after the backtrace; with none matching, the
+# first. Prints nothing for a console with no backtrace; says so, and fails nothing, without an
+# ELF or addr2line.
 qemu_decode_backtraces() {
-    local serial="$1" elf="$2" a2l=xtensa-esp32s3-elf-addr2line line pcs
+    local serial="$1" a2l=xtensa-esp32s3-elf-addr2line line pcs prefix elf e sums=""
+    shift
     command grep -a -q 'Backtrace:' "$serial" || return 0
-    if [ ! -f "$elf" ] || ! command -v "$a2l" > /dev/null 2>&1; then
-        echo "  backtrace not decoded: needs $elf and $a2l on PATH"
+    if [ ! -f "${1:-}" ] || ! command -v "$a2l" > /dev/null 2>&1; then
+        echo "  backtrace not decoded: needs ${1:-an ELF} and $a2l on PATH"
         return 0
     fi
-    command grep -a 'Backtrace:' "$serial" | while IFS= read -r line; do
-        pcs="$(grep -o -E '0x[0-9a-fA-F]{8}:0x[0-9a-fA-F]{8}' <<< "$line" | cut -d: -f1 | tr '\n' ' ')" || true
-        [ -n "$pcs" ] || continue
-        echo "  decoded $line"
-        # shellcheck disable=SC2086
-        "$a2l" -p -f -i -a -C -e "$elf" $pcs | sed 's/^/    /' || echo "    $a2l failed on $elf"
+    for e in "$@"; do
+        [ -f "$e" ] && sums+="$(sha256sum "$e" | cut -d' ' -f1) $e"$'\n'
     done
+    # Each backtrace with the ELF hash that follows it (empty when the console was cut first).
+    awk '/Backtrace:/ { if (bt != "") print bt "\t"; bt = $0; next }
+         /ELF file SHA256:/ && bt != "" { h = $NF; gsub(/[^0-9a-fA-F]/, "", h); print bt "\t" h; bt = "" }
+         END { if (bt != "") print bt "\t" }' "$serial" | tr -d '\r' |
+        while IFS=$'\t' read -r line prefix; do
+            pcs="$(grep -o -E '0x[0-9a-fA-F]{8}:0x[0-9a-fA-F]{8}' <<< "$line" | cut -d: -f1 | tr '\n' ' ')" || true
+            [ -n "$pcs" ] || continue
+            elf="$1"
+            if [ -n "$prefix" ]; then
+                e="$(awk -v p="$prefix" 'index($1, p) == 1 { print $2; exit }' <<< "$sums")" || true
+                [ -n "$e" ] && elf="$e"
+            fi
+            echo "  decoded $line (against $elf)"
+            # shellcheck disable=SC2086
+            "$a2l" -p -f -i -a -C -e "$elf" $pcs | sed 's/^/    /' || echo "    $a2l failed on $elf"
+        done
 }
 
 # ESP-IDF, as the gate finds it: already exported, or through CHORUS_IDF_ENV.
