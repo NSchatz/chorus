@@ -66,18 +66,19 @@ changed step script, and `tools/gate.sh changed` runs those steps after the conv
 | `tools/web.sh` | `web-test`, `web-build` (as for `web/`; not `web-live` or `web-smoke`, which need the built server) | 1.5 min |
 | `tools/endpoint-package.sh` | `endpoint-packages` | 3 min |
 
-Cost: such a pull request takes 1.5 to 4 minutes instead of about 1, and 10 when `ota-qemu`
-runs; five of the eight rows are over the two-minute target and warn. Most pull requests touch none of these and cost
-nothing more. Out of scope: `tools/gate.sh`, `tools/changed.sh` and `tools/lib.sh`, which feed
-nearly every step, and `tools/firmware-image.sh`, which builds every `firmware-esp32s3-*` image
-(about 10 minutes for the six) and both emulator steps; their only full test is the full gate
+Cost: such a pull request takes 1.5 to 4 minutes instead of about 1, and 10 when `ota-qemu` runs;
+five of the eight rows are over the two-minute target and warn. Most pull requests touch none of
+these and cost nothing more. Out of scope: `tools/gate.sh`, `tools/changed.sh` and `tools/lib.sh`,
+which feed nearly every step, and `tools/firmware-image.sh`, which builds every `firmware-esp32s3-*`
+image (about 10 minutes for the six) and both emulator steps; their only full test is the full gate
 (option C).
 
 **C. B, plus a full gate on request.** A pull request labelled `full-gate` runs `make gate-full`
 (about 45 minutes) instead of `gate-quick`; the lead labels one that changes `tools/gate.sh`,
-`tools/changed.sh`, `tools/lib.sh`, `tools/firmware-image.sh` or a workflow. Cost: 45 runner minutes per such pull request,
-a handful a month. As written, the run is evidence for the reviewer and the merge does not wait
-for it (CLAUDE.md); making the merge wait is a change to that rule, item 3 below.
+`tools/changed.sh`, `tools/lib.sh`, `tools/firmware-image.sh` or a workflow. Cost: 45 runner minutes
+per such pull request, a handful a month. As written, the run is evidence for the reviewer and the
+merge does not wait for it (CLAUDE.md); making the merge wait is a change to that rule, item 3
+below.
 
 ## Recommendation
 
