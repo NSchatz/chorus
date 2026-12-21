@@ -137,9 +137,9 @@ qemu_require() {
 #   qemu_decode_backtraces <serial log> <elf> [<elf> ...]
 #
 # With several images on one console (the OTA run), the ELF is the one whose sha256 begins with
-# the `ELF file SHA256:` the panic handler prints after the backtrace; with none matching, the
-# first. Prints nothing for a console with no backtrace; says so, and fails nothing, without an
-# ELF or addr2line.
+# the `ELF file SHA256:` line the panic handler prints after the backtrace (at the start of a
+# line, unlike the boot log's `app_init:` form); with none matching, the first. Prints nothing
+# for a console with no backtrace; says so, and fails nothing, without an ELF or addr2line.
 qemu_decode_backtraces() {
     local serial="$1" a2l=xtensa-esp32s3-elf-addr2line line pcs prefix elf e sums=""
     shift
@@ -153,7 +153,7 @@ qemu_decode_backtraces() {
     done
     # Each backtrace with the ELF hash that follows it (empty when the console was cut first).
     awk '/Backtrace:/ { if (bt != "") print bt "\t"; bt = $0; next }
-         /ELF file SHA256:/ && bt != "" { h = $NF; gsub(/[^0-9a-fA-F]/, "", h); print bt "\t" h; bt = "" }
+         /^ELF file SHA256:/ && bt != "" { h = $NF; gsub(/[^0-9a-fA-F]/, "", h); print bt "\t" h; bt = "" }
          END { if (bt != "") print bt "\t" }' "$serial" | tr -d '\r' |
         while IFS=$'\t' read -r line prefix; do
             pcs="$(grep -o -E '0x[0-9a-fA-F]{8}:0x[0-9a-fA-F]{8}' <<< "$line" | cut -d: -f1 | tr '\n' ' ')" || true
