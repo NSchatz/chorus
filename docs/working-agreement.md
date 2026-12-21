@@ -47,10 +47,14 @@ umbrella's section, its specs, stages and pointers, is removed.)
   (`docs/decisions/0140-ci-is-the-gate.md`, decided by the owner 2026-10-04):
   a PR runs only what its change touches (`make gate-changed`, `.github/workflows/ci.yml`:
   the conventions checks, then fmt, clippy and tests of the touched crates and their
-  dependents, and the web, HA and firmware checks only when those trees changed; docs-only
-  builds nothing), in 2 minutes or less, warning (not failing) when over. The full gate
-  (`make gate`) runs nightly on main (`.github/workflows/nightly.yml`, plus by hand); a
-  red night gets a fix-forward task (decided by the owner 2026-10-06). `make gate-fast`
+  dependents, and the web, HA and firmware checks only when those trees changed, and a full-gate
+  step whose own script changed, with the steps before it; docs-only builds nothing), in 2
+  minutes or less, warning (not failing) when over. The full gate (`make gate`) runs nightly on
+  main (`.github/workflows/nightly.yml`, plus by hand), and on a PR labelled `full-gate`, which
+  the lead adds when a PR changes `tools/gate.sh`, `tools/changed.sh`, `tools/lib.sh`,
+  `tools/firmware-image.sh` or a workflow (`docs/decisions/0276-a-pull-request-runs-the-steps-its-scripts-feed.md`,
+  decided by the owner 2026-12-21); a red night gets a fix-forward task (decided by the owner
+  2026-10-06). `make gate-fast`
   is the conventions checks alone.
 - Local runs are narrow tests only: one crate's focused test on a built tree, or one
   `tools/conventions/check-*.sh`. No gate, tier, whole-workspace cargo build or test, or

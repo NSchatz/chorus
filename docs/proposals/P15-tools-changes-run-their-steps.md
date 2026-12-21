@@ -1,7 +1,11 @@
 # P15: A pull request that changes a gate step's script runs that step
 
-- Decisions: none yet (proposed 2026-12-21 by chorus's lead session, for the owner)
-- Status: PROPOSED
+- Decisions: `docs/decisions/0276-a-pull-request-runs-the-steps-its-scripts-feed.md`
+  (proposed 2026-12-21 by chorus's lead session, for the owner)
+- Status: DECIDED (2026-12-21, the owner's standing approval): option C as the Recommendation
+  describes, with the recommended answer to each item of "What the owner decides" (an
+  over-two-minute mapped run stays a warning; a `full-gate` run does not hold the merge).
+  Implemented in the same pull request.
 - If deferred: nothing changes; a `tools/` change keeps meeting its step first in the nightly
 - Builds on: ADR 0140 (CI is the gate) and the owner's decision of 2026-10-06 that a pull
   request runs only what it touches (`docs/working-agreement.md`), `tools/changed.sh`,
@@ -94,7 +98,8 @@ change them pay. The label covers the files B cannot map (`tools/gate.sh`, `tool
 3. For C: whether a `full-gate` pull request's merge waits for its run (safer for a change to
    the gate itself, but a change to the "without waiting for CI" rule).
 
-Nothing is built until the owner decides; this pull request adds only this document.
+Decided 2026-12-21 as recommended: C, a warning, and no wait. The pull request that proposed
+this document also implements it (ADR 0276).
 
 ## What was read
 

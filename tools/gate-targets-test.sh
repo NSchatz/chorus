@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The standard gate targets (Makefile gate-quick and gate-full) and the workflows that call them,
-# the per-test limit of the web tests' run, the failure lines a red gate step prints, and the
-# default goal (help, not a build).
+# the per-test limit of the web tests' run, the failure lines a red gate step prints, the
+# default goal (help, not a build), the gate step scripts tools/changed.sh maps to their steps
+# and the `full-gate` label (P15).
 # chorus has no host gate, so the targets are aliases: this reads what make would run (`make -n`)
 # and what the workflows' run steps call, and builds and runs nothing.
 #
@@ -112,12 +113,88 @@ test_bare_make_builds_nothing() {
     fi
 }
 
+# 7. A changed gate step script runs its step and the steps it needs before it (P15, ADR 0276):
+# tools/changed.sh --steps, run in a throwaway repository, prints the table's steps for each path,
+# in the full gate's order, and nothing for a docs change or a script it does not map.
+test_changed_maps_step_scripts() {
+    local repo out want path bad=0
+    repo="$(mktemp -d)"
+    mkdir -p "$repo/tools"
+    cp tools/changed.sh "$repo/tools/"
+    git -C "$repo" init -q
+    git -C "$repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m base
+    while IFS='|' read -r path want; do
+        mkdir -p "$repo/$(dirname "$path")"
+        : > "$repo/$path"
+        out="$(bash "$repo/tools/changed.sh" --steps HEAD | paste -sd' ' -)"
+        rm -f "$repo/$path"
+        if [ "$out" != "$want" ]; then
+            fail "${FUNCNAME[0]}" "$path printed '$out', not '$want'"
+            bad=1
+        fi
+    done <<'TABLE'
+tools/image.sh|step image
+tools/zig-musl-cc.sh|step image
+tools/build-dir.sh|step image step soloist-image step soloist-lists
+tools/soloist-image.sh|step soloist-image step soloist-lists
+deploy/soloist/debian-packages.pins|step soloist-image step soloist-lists
+tools/qemu-boot-run.sh|step build step firmware-esp32s3-qemu step qemu-boot
+tools/qemu/lib.sh|step build step firmware-esp32s3-qemu step qemu-boot step ota-qemu
+tools/ota-qemu-run.sh|step build step firmware-esp32s3-qemu step ota-qemu
+tools/endpoint-package.sh|step endpoint-packages
+tools/gate.sh|
+docs/x.md|
+TABLE
+    # tools/web.sh is the app's step, as web/ is: `web`, with no crate.
+    : > "$repo/tools/web.sh"
+    out="$(bash "$repo/tools/changed.sh" HEAD | paste -sd' ' -)"
+    if [ "$out" != web ]; then
+        fail "${FUNCNAME[0]}" "tools/web.sh printed '$out', not 'web'"
+        bad=1
+    fi
+    rm -rf "$repo"
+    [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
+}
+
+# 8. Every step tools/changed.sh can print is one tools/gate.sh runs by name (script_step).
+test_gate_runs_every_mapped_step() {
+    local s missing=()
+    for s in $(sed -n 's/.*steps+=(\(.*\)) ;;$/\1/p' tools/changed.sh | tr ' ' '\n' | sort -u); do
+        grep -qE "^ *$s\)" tools/gate.sh || missing+=("$s")
+    done
+    if [ "${#missing[@]}" -eq 0 ]; then
+        pass "${FUNCNAME[0]}"
+    else
+        fail "${FUNCNAME[0]}" "tools/gate.sh's script_step has no case for: ${missing[*]}"
+    fi
+}
+
+# 9. A pull request labelled full-gate runs the full gate: ci.yml starts on the label and calls
+# nightly.yml, which can be called, and the changed-only job skips it.
+test_full_gate_label_runs_full_gate() {
+    local ci=.github/workflows/ci.yml nightly=.github/workflows/nightly.yml
+    if ! grep -q 'types: \[.*labeled.*\]' "$ci"; then
+        fail "${FUNCNAME[0]}" "$ci does not start on a label"
+    elif ! grep -q 'uses: ./.github/workflows/nightly.yml' "$ci"; then
+        fail "${FUNCNAME[0]}" "$ci does not call nightly.yml"
+    elif [ "$(grep -c "labels.\*.name, 'full-gate'" "$ci")" -lt 2 ]; then
+        fail "${FUNCNAME[0]}" "$ci's two jobs do not both read the full-gate label"
+    elif ! grep -q '^  workflow_call:' "$nightly"; then
+        fail "${FUNCNAME[0]}" "$nightly cannot be called (no workflow_call)"
+    else
+        pass "${FUNCNAME[0]}"
+    fi
+}
+
 test_gate_quick_keeps_ci_base
 test_gate_full_is_gate
 test_workflows_call_standard_targets
 test_web_sh_sets_60_second_limit
 test_failure_lines_name_the_failing_tests
 test_bare_make_builds_nothing
+test_changed_maps_step_scripts
+test_gate_runs_every_mapped_step
+test_full_gate_label_runs_full_gate
 
 if [ "$fails" -ne 0 ]; then
     echo "gate targets: $fails failed" >&2

@@ -23,7 +23,7 @@
 #   make gate             # everything
 #   make gate-fast        # the conventions checks only, for docs-only changes
 #   make gate-changed     # a pull request's gate: the conventions checks, then only the
-#                         # crates, trees and tests the change touches (tools/changed.sh),
+#                         # crates, trees, tests and steps the change touches (tools/changed.sh),
 #                         # two minutes the target; `make gate` runs nightly on main
 #   make tier-fast        # the conventions checks, fmt, clippy, the Home Assistant
 #                         # integration's tests, the web app's tests and rebuild
@@ -356,6 +356,44 @@ web_build() {
     echo "web-build: web/dist is byte for byte what web/src builds"
 }
 
+# The full-gate steps a pull request also runs when their own scripts change (tools/changed.sh
+# prints them as `step <name>`; P15, docs/decisions/0276-a-pull-request-runs-the-steps-its-scripts-feed.md):
+# each run here, by name, the same in both modes, with its summary lines.
+script_step() {
+    case "$1" in
+        build) step build cargo build --workspace --all-targets --locked ;;
+        firmware-esp32s3-qemu) step firmware-esp32s3-qemu firmware_idf qemu-s3-openeth ;;
+        # The emulator's image, booted against a real server: adopted, and the same
+        # speaker after a reboot. The run prints its own wall-clock.
+        qemu-boot)
+            step qemu-boot firmware_qemu_boot
+            sed -n -e 's/^qemu-boot: \(.*\)/gate: qemu-boot \1/p' "$LOG/qemu-boot.log" | tee -a "$LOG/summary.txt"
+            ;;
+        # A good image installed and confirmed, a bad one rolled back by the
+        # bootloader, both by the server's explicit install (line B).
+        ota-qemu)
+            step ota-qemu firmware_ota_qemu
+            sed -n -e 's/^ota-qemu: \(.*\)/gate: ota-qemu \1/p' "$LOG/ota-qemu.log" | tee -a "$LOG/summary.txt"
+            ;;
+        image) step image make --no-print-directory image ;;
+        # The Soloist receiver image (goal 17), built from pinned packages and tested
+        # unpacked; then the listings of both images and the release, held to "no
+        # Soloist file" (conventions rule 24). The image prints its own wall-clock.
+        soloist-image)
+            step soloist-image make --no-print-directory soloist-image
+            sed -n -e 's/^soloist-image: \(manifest digest .*\|wall-clock .*\)/gate: soloist-image \1/p' "$LOG/soloist-image.log" | tee -a "$LOG/summary.txt"
+            ;;
+        soloist-lists) step soloist-lists make --no-print-directory soloist-lists ;;
+        # Both architectures: the two cross builds and their checks take about 45 s
+        # cold and 9 s warm here (measured 2026-09-30), inside the gate's budget.
+        endpoint-packages) step endpoint-packages make --no-print-directory endpoint-packages ;;
+        *)
+            echo "gate: tools/changed.sh named step $1, which tools/gate.sh does not have" | tee -a "$LOG/summary.txt"
+            FAILED+=("$1")
+            ;;
+    esac
+}
+
 echo "gate: $MODE, $(git rev-parse --short HEAD 2>/dev/null), $(cargo --version), IDF_PY_BUILD_JOBS=${IDF_PY_BUILD_JOBS:-2}" | tee -a "$LOG/summary.txt"
 
 conventions
@@ -383,27 +421,29 @@ if [ "$MODE" = changed ]; then
     # The pull request's gate: the conventions checks above, then only what the change
     # touches (tools/changed.sh): fmt, clippy and the tests of the touched crates and the
     # crates that depend on them, the Home Assistant integration's tests, the app's tests and
-    # rebuild, and the firmware's host checks, each only when its tree changed. A docs-only
+    # rebuild, and the firmware's host checks, each only when its tree changed, then the full
+    # gate's steps whose own scripts changed (P15). A docs-only
     # change builds and tests nothing. The full gate runs nightly on main
     # (.github/workflows/nightly.yml). The target is two minutes: over it, a warning, not a
     # failure.
     base="${CHORUS_GATE_BASE:-$(git merge-base origin/main HEAD 2> /dev/null || echo HEAD)}"
     plan="$(bash tools/changed.sh "$base")" || { echo "gate: tools/changed.sh failed"; exit 1; }
     mapfile -t crates < <(printf '%s\n' "$plan" | awk '$1 == "crate" { print $2 }')
+    mapfile -t steps < <(printf '%s\n' "$plan" | awk '$1 == "step" { print $2 }')
     mapfile -t libs < <(printf '%s\n' "$plan" | awk '$1 == "crate" && $3 == "lib" { print $2 }')
     pkgs=()
     for c in "${crates[@]}"; do pkgs+=(-p "$c"); done
     docpkgs=()
     for c in "${libs[@]}"; do docpkgs+=(-p "$c"); done
     printf 'gate: changed since %s: %s\n' "$(git rev-parse --short "$base")" \
-        "$(printf '%s\n' "$plan" | awk '{ print ($1 == "crate" ? $2 : $1) }' | paste -sd' ' -)" |
+        "$(printf '%s\n' "$plan" | awk '{ print ($1 == "crate" || $1 == "step" ? $2 : $1) }' | paste -sd' ' -)" |
         tee -a "$LOG/summary.txt"
-    [ -n "$plan" ] || echo "gate: nothing to build or test (no crate, web/, integrations/ or firmware/ change)" | tee -a "$LOG/summary.txt"
+    [ -n "$plan" ] || echo "gate: nothing to build or test (no crate, web/, integrations/, firmware/ or gate step script change)" | tee -a "$LOG/summary.txt"
     if [ "${#crates[@]}" -gt 0 ]; then
         step fmt          cargo fmt --all --check
         step clippy       cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
     fi
-    stop_if_cheap_steps_failed ha-test web-test web-build firmware-check test
+    stop_if_cheap_steps_failed ha-test web-test web-build firmware-check test "${steps[@]}"
     if printf '%s\n' "$plan" | grep -qx ha; then
         step ha-test      ha_step ha-test
         ha_summary ha-test
@@ -429,6 +469,11 @@ if [ "$MODE" = changed ]; then
         }
         step test         changed_tests
     fi
+    # A changed gate step script: that step, and the steps it needs before it (tools/changed.sh).
+    # Over the two-minute target as most are, it warns like any other slow run.
+    for s in "${steps[@]}"; do
+        script_step "$s"
+    done
     T1=$(date +%s.%N)
     took="$(elapsed "$T0" "$T1")"
     if awk -v t="$took" 'BEGIN { exit !(t > 120) }'; then
@@ -456,7 +501,7 @@ if [ "$MODE" = full ]; then
     # output rebuilt and held to the index. Seconds each, so before the builds.
     step web-test         web_step web-test
     step web-build        web_build
-    step build            cargo build --workspace --all-targets --locked
+    script_step build
     # The integration against the chorus-server the build step just made, on loopback: join,
     # unjoin, volume, group volume, sources and an announcement through Home Assistant's
     # service calls (goal 18; tests/test_live_server.py).
@@ -482,7 +527,7 @@ if [ "$MODE" = full ]; then
     step firmware-esp32s3-modules firmware_idf devkitc-s3-louderhat-wired
     step firmware-esp32s3-twoway  firmware_idf devkitc-s3-louderhat-twoway
     step firmware-esp32s3-sub     firmware_idf devkitc-s3-pcm5102-sub
-    step firmware-esp32s3-qemu  firmware_idf qemu-s3-openeth
+    script_step firmware-esp32s3-qemu
     # Every board profile is built and scanned (goal 14): a profile added to
     # firmware/boards without an image step here would ship unbuilt and
     # unguarded, so the two sets are held to each other.
@@ -496,24 +541,9 @@ if [ "$MODE" = full ]; then
             -e 's/^\(safety scan: .*\)/  \1/p' "$LOG/firmware-esp32s3-$p.log" |
             sed "s/^/gate: firmware-esp32s3-$p /" | tee -a "$LOG/summary.txt"
     done
-    # The emulator's image, booted against a real server: adopted, and the same
-    # speaker after a reboot. The run prints its own wall-clock.
-    step qemu-boot        firmware_qemu_boot
-    sed -n -e 's/^qemu-boot: \(.*\)/gate: qemu-boot \1/p' "$LOG/qemu-boot.log" | tee -a "$LOG/summary.txt"
-    # A good image installed and confirmed, a bad one rolled back by the
-    # bootloader, both by the server's explicit install (line B).
-    step ota-qemu         firmware_ota_qemu
-    sed -n -e 's/^ota-qemu: \(.*\)/gate: ota-qemu \1/p' "$LOG/ota-qemu.log" | tee -a "$LOG/summary.txt"
-    step image            make --no-print-directory image
-    # The Soloist receiver image (goal 17), built from pinned packages and tested
-    # unpacked; then the listings of both images and the release, held to "no
-    # Soloist file" (conventions rule 24). The image prints its own wall-clock.
-    step soloist-image    make --no-print-directory soloist-image
-    sed -n -e 's/^soloist-image: \(manifest digest .*\|wall-clock .*\)/gate: soloist-image \1/p' "$LOG/soloist-image.log" | tee -a "$LOG/summary.txt"
-    step soloist-lists    make --no-print-directory soloist-lists
-    # Both architectures: the two cross builds and their checks take about 45 s
-    # cold and 9 s warm here (measured 2026-09-30), inside the gate's budget.
-    step endpoint-packages make --no-print-directory endpoint-packages
+    for s in qemu-boot ota-qemu image soloist-image soloist-lists endpoint-packages; do
+        script_step "$s"
+    done
 fi
 
 T1=$(date +%s.%N)
