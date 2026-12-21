@@ -14,14 +14,14 @@
 Should a ringing alarm be snoozable, and from where?
 
 Today the arithmetic exists and nothing uses it. `crates/schedule/src/alarm.rs` has
-`Alarm::snooze(now, minutes)` and a `snoozed_until` field that `next_ring` and `due_between`
-already honour (a pending snooze rings even after a one-shot alarm disabled itself), with
+`Alarm::snooze(now, minutes)` and a `snoozed_until` field (a UTC instant) that `due_between`
+already honours (a pending snooze rings even after a one-shot alarm disabled itself), with
 `DEFAULT_SNOOZE_MIN = 9` and `MAX_SNOOZE_MIN = 24 h`, both marked ASSUMED. But the catalog has
 no command for it (`docs/control-plane.md`, the v2 table: `alarm_set`, `alarm_delete`,
 `alarm_stop`), the server never sets `snoozed_until` (no use outside `crates/schedule`), and the
 app says so: "There is no snooze: the catalog has no command for one" (`docs/app.md`, the alarms
-screen). `docs/inputs.md` and ADR 0129 note that "snooze behaves as for the other sources" is
-true only vacuously. For a person woken by chorus, the one button every alarm clock has is
+screen). ADR 0129 notes that "snooze behaves as for the other sources" is true only vacuously,
+and `docs/inputs.md` that snooze "is not a control command today". For a person woken by chorus, the one button every alarm clock has is
 missing: the choice is silence for the day or getting up.
 
 ## The shape every option shares
@@ -30,13 +30,18 @@ missing: the choice is silence for the day or getting up.
   A vector pair under `fixtures/control/v2/` holds the Rust codec and the app's builder to the
   same bytes, as for every command.
 - **The schedule runtime** ends the ring exactly as `alarm_stop` does (the two-second end fade,
-  each room's group, volume, mute and source restored: `end_alarm`, reason `snooze`), then sets
-  `snoozed_until` to now plus `minutes` on the server's monotonic clock, per ADR 0072 (elapsed
-  time, not a wall-clock reading; the audio-path monotonic-clock rule is untouched because this is
-  the schedule's own clock, as the sleep timer's is). At that instant it rings again, from the
-  start of its ramp, with the same source, volume and duration.
-- **`alarm_stop`, `alarm_delete`, `alarm_set` on the same id, or disabling it** clear a pending
-  snooze (ADR 0072 already says stop or disabling clears it).
+  each room's group, volume, mute and source restored: `end_alarm`, reason `snooze`), then
+  records `Alarm::snooze(now, minutes)`: a UTC instant `minutes` of elapsed time later, the
+  same clock the alarms already ring on (ADR 0072: civil schedules take UTC seconds; a snooze is
+  a span of them, untouched by a daylight-saving change). Today `schedule_of` rebuilds each
+  alarm's schedule from the catalog on every poll, so `snoozed_until` is always empty; the
+  runtime keeps a snooze per alarm and merges it there, and `due_between` rings it again, from
+  the start of its ramp, with the same source, volume and duration. Nothing of this is the audio
+  path.
+- **`alarm_stop`, `alarm_delete`, a person's `alarm_set` on the same id, or disabling it** clear
+  a pending snooze (ADR 0072 already says stop or disabling clears it). The runtime disables a
+  fired one-shot alarm with its own `alarm_set`; that one must not clear the snooze, or a
+  snoozed one-shot alarm would never ring again.
 - **The state** shows a pending snooze on the alarm (`snoozed_s`, the seconds left, counted the
   way a sleep timer's `remaining_s` is, ADR 0194), so every screen can say "snoozed, rings again
   in 6 min" and offer to stop it.
@@ -47,20 +52,22 @@ missing: the choice is silence for the day or getting up.
 
 ### 1. Minutes: required, or defaulted
 
-- **1a. Optional, default 9** (`DEFAULT_SNOOZE_MIN`). A button sends no number. The catalog's
-  other commands have no optional numbers except `take`'s `source`, so this adds one.
-- **1b. Required.** Every sender says how long; the app's button sends 9. The catalog stays
-  all-required, and the default lives in each client.
+- **1a. Optional, default 9** (`DEFAULT_SNOOZE_MIN`). A button sends no number. The catalog
+  already has optional numbers with a meaning when absent (`announce`'s and `measure_sweep`'s
+  `volume`, `sound`'s `bass` and `treble`).
+- **1b. Required.** Every sender says how long; the app's button sends 9, and the default lives
+  in each client.
 
 ### 2. Does a snooze survive a server restart?
 
-- **2a. No (recommended first cut).** `snoozed_until` is a monotonic instant, and a monotonic
-  clock does not survive a restart; the alarm's next scheduled ring is unaffected. A server that
+- **2a. No (recommended first cut).** The snooze lives in the runtime only. A server that
   restarts inside a 9-minute snooze rings the alarm next at its usual time, which for a one-shot
   alarm is never: the snooze is lost.
-- **2b. Yes.** Persist the wall-clock instant beside the alarm in the state file and convert it
-  back at start. More code, a state-file field, and a wall-clock read in the schedule (already
-  done for alarm times, ADR 0072).
+- **2b. Yes.** The instant is already UTC, so this is one state-file field per alarm and no new
+  clock. It saves less than it seems: a server that is down when the snooze falls due still
+  loses it, because the runtime rings nothing missed at its first tick and skips an alarm more
+  than `LATE_FIRE_S` (60 s, ASSUMED) late. It helps only a restart that ends before the snooze
+  is due.
 
 ### 3. Where a person can press it
 
@@ -85,7 +92,8 @@ missing: the choice is silence for the day or getting up.
 1a, 2a, 3a and 4a: `alarm_snooze` with an optional `minutes` defaulting to 9, not persisted
 across a restart (said so in the docs), a Snooze button in the app, no cap. chorusctl's `alarms`
 noun (3b) follows as its own change. Size: the catalog command and its vector, the runtime
-(`end_alarm` plus `Alarm::snooze`, which is already tested), `snoozed_s` in the state, the app
+(`end_alarm`, a snooze per alarm merged in `schedule_of`, and `Alarm::snooze`, which is
+already tested), `snoozed_s` in the state, the app
 button, and tests: a codec vector, a runtime test that a snoozed alarm rings again after the
 interval and not before (on the runtime's injected clock), that stop clears a pending snooze, and
 an app test of the button. One pull request, M.
