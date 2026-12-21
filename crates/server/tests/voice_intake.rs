@@ -473,13 +473,34 @@ fn mic_audio_is_kept_only_with_voice_on_and_a_live_gate_and_never_leaves_the_voi
     assert_eq!(voice(&server.state(), "kitchen"), (false, true));
 
     // --- I4: the marker is in nothing else the server put out ----------------
+    // The sleep is the window after the last microphone frames in which a
+    // leak would reach every sink searched below: the event and light taps,
+    // the visualizer and the logs are searched as they stand, with no count
+    // to wait for.
     thread::sleep(Duration::from_millis(300));
-    let mut carried = 0usize;
-    for (what, recorder) in [
+    let recorders = [
         ("the satellite", &mic.hears),
         ("its neighbour", &beside_hears),
         ("the study", &far_hears),
-    ] {
+    ];
+    // The counts are waited for, not assumed from the sleep: the study hears
+    // silence for the 600 ms it sits on the missing line-in, and what it
+    // hears either side of that came to 23 chunks on an idle machine (5
+    // before, 18 after, 2026-12-20), with 166 chunks in all, so a loaded
+    // runner could leave either at its bound when the sleep ran out.
+    wait_for(
+        "every listener was playing all along",
+        Duration::from_secs(10),
+        || {
+            let chunks: Vec<_> = recorders.iter().map(|(_, r)| r.chunks()).collect();
+            chunks
+                .iter()
+                .all(|c| c.iter().filter(|c| !is_silent(c)).count() > 20)
+                && chunks.iter().map(Vec::len).sum::<usize>() > 150
+        },
+    );
+    let mut carried = 0usize;
+    for (what, recorder) in recorders {
         let chunks = recorder.chunks();
         assert!(
             chunks.iter().filter(|c| !is_silent(c)).count() > 20,
