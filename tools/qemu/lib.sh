@@ -142,11 +142,11 @@ qemu_decode_backtraces() {
         return 0
     fi
     command grep -a 'Backtrace:' "$serial" | while IFS= read -r line; do
-        pcs="$(grep -o -E '0x[0-9a-fA-F]{8}:0x[0-9a-fA-F]{8}' <<< "$line" | cut -d: -f1 | tr '\n' ' ')"
+        pcs="$(grep -o -E '0x[0-9a-fA-F]{8}:0x[0-9a-fA-F]{8}' <<< "$line" | cut -d: -f1 | tr '\n' ' ')" || true
         [ -n "$pcs" ] || continue
         echo "  decoded $line"
         # shellcheck disable=SC2086
-        "$a2l" -p -f -i -a -C -e "$elf" $pcs | sed 's/^/    /'
+        "$a2l" -p -f -i -a -C -e "$elf" $pcs | sed 's/^/    /' || echo "    $a2l failed on $elf"
     done
 }
 
