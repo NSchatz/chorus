@@ -17,6 +17,13 @@ chorusctl volume set kitchen 0.350
 chorusctl --json groups list
 ```
 
+The server's images carry it too, with `CHORUS_SERVER` set to the image's own control port
+(`deploy/README.md`, "chorusctl in the image"), so a deployed server needs no build:
+
+```sh
+docker exec <container> chorusctl rooms list
+```
+
 ## The server address
 
 `--server <host:port>` is the address the server was given as `--control-listen`. When the flag

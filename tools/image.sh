@@ -72,6 +72,10 @@ CARGO_TARGET_DIR="$BD" cargo build --release --locked --target "$TARGET" -p chor
 # deployed container (docs/measurements/host-wakeup-jitter.md, "Next"); it never
 # runs unless invoked.
 CARGO_TARGET_DIR="$BD" cargo build --release --locked --target "$TARGET" -p chorus-hostprobe --bin chorus-wakeup-probe
+# The command line over the control API (docs/chorusctl.md), so a deployed
+# server is driven from inside its own container: `docker exec <c> chorusctl
+# rooms list`, against CHORUS_SERVER, which the image's config sets below.
+CARGO_TARGET_DIR="$BD" cargo build --release --locked --target "$TARGET" -p chorus-ctl --bin chorusctl
 # The host contract's own tests under the image's libc: musl stubs some calls glibc
 # implements (sched_setscheduler fails with ENOSYS there, docs/decisions/0225), and the
 # workspace suite runs on glibc only.
@@ -107,6 +111,7 @@ mkdir -p "$STAGE/usr/local/bin" "$STAGE/etc/chorus"
 install -m 0755 "$BD/$TARGET/release/chorus-server" "$STAGE/usr/local/bin/chorus-server"
 install -m 0755 "$BD/$TARGET/release/chorus-rt-spin" "$STAGE/usr/local/bin/chorus-rt-spin"
 install -m 0755 "$BD/$TARGET/release/chorus-wakeup-probe" "$STAGE/usr/local/bin/chorus-wakeup-probe"
+install -m 0755 "$BD/$TARGET/release/chorusctl" "$STAGE/usr/local/bin/chorusctl"
 install -m 0644 config/verification.conf "$STAGE/etc/chorus/verification.conf"
 # The notices the binary's third-party code asks for (libopus: BSD-3-Clause,
 # reproduced; Symphonia: MPL-2.0, where its source is), with the exact crates
@@ -148,6 +153,7 @@ L="$WORK/layout"
     --config.cmd --state-file --config.cmd /var/lib/chorus/zones.state \
     --config.cmd --source --config.cmd tone \
     --config.cmd --serve-forever \
+    --config.env CHORUS_SERVER=127.0.0.1:4020 \
     --config.exposedports 4010/tcp --config.exposedports 4020/tcp \
     --config.volume /var/lib/chorus \
     --config.user 65532:65532 \
@@ -189,6 +195,8 @@ c = json.load(open(sys.argv[1]))
 args = c["process"]["args"]
 assert args[0] == "/usr/local/bin/chorus-server", args
 assert "--control-listen" in args, args
+env = c["process"]["env"]
+assert "CHORUS_SERVER=127.0.0.1:4020" in env, env
 print("image test: entrypoint and command:", " ".join(args))
 EOF
 
@@ -274,6 +282,14 @@ if ! printf '%s' "$STATE" | grep -q kitchen; then
     exit 1
 fi
 echo "image test: GET /api/state -> $(printf '%s' "$STATE" | head -c 160)"
+# chorusctl in the image answers from the running server: the room it lists
+# is the zone the server was started with.
+CTL="$T/bundle/rootfs/usr/local/bin/chorusctl"
+ROOMS="$(CHORUS_SERVER="127.0.0.1:$CONTROL" "$CTL" rooms list)" ||
+    { echo "image test: FAIL: chorusctl rooms list failed against the running server"; exit 1; }
+printf '%s\n' "$ROOMS" | grep -q kitchen ||
+    { echo "image test: FAIL: chorusctl rooms list did not name the declared zone: $ROOMS"; exit 1; }
+echo "image test: chorusctl rooms list -> $(printf '%s' "$ROOMS" | tr '\n' ' ' | head -c 160)"
 # The healthcheck a compose file runs (the image has no shell): healthy against
 # the running server, unhealthy against a port nothing listens on.
 "$BIN" --health-check "127.0.0.1:$CONTROL"
