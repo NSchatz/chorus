@@ -138,9 +138,11 @@ impl SentVolumes {
 
     /// Whether a reported volume is the echo of one sent within the window.
     /// An echo also answers for every volume sent before it: the receiver
-    /// takes them in order, so those were echoed or passed over.
+    /// takes them in order, so those were echoed or passed over. It is the
+    /// oldest matching send that is answered, so a value sent twice (28, 30,
+    /// 28) keeps the later sends awaited.
     fn echo(&mut self, volume: u8, now: Instant) -> bool {
-        let found = self.sent.iter().rposition(|&(sent, at)| {
+        let found = self.sent.iter().position(|&(sent, at)| {
             sent == volume && now.saturating_duration_since(at) <= ECHO_WINDOW
         });
         match found {
@@ -1692,6 +1694,19 @@ mod tests {
         assert!(sent.echo(30, later), "the second step's echo");
         assert_eq!(sent.latest(), None);
         assert!(!sent.echo(30, later), "echoed once, then a person's");
+    }
+
+    #[test]
+    fn a_value_sent_twice_keeps_the_sends_after_its_first_awaited() {
+        let start = Instant::now();
+        let mut sent = SentVolumes::default();
+        for volume in [28, 30, 28] {
+            sent.sent(volume, start);
+        }
+        assert!(sent.echo(28, start), "the first 28's echo");
+        assert!(sent.echo(30, start), "30 is still awaited");
+        assert!(sent.echo(28, start), "and so is the second 28");
+        assert_eq!(sent.latest(), None);
     }
 
     #[test]
