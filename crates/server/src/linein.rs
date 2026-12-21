@@ -18,9 +18,12 @@
 //!    format (rate, channels, sample format, PCM) or the start is refused:
 //!    the conductor sends `stop` and logs `line-in refused
 //!    reason=format-mismatch` (a conversion is a follow-up). An endpoint
-//!    that refuses the start itself sends nothing (ADR 0066), and nothing
-//!    is added for it: ADR 0129 says why, and names the bound on an
-//!    unanswered start as the follow-up.
+//!    that refuses the start itself sends nothing (ADR 0066), and so does
+//!    one that has stalled: a start with no `stream_format` within
+//!    [`START_BOUND`] is [`InputEvent::Unanswered`] ([`LineIns::expire_starts`],
+//!    ADR 0129's follow-up). The conductor treats a refused and an
+//!    unanswered start alike, as the input gone for whatever plays it, so an
+//!    alarm on it rings the fallback chime, and sends `stop`.
 //! 4. Every upstream `audio_chunk` after that is written into the port's
 //!    ring ([`Port::write_pcm`]), on the session's reader thread, as samples
 //!    at full scale 1.0. A full ring drops the chunk and counts it.
@@ -45,6 +48,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use chorus_audio::StreamFormat as PcmFormat;
 use chorus_control::catalog::is_identifier;
@@ -57,6 +61,13 @@ use chorus_protocol::SampleFormat;
 /// absorbed rather than dropped.
 pub const RING_MS: u64 = 1_000;
 
+/// How long a start waits for its `stream_format` before it counts as
+/// unanswered, on the host's monotonic clock (real time: the endpoint's
+/// answer is not on the schedule's scaled clock). ASSUMED, not measured: no
+/// claim is made about how fast an endpoint answers; an alarm whose input
+/// never answers rings its chime this long after it fired.
+pub const START_BOUND: Duration = Duration::from_secs(3);
+
 /// One endpoint's input, as this server knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Offered {
@@ -68,6 +79,11 @@ struct Offered {
     /// What the endpoint said the input is (goal 13: a TV's `optical` or
     /// `hdmi_arc` may play on the low-latency path).
     kind: SourceKind,
+    /// Its last start was refused or went unanswered, and the runtime took
+    /// the input out of the state for it: the next `source_offer`, whatever
+    /// it says, is fresh, so the input comes back without waiting for its
+    /// signal to change.
+    failed: bool,
 }
 
 /// Where an input's upstream is.
@@ -75,8 +91,9 @@ struct Offered {
 enum Upstream {
     /// Not asked for.
     Idle,
-    /// `source_control` start sent; waiting for its `stream_format`.
-    Starting { port: usize },
+    /// `source_control` start sent at `since` (the conductor's monotonic
+    /// clock); waiting for its `stream_format`.
+    Starting { port: usize, since: Instant },
     /// Its chunks are going into `port`.
     Streaming { port: usize },
     /// Its `stream_format` was refused; nothing it sends is played.
@@ -86,7 +103,7 @@ enum Upstream {
 impl Upstream {
     fn port(self) -> Option<usize> {
         match self {
-            Upstream::Starting { port } | Upstream::Streaming { port } => Some(port),
+            Upstream::Starting { port, .. } | Upstream::Streaming { port } => Some(port),
             Upstream::Idle | Upstream::Refused => None,
         }
     }
@@ -110,6 +127,14 @@ pub enum InputEvent {
         input: InputId,
         /// Why, for the log line.
         detail: String,
+    },
+    /// (ADR 0129's follow-up) A started input sent no `stream_format`
+    /// within the bound it was given ([`LineIns::expire_starts`]): stop it.
+    Unanswered {
+        /// The input.
+        input: InputId,
+        /// How long it was waited for, ms.
+        waited_ms: u64,
     },
 }
 
@@ -201,7 +226,9 @@ impl LineIns {
         let mut inner = lock(&self.inner);
         let fresh = match inner.inputs.iter_mut().find(|i| i.id == id) {
             Some(known) => {
-                let changed = known.signal != offer.signal || known.session != session;
+                let changed =
+                    known.failed || known.signal != offer.signal || known.session != session;
+                known.failed = false;
                 known.signal = offer.signal;
                 known.session = session;
                 known.source_id = offer.source_id;
@@ -216,6 +243,7 @@ impl LineIns {
                     signal: offer.signal,
                     upstream: Upstream::Idle,
                     kind: offer.kind,
+                    failed: false,
                 });
                 true
             }
@@ -249,6 +277,7 @@ impl LineIns {
             }
             Some(detail) => {
                 inner.inputs[i].upstream = Upstream::Refused;
+                inner.inputs[i].failed = true;
                 let input = inner.inputs[i].id.clone();
                 self.event(&mut inner, InputEvent::Refused { input, detail });
             }
@@ -341,10 +370,11 @@ impl LineIns {
         std::mem::take(&mut lock(&self.inner).events)
     }
 
-    /// Start `input`: give it a free port (emptied) and say where to send
+    /// Start `input` at `now` (the conductor's monotonic clock; no clock is
+    /// read here): give it a free port (emptied) and say where to send
     /// `source_control`. `None` when the input is not offered or every port
     /// is taken.
-    pub fn start(&self, input: &InputId) -> Option<Addressed> {
+    pub fn start(&self, input: &InputId, now: Instant) -> Option<Addressed> {
         let mut inner = lock(&self.inner);
         let taken: Vec<usize> = inner
             .inputs
@@ -357,12 +387,48 @@ impl LineIns {
             None => (0..self.ports.len()).find(|p| !taken.contains(p))?,
         };
         self.ports[port].reset();
-        inner.inputs[i].upstream = Upstream::Starting { port };
+        inner.inputs[i].upstream = Upstream::Starting { port, since: now };
         Some(Addressed {
             session: inner.inputs[i].session,
             source_id: inner.inputs[i].source_id,
             port: Some(port),
         })
+    }
+
+    /// Every start still without its `stream_format` `bound` after it was
+    /// sent, at `now`: each is refused from here on (a late `stream_format`
+    /// is ignored, its port is freed) and queued as
+    /// [`InputEvent::Unanswered`] for the next [`LineIns::take_events`].
+    pub fn expire_starts(&self, now: Instant, bound: Duration) {
+        let mut inner = lock(&self.inner);
+        let mut expired = Vec::new();
+        for i in inner.inputs.iter_mut() {
+            if let Upstream::Starting { since, .. } = i.upstream {
+                let waited = now.saturating_duration_since(since);
+                if waited >= bound {
+                    i.upstream = Upstream::Refused;
+                    i.failed = true;
+                    expired.push(InputEvent::Unanswered {
+                        input: i.id.clone(),
+                        waited_ms: waited.as_millis() as u64,
+                    });
+                }
+            }
+        }
+        inner.events.extend(expired);
+    }
+
+    /// When the earliest start still waiting for its `stream_format` runs
+    /// out of `bound`: the conductor wakes then to [`LineIns::expire_starts`].
+    pub fn next_start_deadline(&self, bound: Duration) -> Option<Instant> {
+        lock(&self.inner)
+            .inputs
+            .iter()
+            .filter_map(|i| match i.upstream {
+                Upstream::Starting { since, .. } => Some(since + bound),
+                _ => None,
+            })
+            .min()
     }
 
     /// Stop `input`: free its port and say where to send `source_control`
@@ -623,7 +689,8 @@ mod tests {
         );
         lineins.offer("amp", 7, &offer);
         assert!(lineins.take_events().is_empty(), "no change, no event");
-        let at = lineins.start(&id).unwrap();
+        let t0 = Instant::now();
+        let at = lineins.start(&id, t0).unwrap();
         assert_eq!((at.session, at.source_id, at.port), (7, 1, Some(0)));
         assert!(!lineins.chunk(7, &[0; 8]), "not before its stream_format");
         let wrong = StreamFormat {
@@ -642,7 +709,7 @@ mod tests {
             lineins.take_events().as_slice(),
             [InputEvent::Refused { .. }]
         ));
-        lineins.start(&id).unwrap();
+        lineins.start(&id, t0).unwrap();
         let right = StreamFormat {
             sample_rate_hz: 48_000,
             frames_per_chunk: 960,
@@ -653,6 +720,75 @@ mod tests {
         lineins.session_ended(7);
         assert_eq!(lineins.take_events(), vec![InputEvent::Gone(id.clone())]);
         assert!(lineins.port_of(&id).is_none());
+    }
+
+    #[test]
+    fn a_start_unanswered_within_the_bound_is_unanswered_and_a_late_format_is_ignored() {
+        let format = PcmFormat::new(48_000, 2, "pcm_s16le").unwrap();
+        let lineins = LineIns::new(format, 1, Box::new(|| {}));
+        let offer = SourceOffer {
+            source_id: 1,
+            kind: chorus_protocol::v2::SourceKind::LineIn,
+            signal: true,
+            name: String::new(),
+            reason: 0,
+        };
+        lineins.offer("amp", 7, &offer);
+        lineins.take_events();
+        let id = InputId::parse("amp/line-1").unwrap();
+        let bound = Duration::from_secs(3);
+        assert_eq!(lineins.next_start_deadline(bound), None, "nothing started");
+        let t0 = Instant::now();
+        lineins.start(&id, t0).unwrap();
+        assert_eq!(lineins.next_start_deadline(bound), Some(t0 + bound));
+        // Just inside the bound: still waiting.
+        lineins.expire_starts(t0 + bound - Duration::from_millis(1), bound);
+        assert!(lineins.take_events().is_empty());
+        assert_eq!(lineins.port_of(&id), Some(0));
+        // At the bound: unanswered, its port freed, nothing more to wait for.
+        lineins.expire_starts(t0 + bound, bound);
+        assert_eq!(
+            lineins.take_events(),
+            vec![InputEvent::Unanswered {
+                input: id.clone(),
+                waited_ms: 3_000
+            }]
+        );
+        assert!(lineins.port_of(&id).is_none());
+        assert_eq!(lineins.next_start_deadline(bound), None);
+        // The runtime took the input out of the state: the endpoint's next
+        // offer brings it back even with the same signal, and only that one.
+        lineins.offer("amp", 7, &offer);
+        assert_eq!(
+            lineins.take_events(),
+            vec![InputEvent::Signal(id.clone(), true)]
+        );
+        lineins.offer("amp", 7, &offer);
+        assert!(
+            lineins.take_events().is_empty(),
+            "an unchanged offer after that is nothing new"
+        );
+        // Its stream_format arriving late is not played.
+        let right = StreamFormat {
+            codec: Codec::Pcm,
+            sample_format: SampleFormat::PcmS16Le,
+            sample_rate_hz: 48_000,
+            channel_map: vec![
+                chorus_protocol::v2::ChannelPosition::FrontLeft,
+                chorus_protocol::v2::ChannelPosition::FrontRight,
+            ],
+            frames_per_chunk: 960,
+            codec_config: Vec::new(),
+        };
+        lineins.stream_format(7, &right);
+        assert!(lineins.take_events().is_empty());
+        assert!(!lineins.chunk(7, &[0; 8]), "a late format is ignored");
+        // An answered start never expires.
+        lineins.start(&id, t0).unwrap();
+        lineins.stream_format(7, &right);
+        lineins.expire_starts(t0 + 10 * bound, bound);
+        assert!(lineins.take_events().is_empty());
+        assert!(lineins.chunk(7, &[0; 8]));
     }
 
     #[test]

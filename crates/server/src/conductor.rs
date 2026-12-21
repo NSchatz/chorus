@@ -19,7 +19,9 @@
 //!    here (`on_alarm_source_failed`), which rings the fallback chime.
 //! 1. **The schedule runtime** (`crate::schedule_runtime`, ADR 0076), when
 //!    this server has a control plane: every line-in event
-//!    (`on_input_signal`, `on_input_gone`), every person's command applied
+//!    (`on_input_signal`, `on_input_gone`, and `on_input_failed` for a start
+//!    refused or not answered within `linein::START_BOUND`), every person's
+//!    command applied
 //!    since the last pass (`on_command_applied`; never one the runtime made),
 //!    then `tick` when one is due (at least once a second of schedule time,
 //!    and at `next_deadline_ns`). Each runs over the room model through
@@ -96,7 +98,7 @@ use chorus_protocol::v2::{
 use chorus_schedule::chime::CHIMES;
 
 use crate::control::{ControlState, Snapshot};
-use crate::linein::{InputEvent, LineIns};
+use crate::linein::{InputEvent, LineIns, START_BOUND};
 use crate::mediaplayer::PlayerReport;
 use crate::playersessions::{Metadata, PlayRefused, PlayRequest, PlayerSessions};
 use crate::router::Router;
@@ -419,6 +421,15 @@ impl Conductor {
         }
         if let Some(s) = &self.schedule {
             timeout = timeout.min(s.clocks.until(s.next_tick_ns));
+            // A line-in start waiting for its `stream_format`: its bound's
+            // end wakes nobody else.
+            if let Some(due) = s
+                .line_ins
+                .as_ref()
+                .and_then(|l| l.next_start_deadline(START_BOUND))
+            {
+                timeout = timeout.min(due.saturating_duration_since(Instant::now()));
+            }
         }
         match woken.recv_timeout(timeout) {
             Ok(()) | Err(RecvTimeoutError::Timeout) => keep.load(Ordering::SeqCst),
@@ -981,6 +992,7 @@ impl Conductor {
         let (mono, utc) = schedule.clocks.now();
         let mut effects = Vec::new();
         if let Some(line_ins) = &schedule.line_ins {
+            line_ins.expire_starts(Instant::now(), START_BOUND);
             for event in line_ins.take_events() {
                 let runtime = &mut schedule.runtime;
                 match event {
@@ -1006,12 +1018,32 @@ impl Conductor {
                         self.state
                             .runtime(|zones| runtime.on_input_gone(&input, mono, zones)),
                     ),
+                    // (ADR 0129's follow-up) A start refused or never
+                    // answered: the input counts as gone for whatever plays
+                    // it (an alarm rings the chime), and it is stopped.
                     InputEvent::Refused { input, detail } => {
                         effects.push(Effect::Log(format!(
                             "line-in refused input={} reason=format-mismatch detail=\"{}\"",
                             input.literal(),
                             detail
                         )));
+                        effects.extend(self.state.runtime(|zones| {
+                            runtime.on_input_failed(&input, "input-refused", mono, zones)
+                        }));
+                        effects.push(Effect::SourceControl {
+                            input,
+                            action: InputAction::Stop,
+                        });
+                    }
+                    InputEvent::Unanswered { input, waited_ms } => {
+                        effects.push(Effect::Log(format!(
+                            "line-in unanswered input={} reason=no-stream-format waited_ms={}",
+                            input.literal(),
+                            waited_ms
+                        )));
+                        effects.extend(self.state.runtime(|zones| {
+                            runtime.on_input_failed(&input, "input-unanswered", mono, zones)
+                        }));
                         effects.push(Effect::SourceControl {
                             input,
                             action: InputAction::Stop,
@@ -1105,7 +1137,7 @@ impl Conductor {
             return;
         };
         let (addressed, word) = match action {
-            InputAction::Start => (line_ins.start(input), "start"),
+            InputAction::Start => (line_ins.start(input, Instant::now()), "start"),
             InputAction::Stop => (line_ins.stop(input), "stop"),
         };
         let Some(at) = addressed else {
