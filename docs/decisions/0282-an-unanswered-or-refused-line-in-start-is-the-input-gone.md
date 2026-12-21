@@ -20,9 +20,9 @@ on it was silent too.
 
 ## Decision
 
-- A start waits `START_BOUND` = 3 s for its `stream_format`. ASSUMED, not measured: an endpoint
-  that answers at all answers within a round trip and the start of its capture, far less than
-  3 s, and 3 s is how long an alarm whose input never answers is silent before its chime. The
+- A start waits `START_BOUND` = 3 s for its `stream_format`. ASSUMED, not measured: 3 s is
+  how long an alarm whose input never answers is silent before its chime, and nothing here
+  says how fast an endpoint answers. The
   bound is on the host's monotonic clock (`Instant`), in real time, not on the schedule's
   scaled clock: the endpoint's answer does not run faster with `--schedule-time-scale`. No
   timing claim is made about it; it is a timeout, not a measured latency.
@@ -36,8 +36,12 @@ on it was silent too.
   playing the input rings the fallback chime and keeps ringing (`schedule alarm=<id>
   fallback=chime reason=...`), an autoplay stops and restores its rooms, any other group
   playing it goes to `none`, and the input leaves the state's `inputs`. The conductor sends
-  `source_control` stop, as it did for a refusal. The endpoint's next `source_offer` that
-  changes something, or its next session, offers the input again.
+  `source_control` stop, as it did for a refusal. The endpoint's next `source_offer`,
+  whatever it says (a failed start makes it fresh even with the same signal), or its next
+  session, offers the input again. An endpoint that offers only on a signal change (the Linux
+  client) leaves the input out of the state until its signal changes or it reconnects; until
+  then an alarm on it rings `not-offered` and an autoplay on it does not start. That is the
+  price of one path for every failure, and a stall that repeats is not retried every time.
 
 ## Not chosen
 

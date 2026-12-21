@@ -63,10 +63,9 @@ pub const RING_MS: u64 = 1_000;
 
 /// How long a start waits for its `stream_format` before it counts as
 /// unanswered, on the host's monotonic clock (real time: the endpoint's
-/// answer is not on the schedule's scaled clock). ASSUMED, not measured: an
-/// endpoint that answers at all answers within one round trip and the start
-/// of its capture, far less than this, and an alarm whose input never
-/// answers rings its chime this long after it fired.
+/// answer is not on the schedule's scaled clock). ASSUMED, not measured: no
+/// claim is made about how fast an endpoint answers; an alarm whose input
+/// never answers rings its chime this long after it fired.
 pub const START_BOUND: Duration = Duration::from_secs(3);
 
 /// One endpoint's input, as this server knows it.
@@ -80,6 +79,11 @@ struct Offered {
     /// What the endpoint said the input is (goal 13: a TV's `optical` or
     /// `hdmi_arc` may play on the low-latency path).
     kind: SourceKind,
+    /// Its last start was refused or went unanswered, and the runtime took
+    /// the input out of the state for it: the next `source_offer`, whatever
+    /// it says, is fresh, so the input comes back without waiting for its
+    /// signal to change.
+    failed: bool,
 }
 
 /// Where an input's upstream is.
@@ -222,7 +226,9 @@ impl LineIns {
         let mut inner = lock(&self.inner);
         let fresh = match inner.inputs.iter_mut().find(|i| i.id == id) {
             Some(known) => {
-                let changed = known.signal != offer.signal || known.session != session;
+                let changed =
+                    known.failed || known.signal != offer.signal || known.session != session;
+                known.failed = false;
                 known.signal = offer.signal;
                 known.session = session;
                 known.source_id = offer.source_id;
@@ -237,6 +243,7 @@ impl LineIns {
                     signal: offer.signal,
                     upstream: Upstream::Idle,
                     kind: offer.kind,
+                    failed: false,
                 });
                 true
             }
@@ -270,6 +277,7 @@ impl LineIns {
             }
             Some(detail) => {
                 inner.inputs[i].upstream = Upstream::Refused;
+                inner.inputs[i].failed = true;
                 let input = inner.inputs[i].id.clone();
                 self.event(&mut inner, InputEvent::Refused { input, detail });
             }
@@ -399,6 +407,7 @@ impl LineIns {
                 let waited = now.saturating_duration_since(since);
                 if waited >= bound {
                     i.upstream = Upstream::Refused;
+                    i.failed = true;
                     expired.push(InputEvent::Unanswered {
                         input: i.id.clone(),
                         waited_ms: waited.as_millis() as u64,
@@ -747,6 +756,18 @@ mod tests {
         );
         assert!(lineins.port_of(&id).is_none());
         assert_eq!(lineins.next_start_deadline(bound), None);
+        // The runtime took the input out of the state: the endpoint's next
+        // offer brings it back even with the same signal, and only that one.
+        lineins.offer("amp", 7, &offer);
+        assert_eq!(
+            lineins.take_events(),
+            vec![InputEvent::Signal(id.clone(), true)]
+        );
+        lineins.offer("amp", 7, &offer);
+        assert!(
+            lineins.take_events().is_empty(),
+            "an unchanged offer after that is nothing new"
+        );
         // Its stream_format arriving late is not played.
         let right = StreamFormat {
             codec: Codec::Pcm,

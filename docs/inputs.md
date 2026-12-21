@@ -179,8 +179,9 @@ play it too.
   disconnects: an alarm on it rings the fallback chime and keeps ringing
   (`schedule alarm=<id> fallback=chime reason=input-refused` or `reason=input-unanswered`),
   an autoplay stops and restores its rooms, and any other group playing it goes to `none`.
-  The input leaves the state's `inputs` until its endpoint offers it again (a signal change
-  or a new session).
+  The input leaves the state's `inputs` until its endpoint offers it again (any
+  `source_offer`, which a failed start makes fresh, or a new session; the Linux client offers
+  only on a signal change, so there it is the next change or reconnect).
 
 ## A streamer on a line-in
 
