@@ -24,8 +24,8 @@
 //!   [`Runtime::next_deadline_ns`] says.
 //! - [`Runtime::on_command_applied`]: a PERSON's command was applied to the
 //!   zones (the control plane's or a controller's, never one this runtime
-//!   applied itself). It is how `alarm_stop`, `sleep`, and "a person touched a
-//!   room this runtime is holding" reach it. A volume or a mute on a room an
+//!   applied itself). It is how `alarm_stop`, `alarm_snooze`, `sleep`, and "a
+//!   person touched a room this runtime is holding" reach it. A volume or a mute on a room an
 //!   autoplay holds keeps the hold (it is not a source change; goal 13), and
 //!   ends an alarm holding it, as any command naming the room does.
 //! - [`Runtime::on_input_signal`] and [`Runtime::on_input_gone`]: a line-in's
@@ -97,6 +97,7 @@ use chorus_control::rooms::{
 use chorus_control::{Command, Volume, Zones};
 use chorus_schedule::{
     due_between, Alarm as AlarmSchedule, Chime, Days, Ramp, SleepTimer, TimeOfDay, Zone,
+    DEFAULT_SNOOZE_MIN,
 };
 
 /// (ADR 0194) The built-in chimes an alarm may name, in the schedule
@@ -370,6 +371,10 @@ pub struct Runtime {
     /// Each alarm's last ring instant, so none rings twice for one instant,
     /// whatever the wall clock does.
     last_fired: BTreeMap<String, i64>,
+    /// (P16, ADR 0281) Each pending snooze: the UTC instant the alarm rings
+    /// again (`Alarm::snooze`, on the clock the alarms ring on). Kept here
+    /// only, so a restart loses it (P16 option 2a).
+    snoozed: BTreeMap<String, i64>,
     holds: BTreeMap<String, Hold>,
     ramps: BTreeMap<String, Stepped>,
     ringing: Vec<Ringing>,
@@ -403,14 +408,17 @@ fn th(v: Volume) -> u16 {
     v.thousandths() as u16
 }
 
-/// The schedule library's view of a configured alarm.
-fn schedule_of(alarm: &AlarmConfig) -> AlarmSchedule {
+/// The schedule library's view of a configured alarm, with its pending
+/// snooze (the UTC instant it rings again), if it has one: `due_between`
+/// rings a snooze even after a one-shot alarm disabled itself.
+fn schedule_of(alarm: &AlarmConfig, snoozed_until: Option<i64>) -> AlarmSchedule {
     let minutes = alarm.time.minutes();
     let time =
         TimeOfDay::new((minutes / 60) as u8, (minutes % 60) as u8).unwrap_or(TimeOfDay::MIDNIGHT);
     let days = Days::from_bits(alarm.days.mask()).unwrap_or(Days::NONE);
     let mut a = AlarmSchedule::new(time, days);
     a.enabled = alarm.enabled;
+    a.snoozed_until = snoozed_until;
     a
 }
 
@@ -426,6 +434,7 @@ impl Runtime {
             tz,
             last_utc: None,
             last_fired: BTreeMap::new(),
+            snoozed: BTreeMap::new(),
             holds: BTreeMap::new(),
             ramps: BTreeMap::new(),
             ringing: Vec::new(),
