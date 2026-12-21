@@ -12,6 +12,18 @@ on:
   schedule:
     - cron: '41 7 * * *'
   workflow_dispatch:
+    # By hand only: a soak instead of the gate. One emulator step run up to
+    # soak_runs times, stopping at the first failure with its backtrace
+    # decoded (tools/qemu-soak.sh). Empty runs the full gate as nightly does.
+    inputs:
+      soak_step:
+        description: 'qemu-boot or ota-qemu; empty runs the full gate'
+        required: false
+        default: ''
+      soak_runs:
+        description: 'how many runs of soak_step at most'
+        required: false
+        default: '30'
 
 permissions:
   contents: read
@@ -151,10 +163,20 @@ jobs:
           echo "identity term list: $n term(s) from the repository secret"
 
       - name: make gate-full
+        if: inputs.soak_step == ''
         env:
           CARGO_BUILD_JOBS: "2"
           CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: make gate-full
+
+      - name: Emulator soak
+        if: inputs.soak_step != ''
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          SOAK_STEP: ${{ inputs.soak_step }}
+          SOAK_RUNS: ${{ inputs.soak_runs }}
+        run: bash tools/qemu-soak.sh "$SOAK_STEP" "$SOAK_RUNS"
 
       # Nothing gates on a developer's machine, so a red run must explain
       # itself: each step's whole log (the job log shows only its last 15
