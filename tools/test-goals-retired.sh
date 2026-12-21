@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test_agent_files_name_no_retired_tracker: CLAUDE.md and CARD.md name neither the goals program
-# nor the harness as a live task tracker. Both are retired (#262); how a spec reaches chorus now
-# depends on the development setup, which CARD.md says is not decided yet. In `make verify`.
+# nor the harness as a live task tracker. Both are retired (#262); a spec now reaches chorus
+# through its lead session (CARD.md, "Hand it work"). In `make verify`.
 #
 #   bash tools/test-goals-retired.sh
 set -euo pipefail

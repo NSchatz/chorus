@@ -37,8 +37,9 @@ record" means the section of that name below.
 (R1, decided 2026-09-29 by the owner, K1, K4, K11, K12, K28, K93: the retired
 umbrella's section, its specs, stages and pointers, is removed.)
 
-- The owner's agent harness, which sent the work as tasks, is retired; how work reaches chorus
-  depends on the development setup, which is not decided yet. The /goal program's brief (§0 the
+- The owner's agent harness, which sent the work as tasks, is retired; work now reaches chorus
+  through its lead session, from the owner or the overseer session (CARD.md, "Hand it work"),
+  and the lead turns it into pull requests. The /goal program's brief (§0 the
   parameters, §4 the engineering rules), goal files and ledgers are pinned at
   https://github.com/NSchatz/chorus/tree/535ed2816b5735153ac81c52a235024aa806f2b5/.claude/goals. A phase's acceptance comes from
   BRIEF.md section 8's "success looks like" and the program's done-when lines.
