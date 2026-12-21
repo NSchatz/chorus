@@ -21,8 +21,10 @@ no command for it (`docs/control-plane.md`, the v2 table: `alarm_set`, `alarm_de
 `alarm_stop`), the server never sets `snoozed_until` (no use outside `crates/schedule`), and the
 app says so: "There is no snooze: the catalog has no command for one" (`docs/app.md`, the alarms
 screen). ADR 0129 notes that "snooze behaves as for the other sources" is true only vacuously,
-and `docs/inputs.md` that snooze "is not a control command today". For a person woken by chorus, the one button every alarm clock has is
-missing: the choice is silence for the day or getting up.
+and `docs/inputs.md` that snooze "is not a control command today". For a person woken by chorus,
+the one button every alarm clock has is missing: the choice is silence for the day or getting
+up.
+
 
 ## The shape every option shares
 
@@ -92,11 +94,11 @@ missing: the choice is silence for the day or getting up.
 1a, 2a, 3a and 4a: `alarm_snooze` with an optional `minutes` defaulting to 9, not persisted
 across a restart (said so in the docs), a Snooze button in the app, no cap. chorusctl's `alarms`
 noun (3b) follows as its own change. Size: the catalog command and its vector, the runtime
-(`end_alarm`, a snooze per alarm merged in `schedule_of`, and `Alarm::snooze`, which is
-already tested), `snoozed_s` in the state, the app
-button, and tests: a codec vector, a runtime test that a snoozed alarm rings again after the
-interval and not before (on the runtime's injected clock), that stop clears a pending snooze, and
-an app test of the button. One pull request, M.
+(`end_alarm`, a snooze per alarm merged in `schedule_of`, and `Alarm::snooze`, which is already
+tested), `snoozed_s` in the state, the app button, and tests: a codec vector, a runtime test
+that a snoozed alarm rings again after the interval and not before (on the runtime's injected
+clock), that stop clears a pending snooze, and an app test of the button. One pull request, M.
+
 
 ## What the owner decides
 
