@@ -75,7 +75,7 @@ nearly every step, and `tools/firmware-image.sh`, which builds every `firmware-e
 
 **C. B, plus a full gate on request.** A pull request labelled `full-gate` runs `make gate-full`
 (about 45 minutes) instead of `gate-quick`; the lead labels one that changes `tools/gate.sh`,
-`tools/changed.sh`, `tools/lib.sh` or a workflow. Cost: 45 runner minutes per such pull request,
+`tools/changed.sh`, `tools/lib.sh`, `tools/firmware-image.sh` or a workflow. Cost: 45 runner minutes per such pull request,
 a handful a month. As written, the run is evidence for the reviewer and the merge does not wait
 for it (CLAUDE.md); making the merge wait is a change to that rule, item 3 below.
 
