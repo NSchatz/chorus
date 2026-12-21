@@ -20,7 +20,7 @@ Multiroom and surround audio: server, sync protocol, speaker firmware. For sibli
 
 ## Hand it work
 
-How a spec reaches chorus's session depends on the development setup, which is not decided yet.
+Send the spec to chorus's lead session (the session named `chorus`), or to the overseer to route; the lead turns it into a PR here.
 
 A spec for chorus holds, under these headings:
 
