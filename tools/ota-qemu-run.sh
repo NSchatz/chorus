@@ -344,6 +344,10 @@ check "the-server-says-rolled-back" \
 CRASHES="$(cat "$OUT/serial.log" "$OUT/serial-2.log" | command grep -a -c -E 'Guru Meditation|abort\(\) was called|Backtrace:' || true)"
 check "nothing-crashed" "$([ "$CRASHES" = 0 ] && echo 1 || echo 0)" \
     "$CRASHES panic or abort lines on the two consoles: the rollback is the trial's, not a crash's"
+for serial in "$OUT/serial.log" "$OUT/serial-2.log"; do
+    qemu_decode_backtraces "$serial" "$IMAGE_A/chorus-endpoint.elf" \
+        "$IMAGE_GOOD/chorus-endpoint.elf" "$IMAGE_BAD/chorus-endpoint.elf" | tee -a "$OUT/backtraces.log"
+done
 
 # --- 6. no eFuse was written ------------------------------------------------------
 
