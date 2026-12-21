@@ -42,7 +42,7 @@
 //! records it as excluded. A Soloist event's `position.timestamp_ms` is
 //! Soloist's wall clock and is never read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -103,6 +103,59 @@ const ALARM_VERDICT: Duration = Duration::from_secs(5);
 
 /// How often the expiry warning is logged: once a day.
 const WARNING_EVERY: Duration = Duration::from_secs(86_400);
+
+/// How many volumes the manager remembers having sent a receiver, so the
+/// echo of any of them is known as its own. An alarm's ramp sends one step
+/// after another, and the report of an earlier step can arrive after a later
+/// step was sent. ASSUMED: 16.
+const ECHO_REMEMBERED: usize = 16;
+
+/// How long a volume sent stays an echo-in-waiting: a report of it later
+/// than this is a person's. ASSUMED: 3 s, the same allowance as
+/// `PAUSE_SETTLE` for a report already on its way.
+const ECHO_WINDOW: Duration = Duration::from_secs(3);
+
+/// The volumes the manager sent a receiver and has not seen echoed, oldest
+/// first, each with when it was sent (the monotonic clock).
+#[derive(Debug, Default)]
+struct SentVolumes {
+    sent: VecDeque<(u8, Instant)>,
+}
+
+impl SentVolumes {
+    /// Remember a volume about to be sent.
+    fn sent(&mut self, volume: u8, now: Instant) {
+        if self.sent.len() == ECHO_REMEMBERED {
+            self.sent.pop_front();
+        }
+        self.sent.push_back((volume, now));
+    }
+
+    /// The volume sent last, while it is not echoed.
+    fn latest(&self) -> Option<u8> {
+        self.sent.back().map(|&(volume, _)| volume)
+    }
+
+    /// Whether a reported volume is the echo of one sent within the window.
+    /// An echo also answers for every volume sent before it: the receiver
+    /// takes them in order, so those were echoed or passed over.
+    fn echo(&mut self, volume: u8, now: Instant) -> bool {
+        let found = self.sent.iter().rposition(|&(sent, at)| {
+            sent == volume && now.saturating_duration_since(at) <= ECHO_WINDOW
+        });
+        match found {
+            Some(at) => {
+                self.sent.drain(..=at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.sent.clear();
+    }
+}
 
 /// Which gain stage a Spotify volume drives (K77; P7 leaves it to the
 /// owner's build, so both are built behind one switch).
@@ -509,8 +562,8 @@ struct Receiver {
     active: bool,
     playing: Option<Status>,
     volume: Option<u8>,
-    /// The volume the manager last sent and has not seen echoed.
-    sent_volume: Option<u8>,
+    /// The volumes the manager sent and has not seen echoed.
+    sent_volumes: SentVolumes,
     item: Option<Entity>,
     /// Until when a `playing` report is left alone after the manager's own
     /// `pause`.
@@ -540,7 +593,7 @@ impl Receiver {
             active: false,
             playing: None,
             volume: None,
-            sent_volume: None,
+            sent_volumes: SentVolumes::default(),
             item: None,
             settle_until: None,
             take_retry: None,
@@ -561,7 +614,7 @@ impl Receiver {
         self.active = false;
         self.playing = None;
         self.volume = None;
-        self.sent_volume = None;
+        self.sent_volumes.clear();
         self.item = None;
     }
 
@@ -1040,9 +1093,8 @@ impl Manager {
         let volume = volume.min(100);
         let rx = &mut self.receivers[index];
         rx.volume = Some(volume);
-        if rx.sent_volume == Some(volume) {
+        if rx.sent_volumes.echo(volume, now) {
             // The echo of what this manager set: not a person's change.
-            rx.sent_volume = None;
             return;
         }
         let Some(spec) = self.spec_of(index) else {
@@ -1076,7 +1128,7 @@ impl Manager {
                         limit,
                         spec.key
                     );
-                    rx.sent_volume = Some(limit);
+                    rx.sent_volumes.sent(limit, now);
                     rx.command(&Api::SetVolume { volume: limit }, now);
                 }
             }
@@ -1098,11 +1150,11 @@ impl Manager {
                 continue;
             };
             let want = ((u32::from(spec.volume) + 5) / 10).min(100) as u8;
-            if want == have || rx.sent_volume == Some(want) {
+            if want == have || rx.sent_volumes.latest() == Some(want) {
                 continue;
             }
             let rx = &mut self.receivers[index];
-            rx.sent_volume = Some(want);
+            rx.sent_volumes.sent(want, now);
             rx.command(&Api::SetVolume { volume: want }, now);
         }
     }
@@ -1621,6 +1673,47 @@ mod tests {
         let paused = record_of(item.as_ref(), Some(&Status::Paused)).unwrap();
         assert_eq!(paused.state, PlayState::Paused);
         assert_eq!(record_of(None, Some(&Status::Playing)), None);
+    }
+
+    /// The red nightly of run 50854965353: an alarm's ramp sent 28 and then
+    /// 30, the echo of 28 arrived after 30 was sent, and it was taken for a
+    /// person's change, which ended the alarm.
+    #[test]
+    fn the_late_echo_of_an_earlier_ramp_step_is_still_an_echo() {
+        let start = Instant::now();
+        let mut sent = SentVolumes::default();
+        sent.sent(28, start);
+        sent.sent(30, start + Duration::from_millis(100));
+        assert_eq!(sent.latest(), Some(30));
+        let later = start + Duration::from_millis(150);
+        assert!(sent.echo(28, later), "the first step's echo");
+        assert_eq!(sent.latest(), Some(30), "the second is still awaited");
+        assert!(!sent.echo(28, later), "a second 28 is a person's");
+        assert!(sent.echo(30, later), "the second step's echo");
+        assert_eq!(sent.latest(), None);
+        assert!(!sent.echo(30, later), "echoed once, then a person's");
+    }
+
+    #[test]
+    fn an_echo_answers_for_the_steps_before_it_and_old_sends_lapse() {
+        let start = Instant::now();
+        let mut sent = SentVolumes::default();
+        for volume in [10, 20, 30] {
+            sent.sent(volume, start);
+        }
+        assert!(sent.echo(20, start), "10 was passed over");
+        assert!(!sent.echo(10, start), "so its report is a person's");
+        assert!(
+            !sent.echo(30, start + ECHO_WINDOW + Duration::from_millis(1)),
+            "too late to be the echo"
+        );
+        for volume in 0..=ECHO_REMEMBERED as u8 {
+            sent.sent(volume, start);
+        }
+        assert!(!sent.echo(0, start), "forgotten past the bound");
+        assert!(sent.echo(1, start));
+        sent.clear();
+        assert_eq!(sent.latest(), None);
     }
 
     #[test]

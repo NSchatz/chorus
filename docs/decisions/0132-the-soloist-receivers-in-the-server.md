@@ -91,7 +91,9 @@ All on 2026-10-03.
    the catalog (so the limits clamp it) and chorus's volume is sent back with `set_volume`;
    under `receiver` chorus only clamps. One echo rule serves both: a `volume_changed` equal to
    what the manager last sent is not applied. A snapshot's volume is a fact, not a change, and
-   is never applied to chorus.
+   is never applied to chorus. (Widened 2026-12-21, the fix-forward of nightly run 50854965353:
+   any volume sent in the last 3 s and not yet echoed counts, since an alarm's ramp sends
+   several; `docs/soloist.md`, "Volume".)
 10. **The Spotify alarm source is off unless `--soloist-alarms`.** P7: the Developer Policy's
     alarm clause is the owner's to read first. On, the manager checks the receiver (running,
     not expired or within a day of it, logged in), sends `play`, and answers the conductor when

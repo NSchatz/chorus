@@ -511,10 +511,13 @@ been scaled by it. P7 therefore asked for both mappings behind one switch:
   gain, chorus leaves its own volumes alone (they are per-room trims on top), and chorus only
   clamps: a Spotify volume above the target's limit is set back to the limit.
 
-The echo guard is one rule in both: a `volume_changed` equal to what the manager last sent is
-its own echo and is not applied. If the default is wrong for the owner's build (the audio is
-scaled by Soloist AND by chorus), music is quieter than the slider says and never louder: the
-limits hold under either mapping.
+The echo guard is one rule in both: a `volume_changed` equal to a volume the manager sent in the
+last 3 s and has not seen echoed (it remembers the last 16, both ASSUMED) is its own echo and is
+not applied. One last value is not enough: an alarm's ramp sends step after step, and the echo
+of an earlier step can arrive after a later one was sent (the red nightly of run 50854965353,
+where that late echo was taken for a person and ended the alarm). If the default is wrong for
+the owner's build (the audio is scaled by Soloist AND by chorus), music is quieter than the
+slider says and never louder: the limits hold under either mapping.
 
 ### The alarm source, and why it ships off
 
