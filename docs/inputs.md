@@ -52,11 +52,13 @@ Also accepted and never played: `none` (`source-none`), `player:<id>` (`player-s
 alarm has no media to hand a player), and a stored source that was edited out of the state file
 (`not-stored`; the catalog refuses forgetting one an alarm plays).
 
-Snooze is not a control command today (the schedule library has the arithmetic; nothing sends
-it), so there is nothing source-specific to say about it. Stop (`alarm_stop`, `alarm_delete`,
-the alarm's own `duration_min`, a person's command naming one of its rooms), the ramp from
-silence, the two second end fade and the restore of each room's group, volume, mute and source
-are the schedule runtime's and are the same for every source.
+Snooze (`alarm_snooze`, P16, ADR 0281) ends the ring as a stop does and rings the alarm again
+later as if it had just fired, so it behaves as for the other sources: a stored source is asked
+for again (and falls back to the chime again if it fails), a line-in plays if it is offered
+then. Stop (`alarm_stop`, `alarm_snooze`, `alarm_delete`, the alarm's own `duration_min`, a
+person's command naming one of its rooms), the ramp from silence, the two second end fade and the
+restore of each room's group, volume, mute and source are the schedule runtime's and are the
+same for every source.
 
 ### An alarm with a stored source
 

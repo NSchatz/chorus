@@ -10,6 +10,7 @@ import { afterEach, test } from "node:test";
 import {
   alarmDeleteCommand,
   alarmSetCommand,
+  alarmSnoozeCommand,
   alarmStopCommand,
   createClient,
   sleepCommand,
@@ -113,7 +114,18 @@ function houseServer(start = {}) {
       const held = alarms.find((alarm) => alarm.alarm === fields.alarm);
       alarms = [...alarms.filter((alarm) => alarm !== held), { ...fields, ringing: held?.ringing ?? false }].sort(by("alarm"));
     } else if (t === "alarm_delete") alarms = alarms.filter((alarm) => alarm.alarm !== fields.alarm);
-    else if (t === "alarm_stop") alarms = alarms.map((alarm) => (alarm.alarm === fields.alarm ? { ...alarm, ringing: false } : alarm));
+    else if (t === "alarm_stop") {
+      alarms = alarms.map((alarm) => {
+        if (alarm.alarm !== fields.alarm) return alarm;
+        const { snoozed_s: _snoozed, ...kept } = alarm;
+        return { ...kept, ringing: false };
+      });
+    } else if (t === "alarm_snooze") {
+      // (P16) A ringing alarm stops and is snoozed, 9 minutes when no number is sent.
+      alarms = alarms.map((alarm) =>
+        alarm.alarm === fields.alarm && alarm.ringing ? { ...alarm, ringing: false, snoozed_s: (fields.minutes ?? 9) * 60 } : alarm,
+      );
+    }
     else if (t === "source_store") {
       if (fields.kind === "url" && !/^https?:\/\//.test(fields.value)) {
         return refuse("value", `'${fields.value}' is not a URL this server stores: it starts with 'http://' or 'https://'`);
@@ -181,6 +193,8 @@ test("the commands are the catalog's own vectors", () => {
   assert.equal(alarmSetCommand({ ...wake, alarm: "radio", source: "stored:morning-radio" }), fixture("alarm_set-stored.json"));
   assert.equal(alarmDeleteCommand("wake"), fixture("alarm_delete.json"));
   assert.equal(alarmStopCommand("wake"), fixture("alarm_stop.json"));
+  assert.equal(alarmSnoozeCommand("wake"), fixture("alarm_snooze.json"));
+  assert.equal(alarmSnoozeCommand("wake", 5), fixture("alarm_snooze-minutes.json"));
   assert.equal(sleepCommand("bedroom", 30), fixture("sleep.json"));
   assert.equal(sourceStoreCommand(RADIO.id, RADIO.kind, RADIO.value, RADIO.name), fixture("source_store.json"));
   assert.equal(sourceStoreCommand(PLAYLIST.id, PLAYLIST.kind, PLAYLIST.value, PLAYLIST.name), fixture("source_store-spotify.json"));
@@ -188,6 +202,8 @@ test("the commands are the catalog's own vectors", () => {
   // A count is held to the catalog's bounds, and an alarm with no day rings once.
   assert.match(alarmSetCommand({ ...wake, days: [], rampS: 9999, durationMin: -4 }), /"days":\[\],.*"ramp_s":600,"duration_min":0,/);
   assert.equal(sleepCommand("den", 9999), '{"v":2,"t":"sleep","target":"den","minutes":720}');
+  assert.equal(alarmSnoozeCommand("den", 9999), '{"v":2,"t":"alarm_snooze","alarm":"den","minutes":1440}');
+  assert.equal(alarmSnoozeCommand("den", 0), '{"v":2,"t":"alarm_snooze","alarm":"den","minutes":1}');
 });
 
 test("the state's alarms, sleep timers, stored sources, chimes and receivers are read as the catalog writes them", () => {
@@ -201,8 +217,9 @@ test("the state's alarms, sleep timers, stored sources, chimes and receivers are
   assert.deepEqual(storedSourcesOf(inputs), [RADIO, PLAYLIST]);
   assert.deepEqual(alarmsOf(inputs).map((alarm) => [alarm.id, alarm.source, alarm.ringing]), [["radio", "stored:morning-radio", false]]); // prettier-ignore
   assert.deepEqual(alarmsOf({ alarms: [WAKE] }), [
-    { id: "wake", target: "bedroom", time: "06:45", days: WAKE.days, source: "chime:bell", volume: 300, rampS: 30, durationMin: 60, enabled: true, ringing: false }, // prettier-ignore
+    { id: "wake", target: "bedroom", time: "06:45", days: WAKE.days, source: "chime:bell", volume: 300, rampS: 30, durationMin: 60, enabled: true, ringing: false, snoozedS: null }, // prettier-ignore
   ]);
+  assert.equal(alarmsOf({ alarms: [{ ...WAKE, snoozed_s: 412 }] })[0].snoozedS, 412);
   assert.deepEqual(receiversOf(JSON.parse(fixture("state-soloist.json"))), ["room:kitchen"]);
   // A server that says none of it: no chime is known, no receiver runs, and
   // a timer has no count.
@@ -620,4 +637,37 @@ test("its styles name tokens, never a literal colour or length", () => {
   const sheet = customElements.get("chorus-alarms").styles.cssText;
   assert.match(sheet, /height: var\(--control-size\)/);
   assert.doesNotMatch(sheet, /#[0-9a-f]{3,8}\b|\b\d+(px|rem|em)\b/i);
+});
+
+test("a ringing alarm is snoozed with one command, and the screen says when it rings again until it is stopped", async () => {
+  const server = houseServer({ alarms: [{ ...WAKE, ringing: true }] });
+  const app = await open(server);
+  const row = () => alarmRow(app, "wake");
+  let now = 5_000;
+  screenOf(app).clock = () => now;
+
+  // Snooze sits beside Stop while it rings, and sends no number: the server's 9 minutes.
+  assert.ok(getByLabel(app, "Stop alarm wake"));
+  getByLabel(app, "Snooze alarm wake").click();
+  await rendered(app);
+  assert.deepEqual(server.commands, [fixture("alarm_snooze.json")]);
+  assert.equal(row().hasAttribute("data-ringing"), false);
+  assert.deepEqual(queryAllByLabel(app, "Snooze alarm wake"), [], "a snoozed alarm does not ring");
+  assert.equal(words(row(), "snoozed"), "Snoozed, rings again in 9 min");
+
+  // The screen counts down between two states, and takes each state's word.
+  now += 61_000;
+  screenOf(app).tick();
+  await rendered(app);
+  assert.equal(words(row(), "snoozed"), "Snoozed, rings again in 8 min");
+  server.send({ ...server.snapshot, alarms: [{ ...WAKE, ringing: false, snoozed_s: 290 }] });
+  await rendered(app);
+  assert.equal(words(row(), "snoozed"), "Snoozed, rings again in 5 min");
+
+  // Stop clears the snooze.
+  getByLabel(app, "Stop alarm wake").click();
+  await rendered(app);
+  assert.equal(server.commands[1], fixture("alarm_stop.json"));
+  assert.equal(row().querySelector('[data-value="snoozed"]'), null);
+  assert.deepEqual(queryAllByLabel(app, "Stop alarm wake"), []);
 });

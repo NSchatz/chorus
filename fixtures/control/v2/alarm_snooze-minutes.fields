@@ -1,0 +1,13 @@
+# Canonical input for the catalog v2 alarm_snooze-minutes vector.
+#
+# Encoding these field values must produce exactly alarm_snooze-minutes.json, and decoding
+# alarm_snooze-minutes.json must recover exactly these field values.
+#
+# (P16, ADR 0281) A snooze that says how long: 1 to MAX_SNOOZE_MIN (1440) minutes.
+#
+# Format: one "key = value" per line. A line whose first non-space character is
+# '#' is a comment; a '#' anywhere else is an ordinary character.
+
+message_type = alarm_snooze
+alarm = wake
+minutes = 5

@@ -52,7 +52,7 @@ pub mod tzif;
 pub mod window;
 pub mod zone;
 
-pub use alarm::{due_between, Alarm, Due, DEFAULT_SNOOZE_MIN};
+pub use alarm::{due_between, Alarm, Due, DEFAULT_SNOOZE_MIN, MAX_SNOOZE_MIN};
 pub use chime::{encode, render, Chime, PcmFormat, RenderError};
 pub use civil::{Civil, Days, TimeOfDay, Weekday};
 pub use ramp::{alarm_ramp, Ramp, DEFAULT_ALARM_RAMP_S};

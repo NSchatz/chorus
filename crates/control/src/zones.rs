@@ -56,6 +56,8 @@
 //! - [`Zones::start_ramp`], [`Zones::runtime_volume`] and [`Zones::stop_ramp`]
 //!   move a room's volume over time, every step clamped;
 //! - [`Zones::set_alarm_ringing`] records an alarm as ringing or not;
+//! - [`Zones::set_alarm_snoozed`] (P16) records an alarm's pending snooze
+//!   and how long it has left;
 //! - [`Zones::sleep_expired`] removes a sleep timer that ran out;
 //! - [`Zones::offer_input`] and [`Zones::withdraw_input`] say which line-ins
 //!   are offered.
@@ -317,6 +319,10 @@ pub struct Zones {
     alarms: Vec<Alarm>,
     /// (v2) Alarms ringing now. Never persisted.
     ringing: Vec<String>,
+    /// (P16, ADR 0281) Alarms with a pending snooze, sorted by id, each with
+    /// the whole seconds left as the schedule runtime last counted them.
+    /// Never persisted: a restart loses a snooze.
+    snoozed: Vec<(String, u32)>,
     /// (v2) Sleep timers asked for, sorted by target. Never persisted.
     sleep: Vec<SleepTimer>,
     /// (v2) Autoplay rules, sorted by input.
@@ -1024,8 +1030,18 @@ impl Zones {
                 self.alarm_exists(alarm)?;
                 self.alarms.retain(|a| a.id != *alarm);
                 self.ringing.retain(|a| a != alarm);
+                self.snoozed.retain(|(a, _)| a != alarm);
             }
             Command::AlarmStop { alarm } => {
+                self.alarm_exists(alarm)?;
+                self.ringing.retain(|a| a != alarm);
+                // (P16) Stop clears a pending snooze as well.
+                self.snoozed.retain(|(a, _)| a != alarm);
+            }
+            // (P16) It stops ringing here; the schedule runtime records the
+            // snooze, when the alarm was ringing, and says it with
+            // `set_alarm_snoozed`.
+            Command::AlarmSnooze { alarm, .. } => {
                 self.alarm_exists(alarm)?;
                 self.ringing.retain(|a| a != alarm);
             }
@@ -2159,6 +2175,37 @@ impl Zones {
         Ok(())
     }
 
+    /// (P16, ADR 0281) Say an alarm has a pending snooze with `seconds` whole
+    /// seconds left, rounded up, or (`None`) that it has none. The count is
+    /// kept every time, so a state read at any instant says it to the
+    /// second; the serial moves, and so a state is sent, only when a snooze
+    /// appears or ends or its whole minutes left (rounded up) change, as for
+    /// a sleep timer's `remaining_s` (ADR 0194). Returns whether the serial
+    /// moved. An alarm the model does not have has no snooze.
+    pub fn set_alarm_snoozed(&mut self, alarm: &str, seconds: Option<u32>) -> bool {
+        let before = self.alarm_snoozed(alarm);
+        let seconds = seconds.filter(|_| self.alarms.iter().any(|a| a.id == alarm));
+        self.snoozed.retain(|(a, _)| a != alarm);
+        if let Some(s) = seconds {
+            self.snoozed.push((alarm.to_string(), s));
+            self.snoozed.sort();
+        }
+        let moved = before.map(|s| s.div_ceil(60)) != seconds.map(|s| s.div_ceil(60));
+        if moved {
+            self.serial += 1;
+        }
+        moved
+    }
+
+    /// (P16) The whole seconds left of an alarm's pending snooze, if it has
+    /// one.
+    pub fn alarm_snoozed(&self, alarm: &str) -> Option<u32> {
+        self.snoozed
+            .iter()
+            .find(|(a, _)| a == alarm)
+            .map(|(_, s)| *s)
+    }
+
     /// Remove a sleep timer the runtime counted down. Returns whether there
     /// was one.
     pub fn sleep_expired(&mut self, target: &str) -> bool {
@@ -3089,6 +3136,12 @@ impl Zones {
                 let mut v = alarm_value(a);
                 if let Value::Obj(fields) = &mut v {
                     fields.push(("ringing".to_string(), Value::Bool(self.is_ringing(&a.id))));
+                    // (P16, ADR 0281) Written only while a snooze is
+                    // pending, so a state with none says the bytes it said
+                    // before and the committed state vectors did not move.
+                    if let Some(left) = self.alarm_snoozed(&a.id) {
+                        fields.push(("snoozed_s".to_string(), Value::int(i64::from(left))));
+                    }
                 }
                 v
             })

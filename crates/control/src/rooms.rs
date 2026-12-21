@@ -873,6 +873,17 @@ pub const MAX_DURATION_MIN: u32 = 720;
 /// Longest a sleep timer may run, in minutes. ASSUMED: twelve hours.
 pub const MAX_SLEEP_MIN: u32 = 720;
 
+/// (P16, ADR 0281) The snooze an `alarm_snooze` with no `minutes` asks for.
+/// The schedule library's `DEFAULT_SNOOZE_MIN` (ADR 0072, ASSUMED there: the
+/// common clock-radio default), repeated here because this crate depends on
+/// nothing; `tests/catalog_v2.rs` holds the two equal.
+pub const DEFAULT_SNOOZE_MIN: u32 = 9;
+
+/// (P16, ADR 0281) The longest snooze `alarm_snooze` accepts, in minutes: the
+/// schedule library's `MAX_SNOOZE_MIN` (a day, ASSUMED there as a bound),
+/// held equal to it by `tests/catalog_v2.rs`.
+pub const MAX_SNOOZE_MIN: u32 = 24 * 60;
+
 /// Most quiet-hours windows one room may have. ASSUMED: enough for a
 /// different window every day of the week, with one to spare.
 pub const MAX_QUIET_WINDOWS: usize = 8;

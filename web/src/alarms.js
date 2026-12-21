@@ -1,6 +1,7 @@
 // The house's alarms, its stored sources and its sleep timers
-// (docs/control-plane.md: `alarm_set`, `alarm_delete`, `alarm_stop`, `sleep`,
-// `source_store`, `source_forget`; docs/inputs.md, "The four alarm sources").
+// (docs/control-plane.md: `alarm_set`, `alarm_delete`, `alarm_stop`,
+// `alarm_snooze`, `sleep`, `source_store`, `source_forget`; docs/inputs.md,
+// "The four alarm sources").
 //
 // It is one of the app's further screens and registers itself with the
 // navigation (routes.js) at `#/alarms`; the home links to it.
@@ -8,8 +9,10 @@
 // Three parts, each of them the server's state and nothing else:
 //
 //   Alarms          every alarm the state lists: when it rings, where, what
-//                   it plays, its switch, "Stop" while it rings, "Edit" and
-//                   "Delete". Under them the alarm being written.
+//                   it plays, its switch, "Snooze" and "Stop" while it
+//                   rings, "Rings again in N min" and "Stop" while a snooze
+//                   is pending, "Edit" and "Delete". Under them the alarm
+//                   being written.
 //   Stored sources  the stream URLs and Spotify URIs the server keeps for an
 //                   alarm to play, each with "Forget", and the one being
 //                   written.
@@ -30,10 +33,13 @@
 // under another name makes a second alarm. An alarm's switch sends the alarm
 // as the server holds it with `enabled` the opposite.
 //
-// A sleep timer's time left is the server's (`remaining_s`). The server sends
-// a state for the countdown alone only when the whole minutes change, so the
-// screen counts the seconds down on its own between two states, on the
-// monotonic clock, and takes every state's value as the truth.
+// A sleep timer's time left is the server's (`remaining_s`), and so is a
+// snoozed alarm's (`snoozed_s`, P16). The server sends a state for either
+// countdown alone only when the whole minutes change, so the screen counts the
+// seconds down on its own between two states, on the monotonic clock, and
+// takes every state's value as the truth. Snooze sends no number: the server's
+// default (9 minutes) is the one length, and a pending snooze is lost if the
+// server restarts (P16, ADR 0281).
 
 import { LitElement, css, html, nothing } from "lit";
 
@@ -44,6 +50,7 @@ import {
   WEEK,
   alarmDeleteCommand,
   alarmSetCommand,
+  alarmSnoozeCommand,
   alarmStopCommand,
   sleepCommand,
   sourceForgetCommand,
@@ -234,7 +241,8 @@ export class ChorusAlarms extends LitElement {
       outline: var(--focus-ring-width) solid var(--focus);
       outline-offset: var(--focus-ring-offset);
     }
-    [data-value="ringing"] {
+    [data-value="ringing"],
+    [data-value="snoozed"] {
       color: var(--accent);
     }
     [data-fallback],
@@ -289,7 +297,10 @@ export class ChorusAlarms extends LitElement {
       const held = list.dataset.holds;
       if (list.value !== held) list.value = held;
     }
-    this._tickEvery(this.isConnected && (this.sleep ?? []).some((timer) => timer.remainingS !== null));
+    const counting =
+      (this.sleep ?? []).some((timer) => timer.remainingS !== null) ||
+      (this.alarms ?? []).some((alarm) => alarm.snoozedS !== null && alarm.snoozedS !== undefined);
+    this._tickEvery(this.isConnected && counting);
   }
 
   _tickEvery(on) {
@@ -310,8 +321,13 @@ export class ChorusAlarms extends LitElement {
   // passed here since it was heard. It never goes below zero, and the entry
   // leaves the screen when it leaves the state, not when this reaches zero.
   _left(timer) {
+    return this._since(timer.remainingS);
+  }
+
+  // The same for any count of seconds the state said.
+  _since(seconds) {
     const passed = Math.floor(Math.max(0, this.clock() - this._heardAt) / 1000);
-    return Math.max(0, timer.remainingS - passed);
+    return Math.max(0, seconds - passed);
   }
 
   _ask(subject, body) {
@@ -400,6 +416,11 @@ export class ChorusAlarms extends LitElement {
     this._ask(alarmSubject(id), alarmStopCommand(id));
   }
 
+  _onSnooze(event) {
+    const id = event.currentTarget.dataset.alarm;
+    this._ask(alarmSubject(id), alarmSnoozeCommand(id));
+  }
+
   _onDelete(event) {
     const id = event.currentTarget.dataset.alarm;
     this._ask(alarmSubject(id), alarmDeleteCommand(id));
@@ -408,7 +429,7 @@ export class ChorusAlarms extends LitElement {
   _onEdit(event) {
     const alarm = this._alarmOf(event.currentTarget.dataset.alarm);
     if (!alarm) return;
-    const { id, ringing: _ringing, ...fields } = alarm;
+    const { id, ringing: _ringing, snoozedS: _snoozedS, ...fields } = alarm;
     this._alarm = { alarm: id, ...fields };
   }
 
@@ -438,10 +459,18 @@ export class ChorusAlarms extends LitElement {
           <span data-value="enabled">${alarm.enabled ? "On" : "Off"}</span>
           ${alarm.ringing
             ? html`<span data-value="ringing">Ringing now</span>
+                <button type="button" data-alarm=${alarm.id} aria-label="Snooze alarm ${alarm.id}" @click=${this._onSnooze}>
+                  Snooze
+                </button>
                 <button type="button" data-alarm=${alarm.id} aria-label="Stop alarm ${alarm.id}" @click=${this._onStop}>
                   Stop
                 </button>`
-            : nothing}
+            : alarm.snoozedS !== null && alarm.snoozedS !== undefined
+              ? html`<span data-value="snoozed">Snoozed, rings again in ${Math.ceil(this._since(alarm.snoozedS) / 60)} min</span>
+                  <button type="button" data-alarm=${alarm.id} aria-label="Stop alarm ${alarm.id}" @click=${this._onStop}>
+                    Stop
+                  </button>`
+              : nothing}
           <button type="button" data-alarm=${alarm.id} aria-label="Edit alarm ${alarm.id}" @click=${this._onEdit}>Edit</button>
           <button type="button" data-alarm=${alarm.id} aria-label="Delete alarm ${alarm.id}" @click=${this._onDelete}>
             Delete
