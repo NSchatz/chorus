@@ -157,5 +157,6 @@ the number of the pull request that added it.
 | 0250 | [the knobs' ADC binding is compiled only into an image whose board profile wires a knob](0250-knobs-only-in-a-knobs-image.md) |
 | 0253 | [the config flow imports probatio, Home Assistant's validation engine since 2026.10](0253-the-config-flow-imports-probatio.md) |
 | 0259 | [a workspace test past its limit is ended and fails, named: 60 s by default, 3x its measured time for a longer one](0259-a-test-past-its-limit-is-ended.md) |
+| 0276 | [a pull request that changes a gate step's script runs that step, and one labelled full-gate runs the full gate](0276-a-pull-request-runs-the-steps-its-scripts-feed.md) |
 | 0282 | [a line-in start with no `stream_format` within 3 s (ASSUMED), or one whose format is refused, counts as the input gone, so an alarm on it rings the chime](0282-an-unanswered-or-refused-line-in-start-is-the-input-gone.md) |
 | 0283 | [a pull request merges when an independent reviewer passes it and its CI run is green, through the merge queue](0283-a-merge-waits-for-its-pull-requests-ci.md) |

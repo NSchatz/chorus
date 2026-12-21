@@ -8,15 +8,24 @@ name: ci
 # (tools/changed.sh, from `cargo metadata`), and the Home Assistant, web and
 # firmware host checks only when their trees changed. A docs-only change builds
 # and tests nothing. Two minutes is the target; a slower run warns and does not
-# fail. The full gate (`make gate-full`) runs nightly on main from
-# .github/workflows/nightly.yml.
+# fail. A change to a full-gate step's own script runs that step too, and the
+# steps it needs before it (tools/changed.sh prints them; P15, ADR 0276). The
+# full gate (`make gate-full`) runs nightly on main from
+# .github/workflows/nightly.yml, and in this job, with nightly.yml's setup,
+# instead of gate-quick on a pull request labelled `full-gate` (the lead labels
+# one that changes tools/gate.sh, tools/changed.sh, tools/lib.sh,
+# tools/firmware-image.sh or a workflow). Since ADR 0283 the merge waits for
+# that run as for any pull request run.
 #
 # A pull request merges when its gate passes and one fresh-context reviewer has
 # read the diff; a red night gets a fix-forward task. A push to a pull request's
 # branch cancels the run in progress for that branch; a push to main is never
-# cancelled.
+# cancelled. Adding the `full-gate` label starts the full gate (and cancels the
+# changed-only run); any other label starts a run that cancels nothing and
+# skips the job.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   workflow_dispatch:
@@ -27,12 +36,17 @@ permissions:
 concurrency:
   group: >-
     ci-${{ github.event_name == 'push' && github.sha
+    || github.event.action == 'labeled'
+    && github.event.label.name != 'full-gate' && github.run_id
     || github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   gate:
     name: make gate-quick
+    if: >-
+      github.event.action != 'labeled'
+      || github.event.label.name == 'full-gate'
     # No CARGO_*, CMAKE_* or RUST* variable at the job level: rust-cache folds
     # them into its key, and this job restores nightly.yml's cache.
     runs-on: ubuntu-24.04
@@ -52,6 +66,9 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          FULL_GATE: >-
+            ${{ contains(github.event.pull_request.labels.*.name,
+            'full-gate') }}
         run: |
           base="${PR_BASE:-$PUSH_BEFORE}"
           if [ -z "$base" ] ||
@@ -64,6 +81,17 @@ jobs:
             echo "CHORUS_GATE_PR=$PR_NUMBER" >> "$GITHUB_ENV"
           fi
           git diff --name-only "$base"...HEAD | sed 's/^/changed: /'
+          # A pull request labelled full-gate runs the full gate, which needs
+          # everything below.
+          if [ "$FULL_GATE" = true ]; then
+            echo "full gate: this pull request is labelled full-gate"
+            {
+              echo "full=1"
+              echo "firmware-tree=1"
+              echo "idf=1"
+              echo "qemu=1"
+            } >> "$GITHUB_OUTPUT"
+          fi
           # The firmware tree, and anything that runs chorus-server's or
           # chorus-protocol's tests (tools/changed.sh: a crate, a crate they
           # depend on, the workspace files, web/): those tests build the
@@ -74,6 +102,18 @@ jobs:
           if git diff --name-only "$base"...HEAD | grep -q -E "$tree"; then
             echo "firmware-tree=1" >> "$GITHUB_OUTPUT"
           fi
+          # A changed step script's steps (tools/changed.sh --steps, no
+          # cargo): the firmware image needs ESP-IDF and ccache, and the
+          # emulator steps the pinned emulator too.
+          steps="$(bash tools/changed.sh --steps "$base" | cut -d' ' -f2)"
+          for s in $steps; do echo "step: $s"; done
+          if grep -qx 'firmware-esp32s3-qemu' <<< "$steps"; then
+            echo "firmware-tree=1" >> "$GITHUB_OUTPUT"
+            echo "idf=1" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qx -E 'qemu-boot|ota-qemu' <<< "$steps"; then
+            echo "qemu=1" >> "$GITHUB_OUTPUT"
+          fi
 
       # The gate's pinned tools from mise.toml, checked against mise.lock's
       # digests (mise-action v5.0.0,
@@ -83,6 +123,22 @@ jobs:
         uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5  # v5.0.0
         with:
           version: 2026.7.5
+
+      # The full gate's web steps run the two pins mise installed, as in
+      # nightly.yml: the runner's own node must not be the one on PATH.
+      - name: Node and pnpm
+        if: steps.plan.outputs.full == '1'
+        run: |
+          pin() { sed -n "s|^\"$1\" = \"\(.*\)\"\$|\1|p" mise.toml; }
+          echo "node $(node --version), pnpm $(pnpm --version)"
+          test "$(node --version)" = "v$(pin core:node)"
+          test "$(pnpm --version)" = "$(pin aqua:pnpm/pnpm)"
+
+      # The full gate's one browser test needs the pinned Chromium build, as
+      # in nightly.yml.
+      - name: Chromium for the browser smoke test
+        if: steps.plan.outputs.full == '1'
+        run: bash tools/web.sh smoke-install --with-deps
 
       # rust-toolchain.toml names the exact toolchain; rustup installs it on
       # first use.
@@ -112,6 +168,31 @@ jobs:
             https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
           echo "CHORUS_IDF_V61_DIR=$HOME/esp-idf" >> "$GITHUB_ENV"
 
+      # Only for the full gate or a changed step script whose step builds the
+      # emulator's image: the ESP-IDF toolchain on the tree cloned above, and
+      # ccache, as in nightly.yml.
+      - name: ESP-IDF
+        if: steps.plan.outputs.idf == '1'
+        run: |
+          sudo apt-get update && sudo apt-get install -y ccache
+          git -C "$HOME/esp-idf" rev-parse HEAD
+          "$HOME/esp-idf/install.sh" esp32s3
+          # cmake and ninja are installed on request in v6.1 (ADR 0042).
+          (cd "$HOME/esp-idf" && python3 tools/idf_tools.py install cmake ninja)
+          printf '. %s/export.sh\n' "$HOME/esp-idf" > "$HOME/idf-env.sh"
+          echo "CHORUS_IDF_ENV=$HOME/idf-env.sh" >> "$GITHUB_ENV"
+
+      # Only for the full gate or the emulator steps: the pinned emulator, as
+      # in nightly.yml.
+      - name: Emulator
+        if: steps.plan.outputs.qemu == '1'
+        run: |
+          echo "CHORUS_QEMU_HOME=$HOME/chorus-qemu" >> "$GITHUB_ENV"
+          echo "CHORUS_QEMU_LIBS=$HOME/chorus-qemu-libs" >> "$GITHUB_ENV"
+          export CHORUS_QEMU_HOME="$HOME/chorus-qemu"
+          export CHORUS_QEMU_LIBS="$HOME/chorus-qemu-libs"
+          bash tools/qemu-env.sh install
+
       # The identity step's private term list, as in nightly.yml: written to
       # the runner's temp directory, every term masked; a fork's pull request
       # has no secrets and the step prints SKIPPED there only.
@@ -139,7 +220,21 @@ jobs:
           echo "CHORUS_IDENTITY_TERMS=$f" >> "$GITHUB_ENV"
 
       - name: make gate-quick
+        if: steps.plan.outputs.full != '1'
+        env:
+          IDF_PY_BUILD_JOBS: "2"
+          CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: make gate-quick
+
+      # The build-parallelism variables as nightly.yml sets them.
+      - name: make gate-full
+        if: steps.plan.outputs.full == '1'
+        env:
+          IDF_PY_BUILD_JOBS: "2"
+          CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CARGO_BUILD_JOBS: "2"
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+        run: make gate-full
 
       - name: Gate logs
         if: failure()

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The standard gate targets (Makefile gate-quick and gate-full) and the workflows that call them,
-# the per-test limit of the web tests' run, the failure lines a red gate step prints, and the
-# default goal (help, not a build).
+# the per-test limit of the web tests' run, the failure lines a red gate step prints, the
+# default goal (help, not a build), the gate step scripts tools/changed.sh maps to their steps
+# and the `full-gate` label (P15).
 # chorus has no host gate, so the targets are aliases: this reads what make would run (`make -n`)
 # and what the workflows' run steps call, and builds and runs nothing.
 #
@@ -112,12 +113,110 @@ test_bare_make_builds_nothing() {
     fi
 }
 
+# 7. A changed gate step script runs its step and the steps it needs before it (P15, ADR 0276):
+# tools/changed.sh --steps, run in a throwaway repository, prints the table's steps for each path,
+# in the full gate's order, and nothing for a docs change or a script it does not map.
+test_changed_maps_step_scripts() {
+    local repo out want path bad=0
+    repo="$(mktemp -d)"
+    mkdir -p "$repo/tools"
+    cp tools/changed.sh "$repo/tools/"
+    git -C "$repo" init -q
+    git -C "$repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m base
+    while IFS='|' read -r path want; do
+        mkdir -p "$repo/$(dirname "$path")"
+        : > "$repo/$path"
+        out="$(bash "$repo/tools/changed.sh" --steps HEAD | paste -sd' ' -)"
+        rm -f "$repo/$path"
+        if [ "$out" != "$want" ]; then
+            fail "${FUNCNAME[0]}" "$path printed '$out', not '$want'"
+            bad=1
+        fi
+    done <<'TABLE'
+tools/image.sh|step image
+tools/zig-musl-cc.sh|step image
+deploy/compose.yaml|step image
+tools/build-dir.sh|step image step soloist-image step soloist-lists
+tools/soloist-image.sh|step image step soloist-image step soloist-lists
+tools/soloist-image-test.py|step image step soloist-image step soloist-lists
+tools/soloist-lists.py|step image step soloist-image step soloist-lists
+deploy/soloist/debian-packages.pins|step image step soloist-image step soloist-lists
+deploy/soloist/server.compose.yaml|step image step soloist-image step soloist-lists
+tools/qemu-boot-run.sh|step build step firmware-esp32s3-qemu step qemu-boot
+tools/qemu/lib.sh|step build step firmware-esp32s3-qemu step qemu-boot step ota-qemu
+tools/qemu-env.sh|step build step firmware-esp32s3-qemu step qemu-boot step ota-qemu
+tools/ota-qemu-run.sh|step build step firmware-esp32s3-qemu step ota-qemu
+tools/firmware-stage.sh|step build step firmware-esp32s3-qemu step ota-qemu
+tools/endpoint-package.sh|step endpoint-packages
+tools/gate.sh|
+docs/x.md|
+TABLE
+    # tools/web.sh is the app's step, as web/ is: `web`, with no crate.
+    : > "$repo/tools/web.sh"
+    out="$(bash "$repo/tools/changed.sh" HEAD | paste -sd' ' -)"
+    if [ "$out" != web ]; then
+        fail "${FUNCNAME[0]}" "tools/web.sh printed '$out', not 'web'"
+        bad=1
+    fi
+    rm -rf "$repo"
+    [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
+}
+
+# 8. Every step tools/changed.sh can print is a case of tools/gate.sh's script_step, which runs it
+# by name: a case label inside that function's body, not anywhere in the file.
+test_gate_runs_every_mapped_step() {
+    local s body missing=()
+    body="$(sed -n '/^script_step() {$/,/^}$/p' tools/gate.sh)"
+    if [ -z "$body" ]; then
+        fail "${FUNCNAME[0]}" "tools/gate.sh has no script_step function"
+        return
+    fi
+    for s in $(sed -n 's/.*steps+=(\(.*\)) ;;$/\1/p' tools/changed.sh | tr ' ' '\n' | sort -u); do
+        grep -qE "^ *$s\)" <<< "$body" || missing+=("$s")
+    done
+    if [ "${#missing[@]}" -eq 0 ]; then
+        pass "${FUNCNAME[0]}"
+    else
+        fail "${FUNCNAME[0]}" "tools/gate.sh's script_step has no case for: ${missing[*]}"
+    fi
+}
+
+# 9. A pull request labelled full-gate runs the full gate: ci.yml starts on the label, reads it,
+# and runs make gate-full in place of make gate-quick when it is there. The job runs on the
+# full-gate label and no other, and a run started by another label has a concurrency group of
+# its own (its run id), so it cancels nothing.
+test_full_gate_label_runs_full_gate() {
+    local ci=.github/workflows/ci.yml job conc
+    job="$(sed -n '/^  gate:$/,/runs-on:/p' "$ci" | tr -s ' \n' ' ')"
+    conc="$(sed -n '/^concurrency:$/,/cancel-in-progress:/p' "$ci" | tr -s ' \n' ' ')"
+    if ! grep -q 'types: \[.*labeled.*\]' "$ci"; then
+        fail "${FUNCNAME[0]}" "$ci does not start on a label"
+    elif ! grep -qF "if: >- github.event.action != 'labeled' || github.event.label.name == 'full-gate'" <<< "$job"; then
+        fail "${FUNCNAME[0]}" "$ci's gate job does not run on the full-gate label alone: $job"
+    elif ! grep -qF "|| github.event.action == 'labeled' && github.event.label.name != 'full-gate' && github.run_id ||" <<< "$conc"; then
+        fail "${FUNCNAME[0]}" "$ci's concurrency group does not give another label's run its own group: $conc"
+    elif ! grep -q 'contains(github.event.pull_request.labels.\*.name,' "$ci"; then
+        fail "${FUNCNAME[0]}" "$ci does not read the pull request's labels"
+    elif ! grep -A1 -- '- name: make gate-full' "$ci" | grep -q "if: steps.plan.outputs.full == '1'"; then
+        fail "${FUNCNAME[0]}" "$ci has no make gate-full step run when the plan says full"
+    elif ! grep -A1 -- '- name: make gate-quick' "$ci" | grep -q "if: steps.plan.outputs.full != '1'"; then
+        fail "${FUNCNAME[0]}" "$ci's make gate-quick step still runs on a full-gate pull request"
+    elif ! grep -qE '^[[:space:]]*run: make gate-full$' "$ci"; then
+        fail "${FUNCNAME[0]}" "$ci does not run make gate-full"
+    else
+        pass "${FUNCNAME[0]}"
+    fi
+}
+
 test_gate_quick_keeps_ci_base
 test_gate_full_is_gate
 test_workflows_call_standard_targets
 test_web_sh_sets_60_second_limit
 test_failure_lines_name_the_failing_tests
 test_bare_make_builds_nothing
+test_changed_maps_step_scripts
+test_gate_runs_every_mapped_step
+test_full_gate_label_runs_full_gate
 
 if [ "$fails" -ne 0 ]; then
     echo "gate targets: $fails failed" >&2
