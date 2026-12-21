@@ -505,8 +505,8 @@ mod tests {
         let last = tv
             .heard()
             .into_iter()
-            .filter(|m| m.opcode == Some(opcode::REPORT_AUDIO_STATUS))
-            .last()
+            .rev()
+            .find(|m| m.opcode == Some(opcode::REPORT_AUDIO_STATUS))
             .expect("a report");
         assert_eq!(last.operands, vec![38]);
         cec.disconnect();
