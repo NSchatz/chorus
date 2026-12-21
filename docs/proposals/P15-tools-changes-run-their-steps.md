@@ -95,3 +95,13 @@ change them pay. The label covers the files B cannot map (`tools/gate.sh`, `tool
    the gate itself, but a change to the "without waiting for CI" rule).
 
 Nothing is built until the owner decides; this pull request adds only this document.
+
+## What was read
+
+Local files and this repository's own GitHub records only; no web page and no outside source.
+At `origin/main` f20a686, read 2026-12-21: `tools/changed.sh`, `tools/gate.sh` (the changed mode and
+the step list), `tools/lib.sh` (`build_once`), `tools/image.sh`, `tools/qemu-boot-run.sh`,
+`tools/ota-qemu-run.sh`, `tools/qemu/lib.sh`, `tools/firmware-image.sh`,
+`.github/workflows/ci.yml`, `docs/decisions/0140-ci-is-the-gate.md`, `docs/working-agreement.md`
+and CLAUDE.md. GitHub: pull requests #267, #269 and #271 and their `ci` runs, the nightly run
+50493685699 (step times) and `gh run list -w nightly` for the 40 nightlies before 2026-12-21.
