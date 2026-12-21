@@ -13,6 +13,12 @@ help:
 
 .PHONY: help
 
+# The command heavy targets (the gate, its tiers, the images, check, build, test) run under, and the
+# one a release runs under: empty, a plain run, unless a machine sets them (for example
+# BUILD_RUNNER='slot run --class gate --'). CI leaves both empty.
+BUILD_RUNNER ?=
+RELEASE_RUNNER ?=
+
 # The ESP-IDF environment `make gate` sources when IDF_PATH is unset: the
 # rootless install this repository is built with (ESP-IDF v6.1 under /cache,
 # see firmware/config/endpoint.conf). Point it elsewhere for another install.
@@ -24,32 +30,32 @@ export CHORUS_IDF_ENV
 # runs one crate's focused test or one conventions check, not this. gate-fast is the
 # conventions checks alone (tools/conventions/), for docs-only changes.
 gate: tools-executable
-	bash tools/gate.sh full
+	$(BUILD_RUNNER) bash tools/gate.sh full
 
 gate-fast: tools-executable
-	bash tools/gate.sh fast
+	$(BUILD_RUNNER) bash tools/gate.sh fast
 
 # The pull request's gate (.github/workflows/ci.yml): the conventions checks, then only what the
 # change touches since CHORUS_GATE_BASE (default: its merge base with origin/main), as
 # tools/changed.sh maps it. Two minutes is the target; over it, a warning.
 gate-changed: tools-executable
-	bash tools/gate.sh changed
+	$(BUILD_RUNNER) bash tools/gate.sh changed
 
 # The standard target names the workflows call (ci.yml, nightly.yml). chorus has no host gate
 # (CI is the gate), so these are aliases: gate-quick is gate-changed against the merge base with
 # origin/main, unless CHORUS_GATE_BASE is already set, as ci.yml sets it; gate-full is gate.
 # tools/gate-targets-test.sh holds both.
 gate-quick: tools-executable
-	CHORUS_GATE_BASE="$${CHORUS_GATE_BASE:-$$(git merge-base origin/main HEAD)}" bash tools/gate.sh changed
+	CHORUS_GATE_BASE="$${CHORUS_GATE_BASE:-$$(git merge-base origin/main HEAD)}" $(BUILD_RUNNER) bash tools/gate.sh changed
 
 gate-full: tools-executable
-	bash tools/gate.sh full
+	$(BUILD_RUNNER) bash tools/gate.sh full
 
 # The gate tiers: tier-fast is the conventions checks, fmt, clippy and the test runs, without the
 # separate build, firmware, verify and image steps (tools/gate.sh says which); tier-full is the
 # gate itself. gate and gate-fast keep their meaning.
 tier-fast: tools-executable
-	bash tools/gate.sh tier-fast
+	$(BUILD_RUNNER) bash tools/gate.sh tier-fast
 
 tier-full: gate
 
@@ -58,7 +64,7 @@ tier-full: gate
 # The chorus-server OCI image as a tarball, built with no container daemon, and
 # its test: unpacked, `--help` run, the control plane read back (tools/image.sh).
 image: tools-executable
-	bash tools/image.sh
+	$(BUILD_RUNNER) bash tools/image.sh
 
 # The chorus-soloist OCI image (one Spotify Soloist receiver: PipeWire, WirePlumber and
 # chorus-soloistd on a digest-pinned Debian base, the packages pinned by sha256 in
@@ -66,7 +72,7 @@ image: tools-executable
 # the image's own PipeWire supervised and played through (tools/soloist-image.sh). It holds no
 # Soloist file. Needs no network once its cache (/cache/chorus-soloist-image) is warm.
 soloist-image: tools-executable
-	bash tools/soloist-image.sh
+	$(BUILD_RUNNER) bash tools/soloist-image.sh
 
 # The Debian source packages of the chorus-soloist image (ADR 0241): every .dsc of
 # deploy/soloist/debian-sources.pins and every file it lists, fetched from snapshot.debian.org,
@@ -174,19 +180,19 @@ endpoint-packages: tools-executable
 # The artifacts of one release into dist/v$(VERSION)/ (tools/release.sh;
 # docs/release.md says how a release is cut). Publishes nothing.
 release: tools-executable
-	bash tools/release.sh $(VERSION)
+	$(RELEASE_RUNNER) bash tools/release.sh $(VERSION)
 
 # check, build and test: the whole workspace's build and tests, which CI runs and a development
 # host does not (CLAUDE.md); the host's loop is `make one ARGS='-p <crate> --test <name>'`.
 check:
-	cargo build --workspace --all-targets
-	cargo test --workspace
+	$(BUILD_RUNNER) cargo build --workspace --all-targets
+	$(BUILD_RUNNER) cargo test --workspace
 
 build:
-	cargo build --workspace --all-targets
+	$(BUILD_RUNNER) cargo build --workspace --all-targets
 
 test:
-	cargo test --workspace
+	$(BUILD_RUNNER) cargo test --workspace
 
 probe:
 	cargo run --quiet --release --example probe -p chorus-alsa -- null
