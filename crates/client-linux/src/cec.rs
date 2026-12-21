@@ -500,6 +500,15 @@ mod tests {
         wait("the TV on", || power.get() == TvPowerState::On);
         tv.standby();
         wait("the TV in standby", || power.get() == TvPowerState::Standby);
+        // By now any late report has arrived: the TV's last word on the
+        // audio is the newest state's, never an older one after it.
+        let last = tv
+            .heard()
+            .into_iter()
+            .filter(|m| m.opcode == Some(opcode::REPORT_AUDIO_STATUS))
+            .last()
+            .expect("a report");
+        assert_eq!(last.operands, vec![38]);
         cec.disconnect();
         cec.stop();
         assert!(lines
