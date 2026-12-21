@@ -13,15 +13,19 @@
 # configuration touch every crate.
 #   step <name>                a full-gate step (tools/gate.sh) whose own script changed, with the
 #                              steps it needs before it (P15, decided by the owner 2026-12-21;
-#                              docs/decisions/0276-a-pull-request-runs-the-steps-its-scripts-feed.md),
-#                              one line each, in the full gate's order:
-#     tools/image.sh, tools/zig-musl-cc.sh             image
-#     tools/build-dir.sh                               image soloist-image soloist-lists
-#     tools/soloist-image.sh, deploy/soloist/*         soloist-image soloist-lists
-#     tools/qemu-boot-run.sh                           build firmware-esp32s3-qemu qemu-boot
-#     tools/qemu/*                                     build firmware-esp32s3-qemu qemu-boot ota-qemu
-#     tools/ota-qemu-run.sh                            build firmware-esp32s3-qemu ota-qemu
-#     tools/endpoint-package.sh                        endpoint-packages
+#                              docs/decisions/0276-a-pull-request-runs-the-steps-its-scripts-
+#                              feed.md), one line each, in the full gate's order:
+#     tools/image.sh, tools/zig-musl-cc.sh, deploy/compose.yaml
+#                                                image
+#     tools/build-dir.sh, tools/soloist-image.sh, tools/soloist-image-test.py,
+#     tools/soloist-lists.py, deploy/soloist/*
+#                                                image soloist-image soloist-lists
+#                                                (soloist-lists reads both images' trees)
+#     tools/qemu-boot-run.sh                     build firmware-esp32s3-qemu qemu-boot
+#     tools/qemu/*, tools/qemu-env.sh            build firmware-esp32s3-qemu qemu-boot ota-qemu
+#     tools/ota-qemu-run.sh, tools/firmware-stage.sh
+#                                                build firmware-esp32s3-qemu ota-qemu
+#     tools/endpoint-package.sh                  endpoint-packages
 #   (tools/web.sh prints `web`, as web/ does, without chorus-server's tests.)
 # Anything else (docs, other tools, workflows) prints nothing: the conventions checks, which the
 # changed-only gate always runs, are what hold those. tools/gate.sh, tools/changed.sh,
@@ -54,13 +58,19 @@ steps=()
 for f in "${files[@]}"; do
     # A gate step's own script: that step and the steps it needs before it (the table above).
     case "$f" in
-        tools/image.sh | tools/zig-musl-cc.sh) steps+=(image) ;;
-        tools/build-dir.sh) steps+=(image soloist-image soloist-lists) ;;
-        tools/soloist-image.sh | deploy/soloist/*) steps+=(soloist-image soloist-lists) ;;
-        tools/qemu-boot-run.sh) steps+=(build firmware-esp32s3-qemu qemu-boot) ;;
-        tools/qemu/*) steps+=(build firmware-esp32s3-qemu qemu-boot ota-qemu) ;;
-        tools/ota-qemu-run.sh) steps+=(build firmware-esp32s3-qemu ota-qemu) ;;
-        tools/endpoint-package.sh) steps+=(endpoint-packages) ;;
+        tools/image.sh | tools/zig-musl-cc.sh | deploy/compose.yaml)
+            steps+=(image) ;;
+        tools/build-dir.sh | tools/soloist-image.sh | tools/soloist-image-test.py | \
+            tools/soloist-lists.py | deploy/soloist/*)
+            steps+=(image soloist-image soloist-lists) ;;
+        tools/qemu-boot-run.sh)
+            steps+=(build firmware-esp32s3-qemu qemu-boot) ;;
+        tools/qemu/* | tools/qemu-env.sh)
+            steps+=(build firmware-esp32s3-qemu qemu-boot ota-qemu) ;;
+        tools/ota-qemu-run.sh | tools/firmware-stage.sh)
+            steps+=(build firmware-esp32s3-qemu ota-qemu) ;;
+        tools/endpoint-package.sh)
+            steps+=(endpoint-packages) ;;
         tools/web.sh) web=1 ;;
     esac
     case "$f" in

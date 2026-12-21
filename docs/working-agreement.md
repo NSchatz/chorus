@@ -52,10 +52,10 @@ umbrella's section, its specs, stages and pointers, is removed.)
   minutes or less, warning (not failing) when over. The full gate (`make gate`) runs nightly on
   main (`.github/workflows/nightly.yml`, plus by hand), and on a PR labelled `full-gate`, which
   the lead adds when a PR changes `tools/gate.sh`, `tools/changed.sh`, `tools/lib.sh`,
-  `tools/firmware-image.sh` or a workflow (`docs/decisions/0276-a-pull-request-runs-the-steps-its-scripts-feed.md`,
-  decided by the owner 2026-12-21); a red night gets a fix-forward task (decided by the owner
-  2026-10-06). `make gate-fast`
-  is the conventions checks alone.
+  `tools/firmware-image.sh` or a workflow
+  (`docs/decisions/0276-a-pull-request-runs-the-steps-its-scripts-feed.md`, decided by the
+  owner 2026-12-21); a red night gets a fix-forward task (decided by the owner 2026-10-06).
+  `make gate-fast` is the conventions checks alone.
 - Local runs are narrow tests only: one crate's focused test on a built tree, or one
   `tools/conventions/check-*.sh`. No gate, tier, whole-workspace cargo build or test, or
   image build runs on the development host. A measurement that has to run here (a QEMU

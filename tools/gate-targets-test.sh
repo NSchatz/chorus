@@ -135,12 +135,18 @@ test_changed_maps_step_scripts() {
     done <<'TABLE'
 tools/image.sh|step image
 tools/zig-musl-cc.sh|step image
+deploy/compose.yaml|step image
 tools/build-dir.sh|step image step soloist-image step soloist-lists
-tools/soloist-image.sh|step soloist-image step soloist-lists
-deploy/soloist/debian-packages.pins|step soloist-image step soloist-lists
+tools/soloist-image.sh|step image step soloist-image step soloist-lists
+tools/soloist-image-test.py|step image step soloist-image step soloist-lists
+tools/soloist-lists.py|step image step soloist-image step soloist-lists
+deploy/soloist/debian-packages.pins|step image step soloist-image step soloist-lists
+deploy/soloist/server.compose.yaml|step image step soloist-image step soloist-lists
 tools/qemu-boot-run.sh|step build step firmware-esp32s3-qemu step qemu-boot
 tools/qemu/lib.sh|step build step firmware-esp32s3-qemu step qemu-boot step ota-qemu
+tools/qemu-env.sh|step build step firmware-esp32s3-qemu step qemu-boot step ota-qemu
 tools/ota-qemu-run.sh|step build step firmware-esp32s3-qemu step ota-qemu
+tools/firmware-stage.sh|step build step firmware-esp32s3-qemu step ota-qemu
 tools/endpoint-package.sh|step endpoint-packages
 tools/gate.sh|
 docs/x.md|
@@ -156,11 +162,17 @@ TABLE
     [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
 }
 
-# 8. Every step tools/changed.sh can print is one tools/gate.sh runs by name (script_step).
+# 8. Every step tools/changed.sh can print is a case of tools/gate.sh's script_step, which runs it
+# by name: a case label inside that function's body, not anywhere in the file.
 test_gate_runs_every_mapped_step() {
-    local s missing=()
+    local s body missing=()
+    body="$(sed -n '/^script_step() {$/,/^}$/p' tools/gate.sh)"
+    if [ -z "$body" ]; then
+        fail "${FUNCNAME[0]}" "tools/gate.sh has no script_step function"
+        return
+    fi
     for s in $(sed -n 's/.*steps+=(\(.*\)) ;;$/\1/p' tools/changed.sh | tr ' ' '\n' | sort -u); do
-        grep -qE "^ *$s\)" tools/gate.sh || missing+=("$s")
+        grep -qE "^ *$s\)" <<< "$body" || missing+=("$s")
     done
     if [ "${#missing[@]}" -eq 0 ]; then
         pass "${FUNCNAME[0]}"
@@ -170,11 +182,19 @@ test_gate_runs_every_mapped_step() {
 }
 
 # 9. A pull request labelled full-gate runs the full gate: ci.yml starts on the label, reads it,
-# and runs make gate-full in place of make gate-quick when it is there.
+# and runs make gate-full in place of make gate-quick when it is there. The job runs on the
+# full-gate label and no other, and a run started by another label has a concurrency group of
+# its own (its run id), so it cancels nothing.
 test_full_gate_label_runs_full_gate() {
-    local ci=.github/workflows/ci.yml
+    local ci=.github/workflows/ci.yml job conc
+    job="$(sed -n '/^  gate:$/,/runs-on:/p' "$ci" | tr -s ' \n' ' ')"
+    conc="$(sed -n '/^concurrency:$/,/cancel-in-progress:/p' "$ci" | tr -s ' \n' ' ')"
     if ! grep -q 'types: \[.*labeled.*\]' "$ci"; then
         fail "${FUNCNAME[0]}" "$ci does not start on a label"
+    elif ! grep -qF "if: >- github.event.action != 'labeled' || github.event.label.name == 'full-gate'" <<< "$job"; then
+        fail "${FUNCNAME[0]}" "$ci's gate job does not run on the full-gate label alone: $job"
+    elif ! grep -qF "|| github.event.action == 'labeled' && github.event.label.name != 'full-gate' && github.run_id ||" <<< "$conc"; then
+        fail "${FUNCNAME[0]}" "$ci's concurrency group does not give another label's run its own group: $conc"
     elif ! grep -q 'contains(github.event.pull_request.labels.\*.name,' "$ci"; then
         fail "${FUNCNAME[0]}" "$ci does not read the pull request's labels"
     elif ! grep -A1 -- '- name: make gate-full' "$ci" | grep -q "if: steps.plan.outputs.full == '1'"; then

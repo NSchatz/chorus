@@ -19,12 +19,15 @@ in the nightly on main. 10 of the 22 red nightlies of the 40 before 2026-12-21 f
 
 1. **A changed step script runs its step.** `tools/changed.sh` prints `step <name>` for each
    full-gate step whose own script changed, with the steps it needs before it, in the full
-   gate's order (P15's option B table): `tools/image.sh` and `tools/zig-musl-cc.sh` run `image`;
-   `tools/build-dir.sh` runs `image`, `soloist-image` and `soloist-lists`;
-   `tools/soloist-image.sh` and `deploy/soloist/*` run `soloist-image` and `soloist-lists`;
-   `tools/qemu-boot-run.sh` runs `build`, `firmware-esp32s3-qemu` and `qemu-boot`; `tools/qemu/*`
-   runs those and `ota-qemu`; `tools/ota-qemu-run.sh` runs `build`, `firmware-esp32s3-qemu` and
-   `ota-qemu`; `tools/endpoint-package.sh` runs `endpoint-packages`; `tools/web.sh` runs the app's
+   gate's order (P15's option B table, completed in review): `tools/image.sh`,
+   `tools/zig-musl-cc.sh` and `deploy/compose.yaml` run `image`; `tools/build-dir.sh`,
+   `tools/soloist-image.sh`, `tools/soloist-image-test.py`, `tools/soloist-lists.py` and
+   `deploy/soloist/*` run `image`, `soloist-image` and `soloist-lists` (`soloist-lists` refuses
+   unless both images' trees exist); `tools/qemu-boot-run.sh` runs `build`,
+   `firmware-esp32s3-qemu` and `qemu-boot`; `tools/qemu/*` and `tools/qemu-env.sh` run those
+   and `ota-qemu`; `tools/ota-qemu-run.sh` and `tools/firmware-stage.sh` run `build`,
+   `firmware-esp32s3-qemu` and `ota-qemu`; `tools/endpoint-package.sh` runs
+   `endpoint-packages`; `tools/web.sh` runs the app's
    `web-test` and `web-build`, as a `web/` change does. `tools/gate.sh changed` runs them after
    the other changed-only steps through `script_step`, the same code the full gate runs them
    with. `ci.yml` installs ESP-IDF, ccache and the emulator only when such a step needs them.
@@ -34,10 +37,13 @@ in the nightly on main. 10 of the 22 red nightlies of the 40 before 2026-12-21 f
    its job runs `make gate-full` in place of `make gate-quick`, after the same setup as
    `nightly.yml` (Chromium, ESP-IDF, ccache, the emulator; the pinned tools as before); a later
    push to that pull request runs the full gate again. It is not a call of `nightly.yml`: a
-   reusable workflow's `uses:` names no commit, which the pins check refuses. The lead labels a pull request that changes
-   `tools/gate.sh`, `tools/changed.sh`, `tools/lib.sh`, `tools/firmware-image.sh` or a workflow,
-   the files that feed nearly every step and that no row maps. Any other label starts a run that
-   cancels nothing and skips every job.
+   reusable workflow's `uses:` names no commit, which the pins check refuses. The lead labels a
+   pull request that changes `tools/gate.sh`, `tools/changed.sh`, `tools/lib.sh`,
+   `tools/firmware-image.sh` or a workflow, the files that feed nearly every step and that no
+   row maps. Any other label starts a run that cancels nothing and skips the job; removing a
+   label starts no run. The merge queue reads the newest run of each workflow on the candidate
+   commit, so neither another label's skipped run nor a changed-only run the full gate
+   cancelled holds the pull request.
 4. **A `full-gate` pull request's merge waits for its full run.** P15's item 3 asked whether it
    should, and the recommended answer was no, under 0140's rule that no merge waits for CI. Later
    on 2026-12-21 the owner, asked directly, decided that every merge waits for its pull request's

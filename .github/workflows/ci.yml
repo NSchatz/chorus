@@ -124,6 +124,16 @@ jobs:
         with:
           version: 2026.7.5
 
+      # The full gate's web steps run the two pins mise installed, as in
+      # nightly.yml: the runner's own node must not be the one on PATH.
+      - name: Node and pnpm
+        if: steps.plan.outputs.full == '1'
+        run: |
+          pin() { sed -n "s|^\"$1\" = \"\(.*\)\"\$|\1|p" mise.toml; }
+          echo "node $(node --version), pnpm $(pnpm --version)"
+          test "$(node --version)" = "v$(pin core:node)"
+          test "$(pnpm --version)" = "$(pin aqua:pnpm/pnpm)"
+
       # The full gate's one browser test needs the pinned Chromium build, as
       # in nightly.yml.
       - name: Chromium for the browser smoke test

@@ -63,17 +63,16 @@ changed step script, and `tools/gate.sh changed` runs those steps after the conv
 
 | Changed path | Steps run | About (with the conventions checks) |
 |---|---|---|
-| `tools/image.sh`, `tools/zig-musl-cc.sh` | `image` | 2 min |
-| `tools/build-dir.sh` | `image`, `soloist-image`, `soloist-lists` | 2.5 min |
-| `tools/soloist-image.sh`, `deploy/soloist/*` | `soloist-image`, `soloist-lists` | 1.5 min |
+| `tools/image.sh`, `tools/zig-musl-cc.sh`, `deploy/compose.yaml` | `image` | 2 min |
+| `tools/build-dir.sh`, `tools/soloist-image.sh`, `tools/soloist-image-test.py`, `tools/soloist-lists.py`, `deploy/soloist/*` | `image`, `soloist-image`, `soloist-lists` (`soloist-lists` reads both images' trees) | 2.5 min |
 | `tools/qemu-boot-run.sh` | `build`, `firmware-esp32s3-qemu`, `qemu-boot` | 4 min |
-| `tools/qemu/*` | `build`, `firmware-esp32s3-qemu`, `qemu-boot`, `ota-qemu` | 10 min |
-| `tools/ota-qemu-run.sh` | `build`, `firmware-esp32s3-qemu`, `ota-qemu` | 10 min |
+| `tools/qemu/*`, `tools/qemu-env.sh` | `build`, `firmware-esp32s3-qemu`, `qemu-boot`, `ota-qemu` | 10 min |
+| `tools/ota-qemu-run.sh`, `tools/firmware-stage.sh` | `build`, `firmware-esp32s3-qemu`, `ota-qemu` | 10 min |
 | `tools/web.sh` | `web-test`, `web-build` (as for `web/`; not `web-live` or `web-smoke`, which need the built server) | 1.5 min |
 | `tools/endpoint-package.sh` | `endpoint-packages` | 3 min |
 
 Cost: such a pull request takes 1.5 to 4 minutes instead of about 1, and 10 when `ota-qemu` runs;
-five of the eight rows are over the two-minute target and warn. Most pull requests touch none of
+five of the seven rows are over the two-minute target and warn. Most pull requests touch none of
 these and cost nothing more. Out of scope: `tools/gate.sh`, `tools/changed.sh` and `tools/lib.sh`,
 which feed nearly every step, and `tools/firmware-image.sh`, which builds every `firmware-esp32s3-*`
 image (about 10 minutes for the six) and both emulator steps; their only full test is the full gate
