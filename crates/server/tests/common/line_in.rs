@@ -292,6 +292,18 @@ impl Drop for Recorder {
     }
 }
 
+/// How a scripted [`LineIn`] answers a `source_control` start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartAnswer {
+    /// The server's own format, then the pattern: an ordinary input.
+    Format,
+    /// Nothing at all: an endpoint that refused the start itself (ADR 0066)
+    /// or has stalled.
+    Nothing,
+    /// A `stream_format` at another rate, which the server refuses.
+    Rate(u32),
+}
+
 /// A scripted line-in endpoint: a player that also declares the source role,
 /// offers `line-1`, and streams [`pattern`] upstream in real time while
 /// started.
@@ -317,6 +329,19 @@ impl LineIn {
     /// [`LineIn::start`] with the input offered as `kind` (a TV's optical or
     /// HDMI ARC input is a line-in of another kind to everything here).
     pub fn start_as(audio: &str, endpoint: &str, signal: bool, kind: SourceKind) -> LineIn {
+        LineIn::start_answering(audio, endpoint, signal, kind, StartAnswer::Format)
+    }
+
+    /// [`LineIn::start_as`], answering a start as `answer` says. `starts`
+    /// counts every start received, answered or not; only
+    /// [`StartAnswer::Format`] streams.
+    pub fn start_answering(
+        audio: &str,
+        endpoint: &str,
+        signal: bool,
+        kind: SourceKind,
+        answer: StartAnswer,
+    ) -> LineIn {
         let player = Player::connect(audio, endpoint, roles::SOURCE);
         let (session, messages) = player.split();
         let mut writer = session.writer;
@@ -364,10 +389,18 @@ impl LineIn {
                     while let Ok(control) = controls.try_recv() {
                         match control.action {
                             SourceAction::Start => {
+                                let rate = match answer {
+                                    StartAnswer::Format => RATE_HZ,
+                                    StartAnswer::Rate(rate) => rate,
+                                    StartAnswer::Nothing => {
+                                        starts.fetch_add(1, Ordering::SeqCst);
+                                        continue;
+                                    }
+                                };
                                 let format = V2Message::StreamFormat(StreamFormat {
                                     codec: Codec::Pcm,
                                     sample_format: SampleFormat::PcmS16Le,
-                                    sample_rate_hz: RATE_HZ,
+                                    sample_rate_hz: rate,
                                     channel_map: vec![
                                         ChannelPosition::FrontLeft,
                                         ChannelPosition::FrontRight,
@@ -378,7 +411,7 @@ impl LineIn {
                                 if writer.send(&format).is_err() {
                                     return;
                                 }
-                                streaming = true;
+                                streaming = answer == StartAnswer::Format;
                                 frame = 0;
                                 sequence = 0;
                                 starts.fetch_add(1, Ordering::SeqCst);
