@@ -390,8 +390,8 @@ since goal 3 began (the older history keeps its subjects); identity terms are
 
 **Review-only (no check):** the area names what changed (a crate, `firmware`, `tools`, `docs`,
 `deploy` or `ci`); work arrives as tasks from the owner's agent harness, each on a branch
-`task/<n>`; changes merge as squashed pull requests once an independent reviewer passes them,
-without waiting for CI, which runs `make gate-changed` on every pull request and on main and
+`task/<n>`; changes merge as squashed pull requests once an independent reviewer passes them and
+their CI is green (decision 0283), through the merge queue; CI runs `make gate-changed` on every pull request and on main and
 `make gate` nightly; a red main or night gets a fix-forward task (decision 0140); history is
 never rewritten.
 

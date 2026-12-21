@@ -37,8 +37,14 @@ in the nightly on main. 10 of the 22 red nightlies of the 40 before 2026-12-21 f
    `tools/gate.sh`, `tools/changed.sh`, `tools/lib.sh`, `tools/firmware-image.sh` or a workflow,
    the files that feed nearly every step and that no row maps. Any other label starts a run that
    cancels nothing and skips every job.
-4. **The merge still does not wait.** A `full-gate` run is evidence for the reviewer, as every
-   pull request run is (0140 item 2).
+4. **The merge does not wait, as P15 recommended; overtaken the same day by 0283.** P15's item 3
+   asked whether a `full-gate` pull request's merge should wait for its run, and the recommended
+   answer was no, under 0140's rule that no merge waits for CI. Later on 2026-12-21,
+   [0283](0283-a-merge-waits-for-its-pull-requests-ci.md) made every merge wait for its pull
+   request's CI run, and the `full-gate` run is that run: a labelled pull request's merge waits
+   about 45 minutes for it. Nothing here exempts it. Should the owner want item 3's answer kept,
+   the lead removes the label once the full run has been read, before the merge queue takes the
+   pull request, and the queue's candidate then runs the changed-only gate.
 
 ## Consequences
 
@@ -54,12 +60,13 @@ in the nightly on main. 10 of the 22 red nightlies of the 40 before 2026-12-21 f
 - **A: keep it as it is.** A broken step script stays a red night and a fix-forward.
 - **B alone.** It leaves `tools/gate.sh`, `tools/changed.sh`, `tools/lib.sh` and
   `tools/firmware-image.sh` tested only by the nightly.
-- **A full gate for every change to those files by rule, or a merge that waits for it.** P15
-  recommended neither; the label keeps them the lead's call and 0140's merge rule unchanged.
+- **A full gate for every change to those files by rule.** P15 recommended against it; the
+  label keeps it the lead's call.
 
 ## What was read
 
 At `origin/main` 90b976b, 2026-12-21: P15, `tools/changed.sh`, `tools/gate.sh`,
 `tools/gate-targets-test.sh`, `tools/lib.sh`, `.github/workflows/ci.yml`,
 `.github/workflows/nightly.yml`, `tools/conventions/check-adrs.sh`,
-`docs/decisions/0140-ci-is-the-gate.md` and `docs/working-agreement.md`. No outside source.
+`docs/decisions/0140-ci-is-the-gate.md` and `docs/working-agreement.md`; at `origin/main`
+be9b546, `docs/decisions/0283-a-merge-waits-for-its-pull-requests-ci.md`. No outside source.

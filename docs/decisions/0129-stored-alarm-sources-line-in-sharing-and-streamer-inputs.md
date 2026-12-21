@@ -209,10 +209,11 @@ one.
   server actually has to notice is a start that gets no `stream_format` for ANY reason (a
   refusal, a stalled endpoint, a session that died and is not yet known to have), and that
   needs no new message: it is a start not answered within a bound, seen from the server.
-  That bound is not built here and is the first follow-up below. Until it is, an unanswered
-  start leaves its groups silent and the server says nothing, which for an alarm is the
-  wrong outcome (an alarm must still wake); with it, the input is treated as gone for
-  whatever plays it and an alarm falls back with a reason, as `input-gone` does today.
+  That bound was not built here and was the first follow-up below; until it was, an
+  unanswered start left its groups silent and the server said nothing, which for an alarm
+  is the wrong outcome (an alarm must still wake). It is built now (ADR 0282): the input is
+  treated as gone for whatever plays it and an alarm falls back with a reason, as
+  `input-gone` does.
 - The cost of a message is a v2 message id, vectors under `fixtures/protocol/v2` for both
   readers (conventions rule 9), a firmware handler and a server handler, to carry what a
   timeout tells the server better.
@@ -289,10 +290,12 @@ run in milliseconds. Nothing here is timing evidence.
 
 - The Soloist server track: fill `Effect::PlaySpotify`'s arm, call `set_soloist_alarms`,
   widen `Source::takes_now_playing`.
-- A bound on an unanswered start (decision 6): a start with no `stream_format` within a few
-  seconds is logged, stopped and treated as the input gone for whatever plays it, so an
-  alarm falls back to the chime. Until then such an alarm is silent.
-- A refused input shown in the state, and a line-in format conversion.
+- Done (ADR 0282): a bound on an unanswered start (decision 6). A start with no
+  `stream_format` within `linein::START_BOUND` (3 s, ASSUMED) is logged, stopped and treated
+  as the input gone for whatever plays it, so an alarm falls back to the chime
+  (`reason=input-unanswered`); a refused format does the same (`reason=input-refused`).
+- A refused input shown in the state (today the log says why and the input leaves the
+  state's `inputs`), and a line-in format conversion.
 - A retry for `no-free-player` when the busy player is one the alarm itself displaced
   (`docs/inputs.md`, "Known limit").
 - Snooze as a control command: the schedule library has the arithmetic, the catalog has no

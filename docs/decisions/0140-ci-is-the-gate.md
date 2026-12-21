@@ -1,6 +1,7 @@
 # 0140: CI is the gate, on every pull request, on main and nightly; a pull request merges when an independent reviewer passes it, without waiting for CI, and a red main gets a fix-forward task
 
-- Status: decided by the owner, 2026-10-04; supersedes R12's merge rule (0002, "The gate is
+- Status: decided by the owner, 2026-10-04; decision 2 amended by 0283 (2026-12-21: a merge
+  waits for its pull request's CI); supersedes R12's merge rule (0002, "The gate is
   `make gate`") and item 8 of 0112 (CI started by hand)
 - Recorded by: the owner's agent harness, in the pull request that adds this record. It carries
   over the CI part of PR #135 (closed unmerged; its draft of this record was 0135), rewritten to
@@ -19,7 +20,8 @@ where it runs (CI, not the development host) and what a merge waits for (a revie
    Every run is the full tier: `make tier-full` is `make gate`.
 2. **A pull request merges when an independent reviewer passes it.** The merge does not wait for
    CI: the run on the pull request is evidence the reviewer can read, not a merge condition, and
-   CI runs again on main after the merge.
+   CI runs again on main after the merge. (Amended 2026-12-21 by 0283: the merge now waits for
+   the pull request's CI to be green.)
 3. **A red main gets a fix-forward task.** A red run on main, after a merge or nightly, is fixed
    by a new change that makes main green again. History is never rewritten.
 4. **Nothing gates on the development host.** Local runs are narrow tests only: one crate's
@@ -38,14 +40,14 @@ where it runs (CI, not the development host) and what a merge waits for (a revie
    only the `pull_request` run; a pull request's concurrency group is its branch's name, so a
    newer push cancels the run in progress, and the nightly run has a group of its own, so a merge
    never cancels it. A push to main is never cancelled: its group is its own commit and
-   `cancel-in-progress` is off for `push`, because pull requests merge without waiting for the
-   run, main moves while its run is in progress, and every commit on main needs a finished result
+   `cancel-in-progress` is off for `push`, because main moves while its own run is in progress
+   (a merge waits for the pull request's run, 0283, not for main's), and every commit on main needs a finished result
    (a shared `main` group holds one pending run, so a third push would cancel the second's).
 
 Since 2026-12-21 ([0276](0276-a-pull-request-runs-the-steps-its-scripts-feed.md), the owner's
 decision on P15): a pull request also runs a full-gate step whose own script it changes, and one
-labelled `full-gate` runs the full gate in place of the changed-only one. Item 2 is unchanged: the
-merge waits for neither.
+labelled `full-gate` runs the full gate in place of the changed-only one. Both are that pull
+request's CI, which a merge waits for since 0283.
 
 ## Why
 
@@ -72,7 +74,8 @@ merge waits for neither.
   above.
 - **`make tier-fast` on pull requests and the full tier only nightly.** Not taken: the workflow
   keeps main's one job, `make gate`, and since a merge does not wait for the run, a shorter
-  pull-request run would buy no merge time.
+  pull-request run would buy no merge time. (Since 0283 a merge waits for it, and the short
+  changed-only run is what keeps that wait cheap.)
 - **`timeout-minutes: 120` on the job (in PR #135).** Left out: PR #135 gave no reason for it, and
   the job otherwise keeps exactly main's shape.
 

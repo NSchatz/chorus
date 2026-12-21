@@ -13,8 +13,8 @@ name: ci
 # full gate (`make gate-full`) runs nightly on main from
 # .github/workflows/nightly.yml, and instead of this gate on a pull request
 # labelled `full-gate` (the lead labels one that changes tools/gate.sh,
-# tools/changed.sh, tools/lib.sh, tools/firmware-image.sh or a workflow). That
-# run is evidence for the reviewer; the merge does not wait for it.
+# tools/changed.sh, tools/lib.sh, tools/firmware-image.sh or a workflow). Since
+# ADR 0283 the merge waits for that run as for any pull request run.
 #
 # A pull request merges when its gate passes and one fresh-context reviewer has
 # read the diff; a red night gets a fix-forward task. A push to a pull request's

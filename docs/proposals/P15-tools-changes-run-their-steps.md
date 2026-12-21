@@ -5,7 +5,9 @@
 - Status: DECIDED (2026-12-21, the owner's standing approval): option C as the Recommendation
   describes, with the recommended answer to each item of "What the owner decides" (an
   over-two-minute mapped run stays a warning; a `full-gate` run does not hold the merge).
-  Implemented in the same pull request.
+  Implemented in the same pull request. Item 3's answer was given under 0140's merge rule; ADR
+  0283, the same day, makes every merge wait for its pull request's CI, a `full-gate` run
+  included (ADR 0276, item 4, says how the two meet).
 - If deferred: nothing changes; a `tools/` change keeps meeting its step first in the nightly
 - Builds on: ADR 0140 (CI is the gate) and the owner's decision of 2026-10-06 that a pull
   request runs only what it touches (`docs/working-agreement.md`), `tools/changed.sh`,
