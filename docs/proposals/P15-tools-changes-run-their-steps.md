@@ -7,7 +7,7 @@
   over-two-minute mapped run stays a warning; a `full-gate` run does not hold the merge).
   Implemented in the same pull request. Item 3's answer was given under 0140's merge rule; ADR
   0283, the same day, makes every merge wait for its pull request's CI, a `full-gate` run
-  included (ADR 0276, item 4, says how the two meet).
+  included, and ADR 0276 item 4 keeps that wait.
 - If deferred: nothing changes; a `tools/` change keeps meeting its step first in the nightly
 - Builds on: ADR 0140 (CI is the gate) and the owner's decision of 2026-10-06 that a pull
   request runs only what it touches (`docs/working-agreement.md`), `tools/changed.sh`,

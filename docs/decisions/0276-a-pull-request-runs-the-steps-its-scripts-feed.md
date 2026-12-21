@@ -38,14 +38,14 @@ in the nightly on main. 10 of the 22 red nightlies of the 40 before 2026-12-21 f
    `tools/gate.sh`, `tools/changed.sh`, `tools/lib.sh`, `tools/firmware-image.sh` or a workflow,
    the files that feed nearly every step and that no row maps. Any other label starts a run that
    cancels nothing and skips every job.
-4. **The merge does not wait, as P15 recommended; overtaken the same day by 0283.** P15's item 3
-   asked whether a `full-gate` pull request's merge should wait for its run, and the recommended
-   answer was no, under 0140's rule that no merge waits for CI. Later on 2026-12-21,
-   [0283](0283-a-merge-waits-for-its-pull-requests-ci.md) made every merge wait for its pull
-   request's CI run, and the `full-gate` run is that run: a labelled pull request's merge waits
-   about 45 minutes for it. Nothing here exempts it. Should the owner want item 3's answer kept,
-   the lead removes the label once the full run has been read, before the merge queue takes the
-   pull request, and the queue's candidate then runs the changed-only gate.
+4. **A `full-gate` pull request's merge waits for its full run.** P15's item 3 asked whether it
+   should, and the recommended answer was no, under 0140's rule that no merge waits for CI. Later
+   on 2026-12-21 the owner, asked directly, decided that every merge waits for its pull request's
+   CI ([0283](0283-a-merge-waits-for-its-pull-requests-ci.md)), and the `full-gate` run is that
+   run. The lead session settled the overlap the same day in favour of 0283, the owner's direct
+   and later answer: no exemption, and a labelled pull request waits about 45 minutes. The label
+   is rare (a change to the gate's own machinery), so the wait is too; the label is not removed
+   to skip it.
 
 ## Consequences
 
