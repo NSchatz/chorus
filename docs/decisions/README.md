@@ -157,3 +157,4 @@ the number of the pull request that added it.
 | 0250 | [the knobs' ADC binding is compiled only into an image whose board profile wires a knob](0250-knobs-only-in-a-knobs-image.md) |
 | 0253 | [the config flow imports probatio, Home Assistant's validation engine since 2026.10](0253-the-config-flow-imports-probatio.md) |
 | 0259 | [a workspace test past its limit is ended and fails, named: 60 s by default, 3x its measured time for a longer one](0259-a-test-past-its-limit-is-ended.md) |
+| 0281 | [a ringing alarm can be snoozed: `alarm_snooze`, 9 minutes by default, kept by the schedule runtime only, from a button in the app](0281-alarm-snooze.md) |

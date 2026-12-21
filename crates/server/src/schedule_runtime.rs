@@ -559,6 +559,12 @@ impl Runtime {
         self.last_fired.get(alarm).copied()
     }
 
+    /// (P16) The UTC instant an alarm's pending snooze rings it again, if it
+    /// has one.
+    pub fn snoozed_until(&self, alarm: &str) -> Option<i64> {
+        self.snoozed.get(alarm).copied()
+    }
+
     /// Whether a room is held by an alarm or an autoplay, to be restored.
     pub fn is_held(&self, zone: &str) -> bool {
         self.holds.contains_key(zone)
@@ -648,6 +654,7 @@ impl Runtime {
         self.step_alarms(now_mono_ns, zones);
         self.step_autoplay(now_mono_ns, zones);
         self.poll_alarms(now_mono_ns, now_utc_s, zones);
+        self.count_snoozes(now_utc_s, zones);
         self.finish(now_mono_ns, zones)
     }
 
@@ -660,10 +667,25 @@ impl Runtime {
         zones: &mut Zones,
     ) -> Vec<Effect> {
         match command {
-            Command::AlarmStop { alarm } => self.end_alarm(alarm, &[], now_mono_ns, "stop", zones),
+            Command::AlarmStop { alarm } => {
+                self.unsnooze(alarm, "stop", zones);
+                self.end_alarm(alarm, &[], now_mono_ns, "stop", zones)
+            }
             Command::AlarmDelete { alarm } => {
+                self.unsnooze(alarm, "deleted", zones);
                 self.end_alarm(alarm, &[], now_mono_ns, "deleted", zones)
             }
+            Command::AlarmSnooze { alarm, minutes } => self.snooze(
+                alarm,
+                minutes.unwrap_or(DEFAULT_SNOOZE_MIN),
+                now_mono_ns,
+                zones,
+            ),
+            // (P16) A person's `alarm_set` replaces the alarm, and with it any
+            // snooze (disabling it included). The runtime's own `alarm_set`
+            // that disables a fired one-shot alarm never comes here, so a
+            // snoozed one-shot alarm still rings again.
+            Command::AlarmSet(config) => self.unsnooze(&config.id, "set", zones),
             // (goal 17) An input labelled a streamer while its signal is
             // present plays now, as its signal appearing would: the label is
             // the rule.
@@ -1128,17 +1150,28 @@ impl Runtime {
         let schedules: Vec<(String, AlarmSchedule)> = zones
             .alarms()
             .iter()
-            .map(|a| (a.id.clone(), schedule_of(a)))
+            .map(|a| {
+                (
+                    a.id.clone(),
+                    schedule_of(a, self.snoozed.get(&a.id).copied()),
+                )
+            })
             .collect();
         for due in due_between(&schedules, &self.tz, t0, utc) {
             if self.last_fired.get(&due.key).is_some_and(|&l| due.at <= l) {
                 continue;
             }
             self.last_fired.insert(due.key.clone(), due.at);
+            // (P16) A snooze due by now is spent, whether it rings or not.
+            if self.snoozed.get(&due.key).is_some_and(|&s| s <= due.at) {
+                self.snoozed.remove(&due.key);
+                zones.set_alarm_snoozed(&due.key, None);
+            }
             let Some(config) = zones.alarms().iter().find(|a| a.id == due.key).cloned() else {
                 continue;
             };
-            if config.days.is_empty() {
+            // A snoozed one-shot alarm ringing again is already disabled.
+            if config.days.is_empty() && config.enabled {
                 // A one-shot alarm has had its chance, rung or skipped.
                 let mut off = config.clone();
                 off.enabled = false;
@@ -1165,6 +1198,78 @@ impl Runtime {
             self.fire(&config, due.at, now, zones);
         }
         self.last_utc = Some(utc);
+    }
+
+    /// (P16, ADR 0281) A person snoozed `id`: a ringing alarm ends as for
+    /// `alarm_stop` (the end fade, then its rooms restored), with reason
+    /// `snooze`, and rings again `minutes` later on the UTC clock the alarms
+    /// ring on (`Alarm::snooze`), from the start of its ramp, with the same
+    /// source, volume and duration. An alarm not ringing, or already ending,
+    /// is not an error and nothing changes.
+    fn snooze(&mut self, id: &str, minutes: u32, now: u64, zones: &mut Zones) {
+        let ringing = self
+            .ringing
+            .iter()
+            .any(|r| r.id == id && r.ending_until.is_none());
+        let (Some(config), Some(utc), true) = (
+            zones.alarms().iter().find(|a| a.id == id).cloned(),
+            self.last_utc,
+            ringing,
+        ) else {
+            self.log(format!(
+                "schedule alarm={} snooze: not ringing; nothing changed",
+                id
+            ));
+            return;
+        };
+        self.end_alarm(id, &[], now, "snooze", zones);
+        let mut schedule = schedule_of(&config, None);
+        schedule.snooze(utc, minutes);
+        let Some(until) = schedule.snoozed_until else {
+            return;
+        };
+        self.snoozed.insert(id.to_string(), until);
+        zones.set_alarm_snoozed(id, Some(until.saturating_sub(utc).max(0) as u32));
+        self.log(format!(
+            "schedule alarm={} snoozed minutes={} until={}",
+            id, minutes, until
+        ));
+    }
+
+    /// (P16) Clear an alarm's pending snooze, if it has one.
+    fn unsnooze(&mut self, id: &str, reason: &str, zones: &mut Zones) {
+        if self.snoozed.remove(id).is_some() {
+            self.log(format!(
+                "schedule alarm={} snooze cleared reason={}",
+                id, reason
+            ));
+        }
+        zones.set_alarm_snoozed(id, None);
+    }
+
+    /// (P16) Count each pending snooze down into the room model (the
+    /// state's `snoozed_s`), on the UTC clock it rings on. A snooze whose
+    /// alarm is gone, or whose instant passed without ringing it (it was
+    /// due in the same tick as an earlier ring of the same alarm, or the
+    /// civil clock jumped), is dropped.
+    fn count_snoozes(&mut self, utc: i64, zones: &mut Zones) {
+        let pending: Vec<(String, i64)> =
+            self.snoozed.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        for (id, until) in pending {
+            let exists = zones.alarms().iter().any(|a| a.id == id);
+            if !exists || until <= utc {
+                self.snoozed.remove(&id);
+                zones.set_alarm_snoozed(&id, None);
+                if exists {
+                    self.log(format!(
+                        "schedule alarm={} snooze dropped: due={} passed now={}",
+                        id, until, utc
+                    ));
+                }
+                continue;
+            }
+            zones.set_alarm_snoozed(&id, Some((until - utc).min(i64::from(u32::MAX)) as u32));
+        }
     }
 
     /// What the alarm will actually play, or why not its own source.

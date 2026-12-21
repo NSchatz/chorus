@@ -59,6 +59,7 @@ const EVERY_V2_MESSAGE_TYPE: &[&str] = &[
     "alarm_set",
     "alarm_delete",
     "alarm_stop",
+    "alarm_snooze",
     "sleep",
     "autoplay",
     "sound",
@@ -648,6 +649,10 @@ fn command_from(fields: &Fields) -> Command {
         },
         "alarm_stop" => Command::AlarmStop {
             alarm: get("alarm"),
+        },
+        "alarm_snooze" => Command::AlarmSnooze {
+            alarm: get("alarm"),
+            minutes: fields.has("minutes").then(|| num("minutes") as u32),
         },
         "sleep" => Command::Sleep {
             target: get("target"),
@@ -1483,7 +1488,45 @@ fn alarms_sleep_and_autoplay_are_configured_and_validated_here() {
     assert!(zones.is_ringing("wake"));
     apply(&mut zones, r#"{"v":2,"t":"alarm_stop","alarm":"wake"}"#);
     assert!(!zones.is_ringing("wake"));
+    // (P16) A snooze ends the ring here; the runtime says the snooze, and
+    // the state carries `snoozed_s` only while one is pending.
+    zones.set_alarm_ringing("wake", true).unwrap();
+    apply(&mut zones, r#"{"v":2,"t":"alarm_snooze","alarm":"wake"}"#);
+    assert!(!zones.is_ringing("wake"));
+    assert!(!zones.encode_state().contains("snoozed_s"));
+    assert!(zones.set_alarm_snoozed("wake", Some(540)));
+    assert!(zones
+        .encode_state()
+        .contains(r#""ringing":false,"snoozed_s":540"#));
+    assert!(
+        !zones.set_alarm_snoozed("wake", Some(481)),
+        "same whole minute"
+    );
+    assert_eq!(zones.alarm_snoozed("wake"), Some(481));
+    assert!(zones.set_alarm_snoozed("wake", Some(480)), "a minute less");
+    apply(
+        &mut zones,
+        r#"{"v":2,"t":"alarm_snooze","alarm":"wake","minutes":5}"#,
+    );
+    apply(&mut zones, r#"{"v":2,"t":"alarm_stop","alarm":"wake"}"#);
+    assert_eq!(zones.alarm_snoozed("wake"), None, "stop clears a snooze");
+    assert!(
+        !zones.set_alarm_snoozed("nobody", Some(60)),
+        "no alarm, no snooze"
+    );
+    refused(
+        &mut zones,
+        r#"{"v":2,"t":"alarm_snooze","alarm":"wake","minutes":1441}"#,
+        "minutes",
+    );
+    refused(
+        &mut zones,
+        r#"{"v":2,"t":"alarm_snooze","alarm":"nobody"}"#,
+        "alarm",
+    );
+    assert!(zones.set_alarm_snoozed("wake", Some(60)));
     apply(&mut zones, r#"{"v":2,"t":"alarm_delete","alarm":"wake"}"#);
+    assert_eq!(zones.alarm_snoozed("wake"), None, "delete clears a snooze");
     assert!(zones.alarms().is_empty());
     refused(
         &mut zones,
@@ -1537,4 +1580,18 @@ fn alarms_sleep_and_autoplay_are_configured_and_validated_here() {
         .encode_state()
         .contains(r#""inputs":["endpoint-c/line-1"]"#));
     assert!(zones.withdraw_input(&InputId::parse("endpoint-c/line-1").unwrap()));
+}
+
+#[test]
+fn the_snooze_bounds_are_the_schedule_librarys() {
+    // (P16, ADR 0281) chorus-control depends on nothing, so it repeats the
+    // two numbers; this holds them to their one home.
+    assert_eq!(
+        chorus_control::rooms::DEFAULT_SNOOZE_MIN,
+        chorus_schedule::DEFAULT_SNOOZE_MIN
+    );
+    assert_eq!(
+        chorus_control::rooms::MAX_SNOOZE_MIN,
+        chorus_schedule::MAX_SNOOZE_MIN
+    );
 }

@@ -1667,7 +1667,7 @@ fn a_stored_spotify_alarm_rings_the_chime_until_soloist_alarms_are_switched_on()
             name: "Wake up".into(),
         }
     });
-    assert_eq!(h.source_of("bedroom"), Source::None);
+    assert_eq!(h.source_of("bedroom"), Source::Stream);
     let mono = h.mono;
     let out = h.rt.on_alarm_source_failed(
         "wake",
@@ -1826,4 +1826,130 @@ fn the_schedule_runtime_reads_no_clock_and_opens_nothing() {
     }
     // The check sees a clock when there is one.
     assert!(chorus_audio_path::scan::settable_clock_in("std::time::SystemTime::now()").is_some());
+}
+
+// --- snooze (P16, ADR 0281) ------------------------------------------------
+
+fn snooze(h: &mut House, alarm: &str, minutes: Option<u32>) -> Vec<Effect> {
+    h.command(Command::AlarmSnooze {
+        alarm: alarm.into(),
+        minutes,
+    })
+}
+
+#[test]
+fn a_snoozed_alarm_ends_restored_and_rings_again_after_the_interval_and_not_before() {
+    let mut h = House::new(Zone::utc(), thursday(6, 59, 0), &[("bedroom", 300)]);
+    let mut wake = alarm("wake", "bedroom", "07:00", "chime:bell", 400, 5);
+    wake.duration_min = 30;
+    h.command(Command::AlarmSet(wake));
+    h.run(70_000, 1_000); // to 07:00:10, ringing
+    assert_eq!(h.logged("alarm=wake fired"), 1);
+    assert!(h.zones.is_ringing("wake"));
+
+    let at = h.utc();
+    snooze(&mut h, "wake", Some(5));
+    assert_eq!(h.logged("alarm=wake ending reason=snooze"), 1);
+    assert_eq!(h.rt.snoozed_until("wake"), Some(at + 300));
+    assert_eq!(h.zones.alarm_snoozed("wake"), Some(300));
+    assert!(h
+        .zones
+        .encode_state()
+        .contains(r#""ringing":false,"snoozed_s":300"#));
+    h.run(5_000, 1_000); // the end fade, then the room as it was
+    assert!(!h.zones.is_ringing("wake"));
+    assert_eq!(h.volume("bedroom"), 300);
+    assert_eq!(h.source_of("bedroom"), Source::Stream);
+
+    // It counts down on the clock it rings on, and does not ring early.
+    h.run(55_000, 1_000);
+    assert_eq!(h.zones.alarm_snoozed("wake"), Some(240));
+    h.run(239_000, 1_000); // to one second before
+    assert_eq!(h.logged("alarm=wake fired"), 1, "not before the interval");
+    assert_eq!(h.zones.alarm_snoozed("wake"), Some(1));
+    h.run(1_000, 1_000);
+    assert_eq!(h.logged("alarm=wake fired"), 2, "rings again after it");
+    assert!(h.zones.is_ringing("wake"));
+    assert_eq!(h.rt.snoozed_until("wake"), None, "the snooze is spent");
+    assert!(!h.zones.encode_state().contains("snoozed_s"));
+    // From the start of its ramp, with the same source.
+    assert_eq!(h.source_of("bedroom"), Source::parse("chime:bell").unwrap());
+    h.run(10_000, 1_000);
+    assert_eq!(h.volume("bedroom"), 400);
+}
+
+#[test]
+fn a_snooze_with_no_minutes_is_nine_and_alarm_stop_clears_it() {
+    let mut h = House::new(Zone::utc(), thursday(6, 59, 0), &[("bedroom", 300)]);
+    let mut wake = alarm("wake", "bedroom", "07:00", "chime:bell", 400, 5);
+    wake.duration_min = 30;
+    h.command(Command::AlarmSet(wake));
+    h.run(70_000, 1_000);
+    let at = h.utc();
+    snooze(&mut h, "wake", None);
+    assert_eq!(h.rt.snoozed_until("wake"), Some(at + 9 * 60));
+    h.run(60_000, 1_000);
+    h.command(Command::AlarmStop {
+        alarm: "wake".into(),
+    });
+    assert_eq!(h.rt.snoozed_until("wake"), None);
+    assert_eq!(h.zones.alarm_snoozed("wake"), None);
+    assert_eq!(h.logged("alarm=wake snooze cleared reason=stop"), 1);
+    h.run(20 * 60_000, 1_000);
+    assert_eq!(
+        h.logged("alarm=wake fired"),
+        1,
+        "a stopped snooze never rings"
+    );
+}
+
+#[test]
+fn a_snoozed_one_shot_alarm_rings_again_and_stays_disabled() {
+    let mut h = House::new(Zone::utc(), thursday(6, 59, 0), &[("bedroom", 300)]);
+    let mut once = alarm("once", "bedroom", "07:00", "chime:bell", 400, 5);
+    once.days = Days::NONE;
+    once.duration_min = 30;
+    h.command(Command::AlarmSet(once));
+    h.run(70_000, 1_000);
+    assert!(h.zones.is_ringing("once"));
+    assert!(
+        !h.zones.alarms()[0].enabled,
+        "a fired one-shot disables itself"
+    );
+    snooze(&mut h, "once", Some(1));
+    h.run(61_000, 1_000);
+    assert_eq!(
+        h.logged("alarm=once fired"),
+        2,
+        "the runtime's own disable kept it"
+    );
+    assert!(h.zones.is_ringing("once"));
+    assert!(!h.zones.alarms()[0].enabled);
+    h.command(Command::AlarmStop {
+        alarm: "once".into(),
+    });
+    h.run(2 * 86_400_000, 60_000);
+    assert_eq!(h.logged("alarm=once fired"), 2);
+}
+
+#[test]
+fn a_snooze_of_an_alarm_not_ringing_changes_nothing_and_a_persons_alarm_set_clears_one() {
+    let mut h = House::new(Zone::utc(), thursday(6, 59, 0), &[("bedroom", 300)]);
+    let mut wake = alarm("wake", "bedroom", "07:00", "chime:bell", 400, 5);
+    wake.duration_min = 30;
+    h.command(Command::AlarmSet(wake.clone()));
+    let out = snooze(&mut h, "wake", Some(5));
+    assert!(!out.contains(&Effect::Persist));
+    assert_eq!(h.rt.snoozed_until("wake"), None);
+    assert_eq!(h.logged("alarm=wake snooze: not ringing"), 1);
+
+    h.run(70_000, 1_000);
+    snooze(&mut h, "wake", Some(5));
+    assert!(h.rt.snoozed_until("wake").is_some());
+    wake.enabled = false;
+    h.command(Command::AlarmSet(wake));
+    assert_eq!(h.rt.snoozed_until("wake"), None, "disabling clears it");
+    assert_eq!(h.zones.alarm_snoozed("wake"), None);
+    h.run(10 * 60_000, 1_000);
+    assert_eq!(h.logged("alarm=wake fired"), 1);
 }

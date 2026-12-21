@@ -296,6 +296,8 @@ run in milliseconds. Nothing here is timing evidence.
 - A retry for `no-free-player` when the busy player is one the alarm itself displaced
   (`docs/inputs.md`, "Known limit").
 - Snooze as a control command: the schedule library has the arithmetic, the catalog has no
-  command, so "snooze behaves as for the other sources" is true only vacuously today.
+  command, so "snooze behaves as for the other sources" is true only vacuously today. Done
+  2026-12-21: `alarm_snooze` (P16, [0281](0281-alarm-snooze.md)) rings a snoozed alarm again as
+  if it had just fired, so it does behave as for the other sources.
 - Hardware: nothing here was heard. The latency a shared input plays at on real endpoints is
   the stamp offset plus the endpoints' own playout latency (ADR 0079's follow-up).

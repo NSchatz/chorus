@@ -376,7 +376,8 @@ give them.
 | `quiet_hours_enabled` | `zone`, `enabled` (`true` or `false`) | switches the room's quiet hours on or off and keeps its windows. They are on by default. Off: no window caps the room, and nothing is raised. On again inside a window: the cap applies at once and the volume is pulled down to it |
 | `alarm_set` | `alarm`, `target` (a room or a saved group), `time`, `days` (empty is once), `source`, `volume`, `ramp_s` (0 to 600), `duration_min` (0 to 720; 0 plays until stopped), `enabled` | creates or replaces an alarm |
 | `alarm_delete` | `alarm` | forgets it |
-| `alarm_stop` | `alarm` | stops it ringing; one not ringing is not an error |
+| `alarm_stop` | `alarm` | stops it ringing, and clears a pending snooze; one not ringing is not an error |
+| `alarm_snooze` | `alarm`, optional `minutes` (1 to 1440; absent is 9) | (P16, ADR 0281) a ringing alarm stops as for `alarm_stop` and rings again `minutes` later; one not ringing is not an error and nothing changes. Below |
 | `sleep` | `target` (a room or a formed group), `minutes` (0 to 720) | asks for a sleep timer; `0` cancels |
 | `autoplay` | `input` (`<endpoint>/<input>`), `target` (a room or a saved group), `enabled` | creates or replaces the rule for that input |
 | `sound` | `zone`, optional `bass`, `treble` (whole dB, -10 to 10), `loudness`, `night`, `speech` (booleans) | changes the fields it carries; an absent one keeps what the room had |
@@ -1409,6 +1410,7 @@ of each, `fixtures/control/v2/state-empty.json` the empty house):
 | `saved_groups[]` | every saved definition, sorted by id, active or not: `id`, `name`, `zones`, `active` |
 | `endpoints[]` | every endpoint any room has or that has reported a link, sorted: `id`, `link` |
 | `alarms[]` | sorted by id: `alarm_set`'s fields from `alarm` on, then `ringing` |
+| `alarms[].snoozed_s` | (P16, ADR 0281) **written only while the alarm has a pending snooze**, after `ringing`: the whole seconds until it rings again, counted by the schedule runtime on the UTC clock the alarms ring on, as for `sleep[].remaining_s` (a state is sent for the countdown alone only when the whole minutes left, rounded up, change). It leaves the state when the alarm rings again, on `alarm_stop`, `alarm_delete` or a person's `alarm_set`, and when the server restarts (a snooze is never persisted) |
 | `sleep[]` | the sleep timers asked for, sorted by target: `target`, `minutes` (what was asked for; it does not count down) |
 | `sleep[].remaining_s` | (ADR 0194) **written only by a server whose schedule runtime counts the timers down** (`chorus-server` with a control channel always does), after `minutes`: the whole seconds left, rounded up, as the runtime last counted them, which is at least once a second. It is all of `minutes` in the state that answers the `sleep` command, goes down from there and never up, and the entry leaves the state when the timer ends or is cancelled. A state read at any instant (`GET /api/state`, a new subscription) says it to the second; a state is SENT for the countdown alone only when the whole minutes left (rounded up) change, so at most once a minute for each timer, and the serial moves with it. A screen that shows seconds counts down on its own between two states and takes every state's value as the truth |
 | `autoplay[]` | sorted by input: `autoplay`'s fields |
@@ -1969,10 +1971,23 @@ rules the catalog configures (ADR 0079 wires it):
   played here too (goal 17: there is no `input-busy` any more). A stored
   source (`stored:<id>`, goal 17) fires in silence while the server starts
   what plays it, then the group plays that (`docs/inputs.md`, "An alarm with
-  a stored source"). It ends after `duration_min`, on `alarm_stop` or
-  `alarm_delete`, or when a person changes one of its rooms; then it fades
-  out and the rooms go back to what they were (their group, volume, mute and
-  source).
+  a stored source"). It ends after `duration_min`, on `alarm_stop`,
+  `alarm_snooze` or `alarm_delete`, or when a person changes one of its
+  rooms; then it fades out and the rooms go back to what they were (their
+  group, volume, mute and source).
+- **Snooze** (P16, ADR 0281): `alarm_snooze` ends a ringing alarm as
+  `alarm_stop` does (log reason `snooze`) and records `Alarm::snooze` from
+  the runtime's last civil instant: a UTC instant `minutes` (9 when absent)
+  later, untouched by a daylight-saving change. The runtime keeps one snooze
+  per alarm and merges it into the alarm's schedule on every poll, so it
+  rings again from the start of its ramp with the same source, volume and
+  duration, and it rings a one-shot alarm the runtime has already disabled.
+  `alarm_stop`, `alarm_delete` and a person's `alarm_set` (disabling it
+  included) clear it; the runtime's own `alarm_set` that disables a fired
+  one-shot alarm does not. There is no cap on snoozing again. The snooze
+  lives in the runtime only: **a server that restarts loses it**, and the
+  alarm rings next at its usual time (a one-shot alarm, never). The state's
+  `alarms[].snoozed_s` counts it down.
 - **Sleep timers** fade the target to 0 over the last 30 s, then set its
   source to `none` and put the volumes back, silently, for next time. A person
   turning a fading room's volume cancels the timer. Every tick writes what is

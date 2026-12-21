@@ -1,0 +1,13 @@
+# Canonical input for the catalog v2 alarm_snooze vector.
+#
+# Encoding these field values must produce exactly alarm_snooze.json, and decoding
+# alarm_snooze.json must recover exactly these field values.
+#
+# (P16, ADR 0281) A snooze with no minutes, as the app's button sends it: the
+# server snoozes for DEFAULT_SNOOZE_MIN (9).
+#
+# Format: one "key = value" per line. A line whose first non-space character is
+# '#' is a comment; a '#' anywhere else is an ordinary character.
+
+message_type = alarm_snooze
+alarm = wake

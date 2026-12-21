@@ -238,8 +238,10 @@ export function autoplayOf(state) {
 }
 
 // The house's alarms (the state's `alarms`), in the server's order: { id,
-// target, time, days, source, volume, rampS, durationMin, enabled, ringing }.
-// `volume` is in thousandths; `days` empty is an alarm that rings once.
+// target, time, days, source, volume, rampS, durationMin, enabled, ringing,
+// snoozedS }. `volume` is in thousandths; `days` empty is an alarm that rings
+// once; `snoozedS` is a pending snooze's whole seconds left (the state's
+// `snoozed_s`, P16), or null when there is none.
 export function alarmsOf(state) {
   const alarms = state && Array.isArray(state.alarms) ? state.alarms : [];
   const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
@@ -256,6 +258,7 @@ export function alarmsOf(state) {
       durationMin: count(alarm.duration_min),
       enabled: alarm.enabled === true,
       ringing: alarm.ringing === true,
+      snoozedS: Number.isInteger(alarm.snoozed_s) && alarm.snoozed_s >= 0 ? alarm.snoozed_s : null,
     }));
 }
 

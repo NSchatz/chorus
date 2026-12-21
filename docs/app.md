@@ -233,14 +233,14 @@ browser does with the three constraints is in `docs/room-correction.md`, "Per-ph
 as read and not as seen.
 
 **Alarms, stored sources and sleep timers** (`web/src/alarms.js`; the catalog's `alarm_set`,
-`alarm_delete`, `alarm_stop`, `sleep`, `source_store` and `source_forget`,
+`alarm_delete`, `alarm_stop`, `alarm_snooze`, `sleep`, `source_store` and `source_forget`,
 `docs/control-plane.md`; the four alarm sources, `docs/inputs.md` and
 `docs/decisions/0129-stored-alarm-sources-line-in-sharing-and-streamer-inputs.md`, K80). One
 screen in three parts.
 
 | Part | What it shows | What it does |
 |---|---|---|
-| Alarms | every alarm of the state: its name (the catalog's id), its time and its days ("once" for an alarm with no day), what it plays and where, its volume, its rise and how long it plays; "Ringing now" while the state says `ringing` | "Alarm", a button pressed when the alarm is on: `alarm_set` with the alarm as the server holds it and `enabled` the opposite. "Stop", shown only while it rings: `alarm_stop`. "Edit": copies the alarm into the form below and sends nothing. "Delete": `alarm_delete` |
+| Alarms | every alarm of the state: its name (the catalog's id), its time and its days ("once" for an alarm with no day), what it plays and where, its volume, its rise and how long it plays; "Ringing now" while the state says `ringing`; "Snoozed, rings again in N min" while the state carries `snoozed_s` | "Alarm", a button pressed when the alarm is on: `alarm_set` with the alarm as the server holds it and `enabled` the opposite. "Snooze", shown only while it rings, beside Stop: `alarm_snooze` with no `minutes`, so the server's 9 (P16, ADR 0281). "Stop", shown while it rings or while a snooze is pending: `alarm_stop`, which also clears the snooze. "Edit": copies the alarm into the form below and sends nothing. "Delete": `alarm_delete` |
 | Set an alarm | a draft: its name, where it rings (a room or a saved group), its time, a button for each day (none pressed is once, at the next such time), what it plays, its volume (a slider), "Rises over, seconds" (0 to 600), "Plays for, minutes" (0 to 720; 0 plays until it is stopped) and "Switched on". It starts as 07:00 on Monday to Friday, at 30%, rising over 30 s, for 60 min, in the first room, playing the first source offered | nothing until "Save alarm", which sends one `alarm_set` with every field. The catalog's command creates or replaces a whole alarm: saving under the name of an alarm that exists replaces it (the form says so), and under another name makes a second one |
 | Stored sources | every stored source of the state: its name, its kind ("Stream URL" or "Spotify URI"), its id and its value | "Forget": `source_forget`. The server refuses while an alarm plays the source, and its words, which name the alarm, are shown on that source |
 | Store a source | a draft: the kind, an id, a name and the address (an `http://` or `https://` stream) or the Spotify URI (`spotify:playlist:<id>`, or an album, a track or an episode) | nothing until "Store source", which sends `source_store`. A value the server refuses is shown as "Refused (value): <the server's words>", which name what it takes (a scheme that is not `http://` or `https://` is refused there, not when the alarm rings), and what was written stays in the form to be put right |
@@ -282,7 +282,9 @@ state for the countdown alone only when the whole minutes change, so between two
 screen counts the seconds down itself, on the browser's monotonic clock, and takes every state's
 value as the truth; the entry leaves the screen when it leaves the state, not when the screen's
 own count reaches zero. On a server that does not count (no `remaining_s`) it shows the minutes
-asked for. There is no snooze: the catalog has no command for one.
+asked for. A snoozed alarm's "rings again in N min" is counted the same way from the state's
+`snoozed_s` (N rounded up). A snooze is the server's alone and is lost if the server restarts
+(P16, ADR 0281).
 
 **Speakers** (`web/src/speakers.js`; the catalog's `speaker_name`, `speaker_room` and
 `speaker_forget` and the state's `speakers` and `key_changes`, `docs/control-plane.md`,
@@ -457,9 +459,9 @@ options, the TV upmix, bass management) and its correction with the microphone o
 is open on; the house's autoplay rules; its alarms with all four K80 sources, its stored sources
 and its sleep timers; and its speakers (new, name, room, forget, a refused changed key), the
 firmware on each with "update available" and the explicit install, and the walk-through for a
-compact Wi-Fi speaker. No screen of part 2 is left to build. There is no snooze, no upload of a
-firmware image and no way to accept a changed key, because the catalog has no command for any of
-them.
+compact Wi-Fi speaker. No screen of part 2 is left to build. There is no upload of a firmware
+image and no way to accept a changed key, because the catalog has no command for either. (Snooze,
+once in this list, came with `alarm_snooze`: P16, ADR 0281.)
 
 How each is held: by its unit test over a scripted server (`web/test/`), by its live test
 against a real `chorus-server` in node (`web/live/`), and, since a browser paints it nowhere

@@ -193,10 +193,12 @@ export function autoplayCommand(input, target, enabled, { stopOnStandby = true, 
 // the same canonical encoding; fixtures/control/v2 has the vector of each.
 //
 // The catalog's bounds: an alarm's ramp in seconds, how long it plays by
-// itself in minutes (0 plays until stopped), and a sleep timer's minutes.
+// itself in minutes (0 plays until stopped), a sleep timer's minutes, and a
+// snooze's minutes (P16: 1 to a day; absent is the server's 9).
 export const MAX_RAMP_S = 600;
 export const MAX_DURATION_MIN = 720;
 export const MAX_SLEEP_MIN = 720;
+export const MAX_SNOOZE_MIN = 1440;
 
 const whole = (value, max) => Math.min(max, Math.max(0, Math.round(Number(value) || 0)));
 
@@ -224,6 +226,15 @@ export function alarmDeleteCommand(alarm) {
 // `alarm_stop`: the alarm stops ringing and is kept.
 export function alarmStopCommand(alarm) {
   return `{"v":2,"t":"alarm_stop","alarm":${JSON.stringify(alarm)}}`;
+}
+
+// `alarm_snooze` (P16): a ringing alarm stops as for `alarm_stop` and rings
+// again `minutes` later; with no `minutes` (the app's button) the server's
+// default, 9. One not ringing is not an error and nothing changes.
+export function alarmSnoozeCommand(alarm, minutes) {
+  const body = `{"v":2,"t":"alarm_snooze","alarm":${JSON.stringify(alarm)}`;
+  if (minutes === undefined || minutes === null) return `${body}}`;
+  return `${body},"minutes":${Math.max(1, whole(minutes, MAX_SNOOZE_MIN))}}`;
 }
 
 // `sleep`: a sleep timer for a room or a formed group; 0 minutes cancels it.

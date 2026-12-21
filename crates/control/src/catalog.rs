@@ -44,7 +44,7 @@ use crate::rooms::{
     validate_layout, Alarm, Autoplay, BondMember, ClockTime, Days, InputId, InputKind, InputLabel,
     InputRole, Link, PlaybackAction, QuietWindow, Role, SoloistState, Source, StoredKind,
     StoredSource, ALARM_SOURCE_SPELLINGS, MAX_DEFINITIONS, MAX_DURATION_MIN, MAX_QUIET_WINDOWS,
-    MAX_RAMP_S, MAX_SLEEP_MIN, SOURCE_SPELLINGS,
+    MAX_RAMP_S, MAX_SLEEP_MIN, MAX_SNOOZE_MIN, SOURCE_SPELLINGS,
 };
 use crate::sound::{
     EqFilter, FixedPoint, Polarity, CROSSOVER_HZ, ROOM_EQ_MAX_FILTERS, SUB_LEVEL_CDB, TONE_DB,
@@ -338,6 +338,16 @@ pub enum Command {
         /// The alarm.
         alarm: String,
     },
+    /// (v2, P16) Snooze an alarm that is ringing: it stops as for
+    /// [`Command::AlarmStop`] and rings again `minutes` later. One that is
+    /// not ringing is not an error and changes nothing.
+    AlarmSnooze {
+        /// The alarm.
+        alarm: String,
+        /// Minutes, 1 to [`MAX_SNOOZE_MIN`]; absent is
+        /// [`crate::rooms::DEFAULT_SNOOZE_MIN`].
+        minutes: Option<u32>,
+    },
     /// (v2) Ask for a sleep timer on a room or a group; 0 minutes cancels.
     Sleep {
         /// A room or a group that exists now.
@@ -526,6 +536,7 @@ impl Command {
             Command::AlarmSet(_) => "alarm_set",
             Command::AlarmDelete { .. } => "alarm_delete",
             Command::AlarmStop { .. } => "alarm_stop",
+            Command::AlarmSnooze { .. } => "alarm_snooze",
             Command::Sleep { .. } => "sleep",
             Command::Autoplay(_) => "autoplay",
             Command::Sound { .. } => "sound",
@@ -698,6 +709,12 @@ impl Command {
                 }
             }
             Command::AlarmDelete { alarm } | Command::AlarmStop { alarm } => text("alarm", alarm),
+            Command::AlarmSnooze { alarm, minutes } => {
+                text("alarm", alarm);
+                if let Some(minutes) = minutes {
+                    m.push(("minutes".to_string(), Value::int(i64::from(*minutes))));
+                }
+            }
             Command::Sleep { target, minutes } => {
                 text("target", target);
                 m.push(("minutes".to_string(), Value::int(i64::from(*minutes))));
@@ -1704,6 +1721,18 @@ fn decode_v2(value: &Value, type_name: &str, fields: &FieldCheck<'_>) -> Result<
             fields(&["v", "t", "alarm"], &[])?;
             Command::AlarmStop {
                 alarm: id("alarm")?,
+            }
+        }
+        "alarm_snooze" => {
+            fields(&["v", "t", "alarm"], &["minutes"])?;
+            Command::AlarmSnooze {
+                alarm: id("alarm")?,
+                minutes: match value.get("minutes") {
+                    None => None,
+                    Some(_) => Some(
+                        whole(value, "minutes", 1, i64::from(MAX_SNOOZE_MIN)).map_err(at)? as u32,
+                    ),
+                },
             }
         }
         "sleep" => {

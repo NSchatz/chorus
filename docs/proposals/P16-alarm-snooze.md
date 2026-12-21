@@ -1,7 +1,9 @@
 # P16: Snooze a ringing alarm
 
-- Decisions: none yet (proposed 2026-12-21 by chorus's lead session, for the owner)
-- Status: PROPOSED
+- Decisions: the owner's, 2026-12-21: 1a, 2a, 3a and 4a, the Recommendation as written
+  (`docs/decisions/0281-alarm-snooze.md`)
+- Status: DECIDED (owner's standing approval, 2026-12-21); built in the pull request that adds
+  ADR 0281; proposed the same day by chorus's lead session
 - If deferred: nothing changes; a ringing alarm can only be stopped (`alarm_stop`), let run to
   its `duration_min`, or ended by a command naming one of its rooms
 - Builds on: ADR 0072 (the schedule library: `Alarm::snooze`, `DEFAULT_SNOOZE_MIN`,

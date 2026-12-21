@@ -1,0 +1,16 @@
+# Canonical input for the catalog v2 error-alarm-snooze-minutes vector.
+#
+# `input` is refused, by the decoder or by the room state the commands below
+# built on a server configured with these zones, and encoding the refusal must
+# produce exactly error-alarm-snooze-minutes.json. Nothing of it is applied.
+#
+# (P16, ADR 0281) A snooze of 0 minutes is refused: to stop an alarm, alarm_stop.
+#
+# Format: one "key = value" per line. A line whose first non-space character is
+# '#' is a comment; a '#' anywhere else is an ordinary character.
+
+message_type = error
+zones = bedroom
+input = {"v":2,"t":"alarm_snooze","alarm":"wake","minutes":0}
+field = minutes
+ends_the_session = 0

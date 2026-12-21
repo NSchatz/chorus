@@ -91,7 +91,8 @@ are the bytes they were (`docs/control-plane.md`, "The state message").
   members.
 - With several sleep timers running, subscribers get up to one more state a minute for each.
 - Not done here: sound range bounds in the state (the catalog's documented bounds serve),
-  snooze, and any new command.
+  snooze, and any new command. (Snooze came later: `alarm_snooze` and the state's
+  `alarms[].snoozed_s`, counted as `remaining_s` is, P16 and [0281](0281-alarm-snooze.md).)
 
 ## What was read
 
