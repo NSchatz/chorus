@@ -13,7 +13,8 @@ help:
 
 .PHONY: help
 
-# The command heavy targets (the gate, its tiers, the images, check, build, test) run under, and the
+# The command heavy targets (the gate, its tiers, the images, the firmware build, the endpoint
+# packages, the web build, the house simulation, check, build, test) run under, and the
 # one a release runs under: empty, a plain run, unless a machine sets them (for example
 # BUILD_RUNNER='slot run --class gate --'). CI leaves both empty.
 BUILD_RUNNER ?=
@@ -146,7 +147,7 @@ web-test: tools-executable
 	bash tools/web.sh test
 
 web-build: tools-executable
-	bash tools/web.sh build
+	$(BUILD_RUNNER) bash tools/web.sh build
 
 web-live: tools-executable
 	bash tools/web.sh live
@@ -175,7 +176,7 @@ decode-fixtures:
 # dpkg-deb, systemd-analyze verify of the unit). ARCHES="amd64" builds one
 # (tools/endpoint-package.sh; docs/linux-endpoint.md installs it).
 endpoint-packages: tools-executable
-	bash tools/endpoint-package.sh $(ARCHES)
+	$(BUILD_RUNNER) bash tools/endpoint-package.sh $(ARCHES)
 
 # The artifacts of one release into dist/v$(VERSION)/ (tools/release.sh;
 # docs/release.md says how a release is cut). Publishes nothing.
@@ -348,7 +349,7 @@ sync-vectors:
 # never timing evidence; it names the commit it was built from, which has to be
 # on main for docs/measurements/ to accept it.
 sim-house:
-	cargo run --release --quiet -p chorus-sync --bin chorus-sim-house -- \
+	$(BUILD_RUNNER) cargo run --release --quiet -p chorus-sync --bin chorus-sim-house -- \
 		--build "$$(git rev-parse HEAD)" --out docs/measurements/sim-house-8-rooms.md
 
 # Regenerate the committed DNS-SD packet vectors from their committed
@@ -409,13 +410,13 @@ volume-sequence:
 # run one after another, exactly as before, against binaries that are current.
 CHORUS_FIRMWARE_JOBS ?= 8
 firmware-check: tools-executable
-	$(MAKE) -j$(CHORUS_FIRMWARE_JOBS) -f firmware/Makefile all
-	$(MAKE) -f firmware/Makefile check
+	$(BUILD_RUNNER) $(MAKE) -j$(CHORUS_FIRMWARE_JOBS) -f firmware/Makefile all
+	$(BUILD_RUNNER) $(MAKE) -f firmware/Makefile check
 
 # The image build. Refuses by name without the ESP-IDF toolchain and the
 # version firmware/config/endpoint.conf declares, and emits no partial image.
 firmware-image: tools-executable
-	bash tools/firmware-image.sh
+	$(BUILD_RUNNER) bash tools/firmware-image.sh
 
 # Guardrail 2 over a BUILT image: the configuration the build generated and
 # what the app and the bootloader actually link (audit A-15, A-16). Needs the
