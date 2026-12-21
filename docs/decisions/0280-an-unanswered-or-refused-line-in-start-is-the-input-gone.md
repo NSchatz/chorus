@@ -1,6 +1,6 @@
-# 0000: a line-in start with no `stream_format` within 3 s (ASSUMED), or one whose format is refused, counts as the input gone, so an alarm on it rings the chime
+# 0280: a line-in start with no `stream_format` within 3 s (ASSUMED), or one whose format is refused, counts as the input gone, so an alarm on it rings the chime
 
-- Status: decided, 2026-12-21 (task 279; ADR 0129's first follow-up)
+- Status: decided, 2026-12-21 (task 279, #280; ADR 0129's first follow-up)
 - Recorded by: the owner's agent harness, in the pull request that adds this record
 - Implemented in: `crates/server/src/linein.rs` (`START_BOUND`, `InputEvent::Unanswered`,
   `LineIns::expire_starts`, `LineIns::next_start_deadline`), `crates/server/src/conductor.rs`,

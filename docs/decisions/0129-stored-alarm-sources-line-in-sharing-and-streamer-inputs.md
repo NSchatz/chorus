@@ -211,7 +211,7 @@ one.
   needs no new message: it is a start not answered within a bound, seen from the server.
   That bound was not built here and was the first follow-up below; until it was, an
   unanswered start left its groups silent and the server said nothing, which for an alarm
-  is the wrong outcome (an alarm must still wake). It is built now (ADR 0000): the input is
+  is the wrong outcome (an alarm must still wake). It is built now (ADR 0280): the input is
   treated as gone for whatever plays it and an alarm falls back with a reason, as
   `input-gone` does.
 - The cost of a message is a v2 message id, vectors under `fixtures/protocol/v2` for both
@@ -290,7 +290,7 @@ run in milliseconds. Nothing here is timing evidence.
 
 - The Soloist server track: fill `Effect::PlaySpotify`'s arm, call `set_soloist_alarms`,
   widen `Source::takes_now_playing`.
-- Done (ADR 0000): a bound on an unanswered start (decision 6). A start with no
+- Done (ADR 0280): a bound on an unanswered start (decision 6). A start with no
   `stream_format` within `linein::START_BOUND` (3 s, ASSUMED) is logged, stopped and treated
   as the input gone for whatever plays it, so an alarm falls back to the chime
   (`reason=input-unanswered`); a refused format does the same (`reason=input-refused`).
