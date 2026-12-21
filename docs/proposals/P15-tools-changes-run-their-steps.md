@@ -57,17 +57,21 @@ changed step script, and `tools/gate.sh changed` runs those steps after the conv
 
 | Changed path | Steps run | About (with the conventions checks) |
 |---|---|---|
-| `tools/image.sh`, `tools/zig-musl-cc.sh`, `tools/build-dir.sh` | `image` | 2 min |
+| `tools/image.sh`, `tools/zig-musl-cc.sh` | `image` | 2 min |
+| `tools/build-dir.sh` | `image`, `soloist-image`, `soloist-lists` | 2.5 min |
 | `tools/soloist-image.sh`, `deploy/soloist/*` | `soloist-image`, `soloist-lists` | 1.5 min |
-| `tools/qemu-boot-run.sh`, `tools/qemu/*`, `tools/firmware-image.sh` | `build`, `firmware-esp32s3-qemu`, `qemu-boot` | 4 min |
+| `tools/qemu-boot-run.sh` | `build`, `firmware-esp32s3-qemu`, `qemu-boot` | 4 min |
+| `tools/qemu/*` | `build`, `firmware-esp32s3-qemu`, `qemu-boot`, `ota-qemu` | 10 min |
 | `tools/ota-qemu-run.sh` | `build`, `firmware-esp32s3-qemu`, `ota-qemu` | 10 min |
 | `tools/web.sh` | `web-test`, `web-build` (as for `web/`; not `web-live` or `web-smoke`, which need the built server) | 1.5 min |
 | `tools/endpoint-package.sh` | `endpoint-packages` | 3 min |
 
-Cost: such a pull request takes 1.5 to 4 minutes instead of about 1, and 10 for `ota-qemu`, so
-most are over the two-minute target and warn. Most pull requests touch none of these and cost
+Cost: such a pull request takes 1.5 to 4 minutes instead of about 1, and 10 when `ota-qemu`
+runs; five of the eight rows are over the two-minute target and warn. Most pull requests touch none of these and cost
 nothing more. Out of scope: `tools/gate.sh`, `tools/changed.sh` and `tools/lib.sh`, which feed
-nearly every step; their only full test is the full gate (option C).
+nearly every step, and `tools/firmware-image.sh`, which builds every `firmware-esp32s3-*` image
+(about 10 minutes for the six) and both emulator steps; their only full test is the full gate
+(option C).
 
 **C. B, plus a full gate on request.** A pull request labelled `full-gate` runs `make gate-full`
 (about 45 minutes) instead of `gate-quick`; the lead labels one that changes `tools/gate.sh`,
@@ -78,8 +82,8 @@ for it (CLAUDE.md); making the merge wait is a change to that rule, item 3 below
 ## Recommendation
 
 **C.** B closes the gap for the steps that fail most, at a cost only the pull requests that
-change them pay. The label covers the one file B cannot map, the gate itself, without making
-every gate change slow by rule.
+change them pay. The label covers the files B cannot map (`tools/gate.sh`, `tools/changed.sh`,
+`tools/lib.sh`, `tools/firmware-image.sh`) without making every gate change slow by rule.
 
 ## What the owner decides
 
