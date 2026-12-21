@@ -479,6 +479,9 @@ mod tests {
             })
         );
         // The server's answer is pushed to the TV (a key just caused it).
+        // A report of the earlier state (40, muted: 0x80 | 40) can still be
+        // on its way when `n` is read, so the one awaited is the report of
+        // this state, not merely the next report.
         let n = tv.heard().len();
         offer(&Message::ControllerState(ControllerState {
             volume: 38,
@@ -488,7 +491,7 @@ mod tests {
         }));
         let r = tv
             .expect(n, Duration::from_secs(5), |m| {
-                m.opcode == Some(opcode::REPORT_AUDIO_STATUS)
+                m.opcode == Some(opcode::REPORT_AUDIO_STATUS) && m.operands == vec![38]
             })
             .expect("reported");
         assert_eq!(r.operands, vec![38]);
