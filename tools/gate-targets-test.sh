@@ -169,18 +169,20 @@ test_gate_runs_every_mapped_step() {
     fi
 }
 
-# 9. A pull request labelled full-gate runs the full gate: ci.yml starts on the label and calls
-# nightly.yml, which can be called, and the changed-only job skips it.
+# 9. A pull request labelled full-gate runs the full gate: ci.yml starts on the label, reads it,
+# and runs make gate-full in place of make gate-quick when it is there.
 test_full_gate_label_runs_full_gate() {
-    local ci=.github/workflows/ci.yml nightly=.github/workflows/nightly.yml
+    local ci=.github/workflows/ci.yml
     if ! grep -q 'types: \[.*labeled.*\]' "$ci"; then
         fail "${FUNCNAME[0]}" "$ci does not start on a label"
-    elif ! grep -q 'uses: ./.github/workflows/nightly.yml' "$ci"; then
-        fail "${FUNCNAME[0]}" "$ci does not call nightly.yml"
-    elif [ "$(grep -c "labels.\*.name, 'full-gate'" "$ci")" -lt 2 ]; then
-        fail "${FUNCNAME[0]}" "$ci's two jobs do not both read the full-gate label"
-    elif ! grep -q '^  workflow_call:' "$nightly"; then
-        fail "${FUNCNAME[0]}" "$nightly cannot be called (no workflow_call)"
+    elif ! grep -q 'contains(github.event.pull_request.labels.\*.name,' "$ci"; then
+        fail "${FUNCNAME[0]}" "$ci does not read the pull request's labels"
+    elif ! grep -A1 -- '- name: make gate-full' "$ci" | grep -q "if: steps.plan.outputs.full == '1'"; then
+        fail "${FUNCNAME[0]}" "$ci has no make gate-full step run when the plan says full"
+    elif ! grep -A1 -- '- name: make gate-quick' "$ci" | grep -q "if: steps.plan.outputs.full != '1'"; then
+        fail "${FUNCNAME[0]}" "$ci's make gate-quick step still runs on a full-gate pull request"
+    elif ! grep -qE '^[[:space:]]*run: make gate-full$' "$ci"; then
+        fail "${FUNCNAME[0]}" "$ci does not run make gate-full"
     else
         pass "${FUNCNAME[0]}"
     fi

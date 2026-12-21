@@ -11,17 +11,18 @@ name: ci
 # fail. A change to a full-gate step's own script runs that step too, and the
 # steps it needs before it (tools/changed.sh prints them; P15, ADR 0276). The
 # full gate (`make gate-full`) runs nightly on main from
-# .github/workflows/nightly.yml, and instead of this gate on a pull request
-# labelled `full-gate` (the lead labels one that changes tools/gate.sh,
-# tools/changed.sh, tools/lib.sh, tools/firmware-image.sh or a workflow). Since
-# ADR 0283 the merge waits for that run as for any pull request run.
+# .github/workflows/nightly.yml, and in this job, with nightly.yml's setup,
+# instead of gate-quick on a pull request labelled `full-gate` (the lead labels
+# one that changes tools/gate.sh, tools/changed.sh, tools/lib.sh,
+# tools/firmware-image.sh or a workflow). Since ADR 0283 the merge waits for
+# that run as for any pull request run.
 #
 # A pull request merges when its gate passes and one fresh-context reviewer has
 # read the diff; a red night gets a fix-forward task. A push to a pull request's
 # branch cancels the run in progress for that branch; a push to main is never
 # cancelled. Adding the `full-gate` label starts the full gate (and cancels the
 # changed-only run); any other label starts a run that cancels nothing and
-# skips every job.
+# skips the job.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
@@ -45,7 +46,7 @@ jobs:
     name: make gate-quick
     if: >-
       github.event.action != 'labeled'
-      && !contains(github.event.pull_request.labels.*.name, 'full-gate')
+      || github.event.label.name == 'full-gate'
     # No CARGO_*, CMAKE_* or RUST* variable at the job level: rust-cache folds
     # them into its key, and this job restores nightly.yml's cache.
     runs-on: ubuntu-24.04
@@ -65,6 +66,9 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          FULL_GATE: >-
+            ${{ contains(github.event.pull_request.labels.*.name,
+            'full-gate') }}
         run: |
           base="${PR_BASE:-$PUSH_BEFORE}"
           if [ -z "$base" ] ||
@@ -77,6 +81,17 @@ jobs:
             echo "CHORUS_GATE_PR=$PR_NUMBER" >> "$GITHUB_ENV"
           fi
           git diff --name-only "$base"...HEAD | sed 's/^/changed: /'
+          # A pull request labelled full-gate runs the full gate, which needs
+          # everything below.
+          if [ "$FULL_GATE" = true ]; then
+            echo "full gate: this pull request is labelled full-gate"
+            {
+              echo "full=1"
+              echo "firmware-tree=1"
+              echo "idf=1"
+              echo "qemu=1"
+            } >> "$GITHUB_OUTPUT"
+          fi
           # The firmware tree, and anything that runs chorus-server's or
           # chorus-protocol's tests (tools/changed.sh: a crate, a crate they
           # depend on, the workspace files, web/): those tests build the
@@ -109,6 +124,12 @@ jobs:
         with:
           version: 2026.7.5
 
+      # The full gate's one browser test needs the pinned Chromium build, as
+      # in nightly.yml.
+      - name: Chromium for the browser smoke test
+        if: steps.plan.outputs.full == '1'
+        run: bash tools/web.sh smoke-install --with-deps
+
       # rust-toolchain.toml names the exact toolchain; rustup installs it on
       # first use.
       - name: Toolchain
@@ -137,9 +158,9 @@ jobs:
             https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
           echo "CHORUS_IDF_V61_DIR=$HOME/esp-idf" >> "$GITHUB_ENV"
 
-      # Only for a changed step script whose step builds the emulator's image:
-      # the ESP-IDF toolchain on the tree cloned above, and ccache, as in
-      # nightly.yml.
+      # Only for the full gate or a changed step script whose step builds the
+      # emulator's image: the ESP-IDF toolchain on the tree cloned above, and
+      # ccache, as in nightly.yml.
       - name: ESP-IDF
         if: steps.plan.outputs.idf == '1'
         run: |
@@ -151,7 +172,8 @@ jobs:
           printf '. %s/export.sh\n' "$HOME/esp-idf" > "$HOME/idf-env.sh"
           echo "CHORUS_IDF_ENV=$HOME/idf-env.sh" >> "$GITHUB_ENV"
 
-      # Only for the emulator steps: the pinned emulator, as in nightly.yml.
+      # Only for the full gate or the emulator steps: the pinned emulator, as
+      # in nightly.yml.
       - name: Emulator
         if: steps.plan.outputs.qemu == '1'
         run: |
@@ -188,10 +210,21 @@ jobs:
           echo "CHORUS_IDENTITY_TERMS=$f" >> "$GITHUB_ENV"
 
       - name: make gate-quick
+        if: steps.plan.outputs.full != '1'
         env:
           IDF_PY_BUILD_JOBS: "2"
           CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: make gate-quick
+
+      # The build-parallelism variables as nightly.yml sets them.
+      - name: make gate-full
+        if: steps.plan.outputs.full == '1'
+        env:
+          IDF_PY_BUILD_JOBS: "2"
+          CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CARGO_BUILD_JOBS: "2"
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+        run: make gate-full
 
       - name: Gate logs
         if: failure()
@@ -208,15 +241,3 @@ jobs:
             target/gate/ota-qemu/*.log
             target/gate/ota-qemu/*.emulator
           retention-days: 7
-
-  # The full gate, on a pull request labelled `full-gate`: nightly.yml's job,
-  # called as it is, with this pull request's number and base for the decision
-  # records check.
-  full:
-    name: full gate
-    if: >-
-      contains(github.event.pull_request.labels.*.name, 'full-gate')
-      && (github.event.action != 'labeled'
-      || github.event.label.name == 'full-gate')
-    uses: ./.github/workflows/nightly.yml
-    secrets: inherit

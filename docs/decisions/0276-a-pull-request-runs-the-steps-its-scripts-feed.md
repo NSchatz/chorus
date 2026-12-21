@@ -4,8 +4,7 @@
   accepts `docs/proposals/P15-tools-changes-run-their-steps.md`, option C
 - Recorded by: chorus's lead session, in the pull request that proposed P15 and implements it
 - Implemented in: `tools/changed.sh`, `tools/gate.sh` (changed mode and `script_step`),
-  `tools/gate-targets-test.sh`, `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`
-  (callable), the `full-gate` label
+  `tools/gate-targets-test.sh`, `.github/workflows/ci.yml`, the `full-gate` label
 - Amends: [0140](0140-ci-is-the-gate.md) and the owner's decision of 2026-10-06 (a pull request
   runs only what it touches): a gate step's own script now counts as something it touches
 
@@ -32,8 +31,10 @@ in the nightly on main. 10 of the 22 red nightlies of the 40 before 2026-12-21 f
 2. **A run over two minutes stays a warning.** Most mapped rows take 1.5 to 10 minutes; they
    warn as any slow changed-only run does and need no go-ahead.
 3. **A pull request labelled `full-gate` runs the full gate.** `ci.yml` starts on the label and
-   calls `nightly.yml` (now also a callable workflow) in place of `make gate-quick`; a later push
-   to that pull request runs the full gate again. The lead labels a pull request that changes
+   its job runs `make gate-full` in place of `make gate-quick`, after the same setup as
+   `nightly.yml` (Chromium, ESP-IDF, ccache, the emulator; the pinned tools as before); a later
+   push to that pull request runs the full gate again. It is not a call of `nightly.yml`: a
+   reusable workflow's `uses:` names no commit, which the pins check refuses. The lead labels a pull request that changes
    `tools/gate.sh`, `tools/changed.sh`, `tools/lib.sh`, `tools/firmware-image.sh` or a workflow,
    the files that feed nearly every step and that no row maps. Any other label starts a run that
    cancels nothing and skips every job.
@@ -50,8 +51,9 @@ in the nightly on main. 10 of the 22 red nightlies of the 40 before 2026-12-21 f
 
 - A pull request touching a mapped script costs 1.5 to 10 minutes instead of about 1; one with
   the label about 45. Pull requests touching neither cost nothing more.
-- The full gate's run on a pull request has a concurrency group of its own
-  (`full-gate-<branch>`), so it never waits on or displaces a night.
+- The full gate's run on a pull request is in that pull request's concurrency group, as its
+  changed-only run is, so it never waits on or displaces a night, and a new push cancels it.
+- `ci.yml` repeats `nightly.yml`'s setup steps for it; a change to one belongs in both.
 - `tools/gate-targets-test.sh` holds the table (every row, in a throwaway repository), that
   `tools/gate.sh` runs every step `tools/changed.sh` can name, and the label's wiring.
 

@@ -361,8 +361,12 @@ web_build() {
 # each run here, by name, the same in both modes, with its summary lines.
 script_step() {
     case "$1" in
-        build) step build cargo build --workspace --all-targets --locked ;;
-        firmware-esp32s3-qemu) step firmware-esp32s3-qemu firmware_idf qemu-s3-openeth ;;
+        build)
+            step build cargo build --workspace --all-targets --locked
+            ;;
+        firmware-esp32s3-qemu)
+            step firmware-esp32s3-qemu firmware_idf qemu-s3-openeth
+            ;;
         # The emulator's image, booted against a real server: adopted, and the same
         # speaker after a reboot. The run prints its own wall-clock.
         qemu-boot)
@@ -375,7 +379,9 @@ script_step() {
             step ota-qemu firmware_ota_qemu
             sed -n -e 's/^ota-qemu: \(.*\)/gate: ota-qemu \1/p' "$LOG/ota-qemu.log" | tee -a "$LOG/summary.txt"
             ;;
-        image) step image make --no-print-directory image ;;
+        image)
+            step image make --no-print-directory image
+            ;;
         # The Soloist receiver image (goal 17), built from pinned packages and tested
         # unpacked; then the listings of both images and the release, held to "no
         # Soloist file" (conventions rule 24). The image prints its own wall-clock.
@@ -383,10 +389,14 @@ script_step() {
             step soloist-image make --no-print-directory soloist-image
             sed -n -e 's/^soloist-image: \(manifest digest .*\|wall-clock .*\)/gate: soloist-image \1/p' "$LOG/soloist-image.log" | tee -a "$LOG/summary.txt"
             ;;
-        soloist-lists) step soloist-lists make --no-print-directory soloist-lists ;;
+        soloist-lists)
+            step soloist-lists make --no-print-directory soloist-lists
+            ;;
         # Both architectures: the two cross builds and their checks take about 45 s
         # cold and 9 s warm here (measured 2026-09-30), inside the gate's budget.
-        endpoint-packages) step endpoint-packages make --no-print-directory endpoint-packages ;;
+        endpoint-packages)
+            step endpoint-packages make --no-print-directory endpoint-packages
+            ;;
         *)
             echo "gate: tools/changed.sh named step $1, which tools/gate.sh does not have" | tee -a "$LOG/summary.txt"
             FAILED+=("$1")

@@ -7,19 +7,8 @@ name: nightly
 # where the long steps (the whole workspace's tests, the determinism run, the
 # firmware images, the emulator runs, the images and packages) run. A red night
 # gets a fix-forward task. The repository is public, so these runs cost no
-# minutes. ci.yml calls this workflow for a pull request labelled `full-gate`
-# (P15, ADR 0276): the same job on that pull request's merge commit.
+# minutes.
 on:
-  workflow_call:
-    inputs:
-      soak_step:
-        type: string
-        required: false
-        default: ''
-      soak_runs:
-        type: string
-        required: false
-        default: '30'
   schedule:
     - cron: '41 7 * * *'
   workflow_dispatch:
@@ -39,12 +28,8 @@ on:
 permissions:
   contents: read
 
-# A pull request's full gate (called from ci.yml, whose github context it
-# keeps) has a group of its own, so it never waits on or displaces a night.
 concurrency:
-  group: >-
-    ${{ github.event_name == 'pull_request'
-    && format('full-gate-{0}', github.head_ref) || 'nightly' }}
+  group: nightly
   cancel-in-progress: false
 
 jobs:
@@ -177,16 +162,11 @@ jobs:
           n="$(grep -c . "$f")"
           echo "identity term list: $n term(s) from the repository secret"
 
-      # On a pull request's full gate, the decision records check holds a
-      # record it adds to its number (check-adrs.sh), as in ci.yml; on a night
-      # both are empty.
       - name: make gate-full
         if: inputs.soak_step == ''
         env:
           CARGO_BUILD_JOBS: "2"
           CMAKE_BUILD_PARALLEL_LEVEL: "2"
-          CHORUS_GATE_PR: ${{ github.event.pull_request.number }}
-          CHORUS_GATE_BASE: ${{ github.event.pull_request.base.sha }}
         run: make gate-full
 
       - name: Emulator soak
