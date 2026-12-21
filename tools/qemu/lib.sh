@@ -129,6 +129,27 @@ qemu_require() {
     fi
 }
 
+# The code behind each crash a console shows: every `Backtrace:` line's program counters,
+# resolved against the image's ELF by the toolchain's addr2line (on PATH once ESP-IDF is
+# exported). A crash the gate sees once in many nights is then named by function and line in
+# that night's log, not only by addresses no later build can resolve. Prints nothing for a
+# console with no backtrace; says so, and fails nothing, without the ELF or addr2line.
+qemu_decode_backtraces() {
+    local serial="$1" elf="$2" a2l=xtensa-esp32s3-elf-addr2line line pcs
+    command grep -a -q 'Backtrace:' "$serial" || return 0
+    if [ ! -f "$elf" ] || ! command -v "$a2l" > /dev/null 2>&1; then
+        echo "  backtrace not decoded: needs $elf and $a2l on PATH"
+        return 0
+    fi
+    command grep -a 'Backtrace:' "$serial" | while IFS= read -r line; do
+        pcs="$(grep -o -E '0x[0-9a-fA-F]{8}:0x[0-9a-fA-F]{8}' <<< "$line" | cut -d: -f1 | tr '\n' ' ')"
+        [ -n "$pcs" ] || continue
+        echo "  decoded $line"
+        # shellcheck disable=SC2086
+        "$a2l" -p -f -i -a -C -e "$elf" $pcs | sed 's/^/    /'
+    done
+}
+
 # ESP-IDF, as the gate finds it: already exported, or through CHORUS_IDF_ENV.
 qemu_idf_env() {
     if [ -z "${IDF_PATH:-}" ] && [ -n "${CHORUS_IDF_ENV:-}" ] && [ -f "$CHORUS_IDF_ENV" ]; then

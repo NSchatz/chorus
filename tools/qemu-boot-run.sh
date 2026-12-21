@@ -221,6 +221,7 @@ check "boot-1-the-servers-state-lists-the-speaker-present" \
     "/api/state speakers: $ID $(speaker "$ID")"
 check "boot-1-nothing-crashed" "$([ "$(crashed "$OUT/serial-1.log")" = 0 ] && echo 1 || echo 0)" \
     "$(crashed "$OUT/serial-1.log") panic, abort or unasked reset lines on the console"
+qemu_decode_backtraces "$OUT/serial-1.log" "$IMAGE/chorus-endpoint.elf" | tee -a "$OUT/backtraces.log"
 
 # --- 3. the power goes away -----------------------------------------------------
 
@@ -253,6 +254,7 @@ check "boot-2-the-servers-state-lists-the-same-speaker-present" \
     "/api/state speakers: $ID $(speaker "$ID")"
 check "boot-2-nothing-crashed" "$([ "$(crashed "$OUT/serial-2.log")" = 0 ] && echo 1 || echo 0)" \
     "$(crashed "$OUT/serial-2.log") panic, abort or unasked reset lines on the console"
+qemu_decode_backtraces "$OUT/serial-2.log" "$IMAGE/chorus-endpoint.elf" | tee -a "$OUT/backtraces.log"
 
 # --- 5. no eFuse was written ------------------------------------------------------
 
