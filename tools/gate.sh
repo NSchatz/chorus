@@ -70,6 +70,14 @@
 
 set -u
 cd "$(dirname "$0")/.." || exit 2
+
+# The gate already runs under the machine's BUILD_RUNNER (the Makefile wraps it), so every make
+# it runs again is told to run plainly: an inner target asking the runner again would wait for a
+# second slot while the gate holds the first. A command-line value also overrides one that
+# arrives through MAKEFLAGS or the environment. setsid runs the make binary, not this function,
+# so web_step's setsid line and the `env ... make` firmware-check steps pass the same two values
+# themselves.
+make() { command make BUILD_RUNNER= RELEASE_RUNNER= "$@"; }
 ROOT="$(pwd)"
 
 MODE="${1:-full}"
@@ -302,7 +310,7 @@ web_step() {
         # --wait: setsid forks when its caller leads a process group, and the step's exit
         # status is the make's either way. A make ended by a signal has none: setsid says so
         # and exits non-zero.
-        setsid --wait make --no-print-directory "$name" > "$out" 2>&1 || rc=$?
+        setsid --wait make --no-print-directory BUILD_RUNNER= RELEASE_RUNNER= "$name" > "$out" 2>&1 || rc=$?
     else
         make --no-print-directory "$name" > "$out" 2>&1 || rc=$?
     fi
@@ -406,7 +414,7 @@ if [ "$MODE" = changed ]; then
     fi
     if printf '%s\n' "$plan" | grep -qx firmware; then
         step firmware-check env CHORUS_OUTAGE_SECONDS="${CHORUS_GATE_OUTAGE_SECONDS:-30}" \
-                              make --no-print-directory firmware-check
+                              make --no-print-directory BUILD_RUNNER= RELEASE_RUNNER= firmware-check
     fi
     if [ "${#crates[@]}" -gt 0 ]; then
         changed_tests() {
@@ -466,7 +474,7 @@ if [ "$MODE" = full ]; then
     step test             workspace_tests
     step determinism      make --no-print-directory verify-control-determinism
     step firmware-check   env CHORUS_OUTAGE_SECONDS="${CHORUS_GATE_OUTAGE_SECONDS:-30}" \
-                              make --no-print-directory firmware-check
+                              make --no-print-directory BUILD_RUNNER= RELEASE_RUNNER= firmware-check
     step verify           make --no-print-directory verify
     step alsa-null        make --no-print-directory verify-alsa-null
     step firmware-esp32s3-wired firmware_idf brick-s3-wired
