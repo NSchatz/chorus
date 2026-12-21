@@ -35,7 +35,7 @@ alone. Rules and their checks: `docs/conventions.md`.
 
 - One branch `task/<n>` and PR per task, in a worktree from `origin/main`, never this checkout.
 - Subject `<area>: <summary>`, lower-case area, at most 100 characters (conventions rule 21).
-- One fresh-context reviewer passes it; squash-merge without waiting for CI. Never rewrite history.
+- One fresh-context reviewer passes it; squash-merge after green CI. Never rewrite history.
 
 ## Questions
 
