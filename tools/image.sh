@@ -231,12 +231,16 @@ grep -q '^usage: chorus-server' "$T/help.txt"
 # loopback, and without the real-time grants no test machine gives. The ports
 # are picked free and then released, so another process can take one first;
 # a start that loses that race is retried on new ports, three times at most.
+# The sockets are closed before the ports are printed: printed first, the
+# server could start while this python still held them, and lose every retry.
 free_ports() {
     python3 -c '
 import socket
 s = [socket.socket() for _ in range(2)]
 for x in s: x.bind(("127.0.0.1", 0))
-print(*[x.getsockname()[1] for x in s])'
+ports = [x.getsockname()[1] for x in s]
+for x in s: x.close()
+print(*ports, flush=True)'
 }
 STATE=""
 PID=""
