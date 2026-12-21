@@ -517,9 +517,10 @@ A pull request runs `make gate-changed` ([`.github/workflows/ci.yml`](.github/wo
 the conventions checks, then fmt, clippy and the tests of only the crates the change touches and
 the crates that depend on them, plus the app, Home Assistant and firmware host checks only when
 those trees changed. A docs-only change builds nothing. Its target is two minutes. The full gate
-runs nightly on main ([`.github/workflows/nightly.yml`](.github/workflows/nightly.yml)). A pull request merges when an independent reviewer passes it,
-without waiting for CI, and a red main gets a fix-forward task
-([ADR 0140](docs/decisions/0140-ci-is-the-gate.md)). On a development host, local runs stay
+runs nightly on main ([`.github/workflows/nightly.yml`](.github/workflows/nightly.yml)). A pull request merges when an independent reviewer passes it
+and its CI run is green, through the lead session's merge queue, and a red main gets a
+fix-forward task ([ADR 0140](docs/decisions/0140-ci-is-the-gate.md), amended by
+[ADR 0283](docs/decisions/0283-a-merge-waits-for-its-pull-requests-ci.md)). On a development host, local runs stay
 narrow: one crate's focused test, or one conventions check.
 
 **Tests need no device.** Nothing in the suite needs a sound card, a board or any network beyond
