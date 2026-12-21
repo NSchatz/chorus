@@ -64,7 +64,13 @@ jobs:
             echo "CHORUS_GATE_PR=$PR_NUMBER" >> "$GITHUB_ENV"
           fi
           git diff --name-only "$base"...HEAD | sed 's/^/changed: /'
+          # The firmware tree, and anything that runs chorus-server's or
+          # chorus-protocol's tests (tools/changed.sh: a crate, a crate they
+          # depend on, the workspace files, web/): those tests build the
+          # real C endpoint, which needs the same sources.
           tree='^(firmware/|fixtures/|third_party/|config/|[^/]*\.conf$)'
+          tree="$tree|^(crates/|web/|Cargo\.(toml|lock)$)"
+          tree="$tree|^(rust-toolchain\.toml|\.config/nextest\.toml)$"
           if git diff --name-only "$base"...HEAD | grep -q -E "$tree"; then
             echo "firmware-tree=1" >> "$GITHUB_OUTPUT"
           fi
@@ -94,7 +100,8 @@ jobs:
           shared-key: chorus-gate
           save-if: false
 
-      # Only when the change can reach the firmware: its host build compiles
+      # Only when the change can reach the firmware or a test that builds the C
+      # endpoint (the plan step says which): its host build compiles
       # the crypto library (TF-PSA-Crypto) from the ESP-IDF v6.1 tree, pinned
       # by commit in firmware/Makefile, which refuses any other. The source
       # tree alone; no toolchain is installed.
