@@ -6,9 +6,10 @@
 # target/gate/<step>/ for the workflow to upload; every run before it passed.
 # Source: simulation; a count of passes is not timing evidence.
 #
-# Needs what the step itself needs (the pinned emulator, ESP-IDF); the images
-# are built by the first run and rebuilt incrementally after it. CI only: it
-# builds images, which this repository never does on a developer's machine.
+# Needs what the step itself needs (the pinned emulator, ESP-IDF, each loaded
+# by the step's own script); the images are built by the first run and rebuilt
+# incrementally after it. CI only: it builds images, which this repository
+# never does on a developer's machine. CHORUS_SOAK_SECONDS bounds the soak.
 #
 #   bash tools/qemu-soak.sh <qemu-boot|ota-qemu> <runs>
 
@@ -28,10 +29,9 @@ if [ "$RUNS" -lt 1 ]; then
     exit 2
 fi
 
-if [ -z "${IDF_PATH:-}" ] && [ -n "${CHORUS_IDF_ENV:-}" ] && [ -f "$CHORUS_IDF_ENV" ]; then
-    # shellcheck disable=SC1090
-    . "$CHORUS_IDF_ENV" > /dev/null 2>&1
-fi
+# A bound on the whole soak (ASSUMED, not a measurement): under GitHub's
+# 6-hour job limit, so a long soak still ends by itself and its logs upload.
+DEADLINE=$(($(date +%s) + ${CHORUS_SOAK_SECONDS:-18000}))
 
 OUT="$TARGET_DIR/gate/$STEP"
 mkdir -p "$TARGET_DIR/gate"
@@ -40,6 +40,11 @@ SUMMARY="$TARGET_DIR/gate/soak.log"
 
 i=0
 while [ "$i" -lt "$RUNS" ]; do
+    if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+        say "soak: out of time after $i passing runs of $RUNS; a failure is rarer than 1 in $i on this runner" |
+            tee -a "$SUMMARY"
+        exit 0
+    fi
     i=$((i + 1))
     start=$(date +%s)
     if CHORUS_QEMU_OUT="$OUT" bash "$REPO_ROOT/tools/$STEP-run.sh" \

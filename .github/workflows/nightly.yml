@@ -182,7 +182,8 @@ jobs:
       # itself: each step's whole log (the job log shows only its last 15
       # lines). check-identity.sh never writes a term into them.
       - name: Gate logs
-        if: failure()
+        # A soak that hits the job's time limit is cancelled, not failed.
+        if: failure() || cancelled()
         # actions/upload-artifact v4.6.2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
