@@ -35,7 +35,9 @@ failed on CI, which cloned the ESP-IDF crypto sources only for firmware paths; #
 ## Why
 
 The owner chose it on 2026-12-21, asked directly whether the queue should keep waiting for CI or
-merge without waiting as 0140 said. A pull request's CI runs only what its change touches and
+merge without waiting as 0140 said. The one rerun before a hold (decision 2) is the lead
+session's own, made when the queue's first hold re-read the same failed run rather than trying
+again; it changes no rule the owner set. A pull request's CI runs only what its change touches and
 targets two minutes, so the wait is short, and it keeps a red `main` from being the first place a
 change is built.
 

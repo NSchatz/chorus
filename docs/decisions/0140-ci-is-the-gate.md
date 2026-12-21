@@ -40,8 +40,8 @@ where it runs (CI, not the development host) and what a merge waits for (a revie
    only the `pull_request` run; a pull request's concurrency group is its branch's name, so a
    newer push cancels the run in progress, and the nightly run has a group of its own, so a merge
    never cancels it. A push to main is never cancelled: its group is its own commit and
-   `cancel-in-progress` is off for `push`, because pull requests merge without waiting for the
-   run, main moves while its run is in progress, and every commit on main needs a finished result
+   `cancel-in-progress` is off for `push`, because main moves while its own run is in progress
+   (a merge waits for the pull request's run, 0283, not for main's), and every commit on main needs a finished result
    (a shared `main` group holds one pending run, so a third push would cancel the second's).
 
 ## Why
@@ -69,7 +69,8 @@ where it runs (CI, not the development host) and what a merge waits for (a revie
   above.
 - **`make tier-fast` on pull requests and the full tier only nightly.** Not taken: the workflow
   keeps main's one job, `make gate`, and since a merge does not wait for the run, a shorter
-  pull-request run would buy no merge time.
+  pull-request run would buy no merge time. (Since 0283 a merge waits for it, and the short
+  changed-only run is what keeps that wait cheap.)
 - **`timeout-minutes: 120` on the job (in PR #135).** Left out: PR #135 gave no reason for it, and
   the job otherwise keeps exactly main's shape.
 
