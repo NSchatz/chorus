@@ -3,7 +3,8 @@
 # program, 2026-10-03: the development container's disk is its bottleneck, so builds whose
 # output nobody reads again do not write it there).
 #
-#   throwaway_build_dir <name>
+#   throwaway_build_dir <name>     (sourced: . tools/build-dir.sh)
+#   bash tools/build-dir.sh <name>  (run: the same answer, for a command line)
 #
 # prints, in this order: CHORUS_BUILD_DIR/<name> when the caller set that variable;
 # /scratch/chorus-build/<name> when /scratch is a tmpfs with at least
@@ -34,3 +35,8 @@ throwaway_build_dir() {
     root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     printf '%s/target/%s\n' "$root" "$name"
 }
+
+# Run rather than sourced, it answers for the name it is given.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    throwaway_build_dir "${1:?usage: bash tools/build-dir.sh <name>}"
+fi
