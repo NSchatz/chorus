@@ -480,11 +480,17 @@ fn mic_audio_is_kept_only_with_voice_on_and_a_live_gate_and_never_leaves_the_voi
         ("its neighbour", &beside_hears),
         ("the study", &far_hears),
     ] {
-        let chunks = recorder.chunks();
-        assert!(
-            chunks.iter().filter(|c| !is_silent(c)).count() > 20,
-            "{what} was playing all along"
+        // Waited for, not assumed from the sleep: the study hears silence
+        // for the 600 ms it sits on the missing line-in, and what it hears
+        // either side of that came to 23 chunks on an idle machine (5
+        // before, 18 after, 2026-12-20), so a loaded runner could leave it
+        // at 20 or fewer when the sleep ran out.
+        wait_for(
+            &format!("{what} was playing all along"),
+            Duration::from_secs(10),
+            || recorder.chunks().iter().filter(|c| !is_silent(c)).count() > 20,
         );
+        let chunks = recorder.chunks();
         for chunk in &chunks {
             assert!(
                 !has_marker(&chunk.audio_data),
