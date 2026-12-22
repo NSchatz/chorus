@@ -1358,6 +1358,42 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_group_in_use_is_not_deleted_so_the_state_can_still_be_saved() {
+        let apply = |zones: &mut Zones, text: &str| {
+            zones.apply(&crate::catalog::decode_command(text).expect("the command decodes"))
+        };
+        let mut zones = a_state();
+        apply(
+            &mut zones,
+            r#"{"v":2,"t":"group_save","group":"both","name":"Both","zones":["kitchen","study"]}"#,
+        )
+        .expect("the group is saved");
+        apply(
+            &mut zones,
+            r#"{"v":2,"t":"autoplay","input":"endpoint-a/line-1","target":"both","enabled":true}"#,
+        )
+        .expect("the rule is taken");
+        let delete = r#"{"v":2,"t":"group_delete","group":"both"}"#;
+        let refused = apply(&mut zones, delete).expect_err("the rule still targets the group");
+        assert!(
+            refused.detail.contains("endpoint-a/line-1"),
+            "{}",
+            refused.detail
+        );
+        assert_eq!(zones.saved_groups().len(), 1, "the group is still there");
+        check_round_trip(&render(&zones)).expect("the state still saves");
+
+        apply(
+            &mut zones,
+            r#"{"v":2,"t":"autoplay","input":"endpoint-a/line-1","target":"study","enabled":true}"#,
+        )
+        .expect("the rule moves to a room");
+        apply(&mut zones, delete).expect("nothing targets the group now");
+        assert!(zones.saved_groups().is_empty());
+        check_round_trip(&render(&zones)).expect("and the state saves without it");
+    }
+
+    #[test]
     fn a_hash_still_starts_a_comment_and_an_escape_this_format_lacks_is_refused() {
         let text = "format = 1\nserial = 3\n\n[zone kitchen]\nname = Kitchen # the good one\n\
                     group = kitchen\nvolume = 1.000\nmuted = 0\nendpoints =\n";

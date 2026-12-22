@@ -429,9 +429,10 @@ pub struct SessionContext {
     pub offer: Offer,
     /// Where status lines go (`key=value` lines, one per event).
     pub log: Box<dyn Fn(&str) + Send + Sync>,
-    /// Called once per session that is up and negotiated: the stream may
-    /// start for it.
-    pub on_session: Box<dyn Fn() + Send + Sync>,
+    /// Called once per session that is up and negotiated, with the router's
+    /// id for it and after it is attached to its fanout: the stream may start
+    /// for it.
+    pub on_session: Box<dyn Fn(u64) + Send + Sync>,
     /// `hello` messages received from endpoints inside sessions.
     pub hellos: AtomicU64,
     /// `telemetry` messages received from endpoints inside sessions.
@@ -480,7 +481,7 @@ impl SessionContext {
             adoptions: Arc::new(Adoptions::in_memory()),
             offer,
             log: Box::new(|_| {}),
-            on_session: Box::new(|| {}),
+            on_session: Box::new(|_| {}),
             hellos: AtomicU64::new(0),
             telemetry: AtomicU64::new(0),
             control: None,

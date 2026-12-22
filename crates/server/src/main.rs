@@ -160,7 +160,7 @@ use chorus_server::session::{
 };
 use chorus_server::slots::{serve_slots, SlotCommand, SlotEvent, SlotMedia};
 use chorus_server::source::{self, PcmSource};
-use chorus_server::stream::FanoutSink;
+use chorus_server::stream::{next_listener, FanoutSink};
 use chorus_server::tvrelay::{RelaySetup, TvRelay};
 
 const EXIT_CONFIG: u8 = 2;
@@ -1152,6 +1152,10 @@ fn main() -> ExitCode {
                     move || keep.load(Ordering::SeqCst)
                 };
                 let served = serve_stream(params, timeline, &mut read, &mut sink, &go);
+                // A clean end marked who was there for it as it was sent.
+                if matches!(&served, Ok(report) if !report.ended_cleanly) {
+                    fanout.end_unannounced();
+                }
                 if outcomes.send(served).is_err() {
                     return;
                 }
@@ -1211,12 +1215,13 @@ fn main() -> ExitCode {
     // shares (`--upnp` refuses `--ephemeral-identity`, config.rs).
     let upnp_identity = chorus_protocol::v2::noise::fingerprint(&identity.keypair.public);
 
-    // One unit per client whose session is up goes down `arrivals`, which is
+    // The id of each client whose session is up goes down `arrivals`, which is
     // how the supervisor waits for somebody to play to without owning the
     // listener. It is sent from the slot's reader once the handshake and the
     // negotiation succeed, so a refused peer (a v1 client, a changed key, a
-    // port probe) never starts a stream.
-    let (arrived, arrivals) = mpsc::channel::<()>();
+    // port probe) never starts a stream, and after the session is attached to
+    // its fanout, which is where `next_listener` looks the id up.
+    let (arrived, arrivals) = mpsc::channel::<u64>();
 
     // The TV relay (goal 13, `chorus_server::tvrelay`): with line-ins (the
     // slot shape and a control plane), one UDP socket beside the audio
@@ -1367,8 +1372,8 @@ fn main() -> ExitCode {
         },
         on_session: {
             let arrived = arrived.clone();
-            Box::new(move || {
-                let _ = arrived.send(());
+            Box::new(move |id: u64| {
+                let _ = arrived.send(id);
             })
         },
         hellos: Default::default(),
@@ -1899,8 +1904,11 @@ fn main() -> ExitCode {
     loop {
         // A client is waited for before a chunk is cut, so that nothing is
         // produced into an empty room and the stream a listener joins starts
-        // where the audio does.
-        if arrivals.recv().is_err() {
+        // where the audio does. The clients of a stream that has ended had
+        // their end-of-stream signal and are leaving, so their arrivals are
+        // passed over. One that attached after that end starts the next
+        // stream, even if it did so before this thread got back here.
+        if next_listener(&arrivals, &fanout).is_none() {
             report(
                 "a client connection failed",
                 "the acceptor stopped before a client attached",
@@ -1970,12 +1978,6 @@ fn main() -> ExitCode {
                     ));
                     break ExitCode::SUCCESS;
                 }
-                // The clients of the stream that just ended have had their
-                // end-of-stream signal and are leaving, so the arrivals they
-                // registered are spent. Discarding them is what makes the next
-                // pass wait for a NEW listener rather than replay into a room
-                // that has emptied.
-                while arrivals.try_recv().is_ok() {}
                 status.say("stream ended, waiting for the next client");
             }
             Err(e) => {
