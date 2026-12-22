@@ -1,0 +1,1144 @@
+//! The half of the scripted UPnP AV control point that listens to no audio:
+//! discovery, descriptions, SOAP, volume, groups and identities, against the
+//! real server binary over loopback (goal 16, acceptance line C). How the
+//! server is started, what a search or a notification crosses, and the test
+//! plan with where each step is, are in `upnp_control_point.rs`, which these
+//! tests came from.
+//!
+//! They are apart because of how they are run (ADR 0112, the note of
+//! 2026-12-21): nothing here is graded on when something happened, only on
+//! what was said and in which order, so nextest runs these beside the rest of
+//! the suite. Each wait is for a condition, with `cp::LIMIT` as its end. A
+//! test that captures a room's audio, or asserts how soon or how far apart
+//! something came, belongs in `upnp_control_point.rs`, whose binary is in the
+//! `wall-clock` group (`.config/nextest.toml`).
+
+mod common;
+#[path = "common/upnp_cp.rs"]
+mod cp;
+
+use cp::*;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::UdpSocket;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chorus_upnp::client::{self, SoapReply, SsdpKind, SsdpMessage};
+use chorus_upnp::uuid::{udn, Target, CHORUS_NAMESPACE};
+use chorus_upnp::Service;
+
+#[test]
+fn a_renderer_per_room_saved_group_and_live_group_is_discovered_and_described() {
+    let mut home = Home::start(&["kitchen", "den", "study"]);
+    // Start-up: each room's six alive messages, sent twice, on one port.
+    let alive: Vec<SsdpMessage> = wait("the alive sets of three rooms", || {
+        let notes = home.notifications(Duration::from_millis(400));
+        (notes.len() >= 36).then(|| notes.iter().map(|(m, _)| m.clone()).collect())
+    });
+    assert_eq!(alive.len(), 36, "3 renderers x 6 messages x 2 sets");
+    let mut per_device: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+    let mut locations = BTreeSet::new();
+    for m in &alive {
+        assert_eq!(m.kind, SsdpKind::Alive);
+        assert_eq!(m.headers.get("HOST"), Some("239.255.255.250:1900"));
+        assert!(m.max_age_s.unwrap() >= 1800);
+        let location = m.location.clone().unwrap();
+        assert!(location.starts_with(&format!("http://{}/upnp/", home.http)));
+        locations.insert(location);
+        per_device
+            .entry(m.udn().unwrap().to_string())
+            .or_default()
+            .insert((m.target.clone(), m.usn.clone()));
+    }
+    assert_eq!(locations.len(), 3, "a LOCATION per renderer");
+    for (udn, pairs) in &per_device {
+        let expected: BTreeSet<(String, String)> = [
+            (
+                "upnp:rootdevice".to_string(),
+                format!("uuid:{udn}::upnp:rootdevice"),
+            ),
+            (format!("uuid:{udn}"), format!("uuid:{udn}")),
+            (DEVICE.to_string(), format!("uuid:{udn}::{DEVICE}")),
+        ]
+        .into_iter()
+        .chain(Service::AV.iter().map(|s| {
+            (
+                s.service_type().to_string(),
+                format!("uuid:{udn}::{}", s.service_type()),
+            )
+        }))
+        .collect();
+        assert_eq!(pairs, &expected, "the six NT/USN pairs of {udn}");
+    }
+
+    // A named room, a saved group and a live group.
+    home.server
+        .applied(r#"{"v":1,"t":"name","zone":"kitchen","name":"Kitchen"}"#);
+    home.server.applied(
+        r#"{"v":2,"t":"group_save","group":"downstairs","name":"Downstairs","zones":["kitchen","den"]}"#,
+    );
+    home.server
+        .applied(r#"{"v":2,"t":"join","zone":"study","target":"den"}"#);
+    let devices = wait("five renderers", || {
+        let d = home.devices();
+        (d.len() == 5 && d.iter().any(|d| d.name == "Kitchen")).then_some(d)
+    });
+    let names: BTreeSet<(&str, &str)> = devices
+        .iter()
+        .map(|d| (d.name.as_str(), d.model.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        BTreeSet::from([
+            ("Kitchen", "chorus room"),
+            ("den", "chorus room"),
+            ("study", "chorus room"),
+            ("Downstairs", "chorus saved group"),
+            ("den + study", "chorus live group"),
+        ])
+    );
+    let udns: BTreeSet<&str> = devices.iter().map(|d| d.udn.as_str()).collect();
+    assert_eq!(udns.len(), 5, "five UDNs");
+
+    for device in &devices {
+        let path = device
+            .location
+            .strip_prefix(&format!("http://{}", home.http))
+            .unwrap();
+        let answer = get(&home.http, path);
+        assert!(answer.start.starts_with("HTTP/1.1 200"), "{}", answer.start);
+        assert!(answer
+            .headers
+            .get("CONTENT-TYPE")
+            .is_some_and(|t| t.starts_with("text/xml")));
+        assert_eq!(
+            answer.headers.get("CONTENT-LENGTH").unwrap(),
+            answer.body.len().to_string()
+        );
+        let d = client::parse_description(&answer.body).unwrap();
+        assert_eq!(d.spec_version, Some((1, 1)));
+        assert!(!d.has_url_base, "no URLBase in UDA 1.1");
+        assert_eq!(d.config_id, Some(device.config_id), "configId is CONFIGID");
+        assert_eq!(d.udn, format!("uuid:{}", device.udn));
+        assert_eq!(d.device_type, DEVICE);
+        assert_eq!(d.manufacturer, "chorus");
+        assert_eq!(
+            d.element_order,
+            [
+                "deviceType",
+                "friendlyName",
+                "manufacturer",
+                "modelDescription",
+                "modelName",
+                "modelNumber",
+                "UDN",
+                "serviceList"
+            ]
+        );
+        assert!(answer.body.contains("UPnP AV media renderer"));
+        assert!(!answer.body.contains("DLNA"), "no DLNA claim");
+        assert_eq!(d.services.len(), 3);
+        for service in Service::AV {
+            let urls = d.service(service).expect("the service");
+            for url in [&urls.scpd_url, &urls.control_url, &urls.event_sub_url] {
+                assert!(
+                    url.starts_with(&format!("/upnp/{}/", device.udn)),
+                    "a relative URL under the device: {url}"
+                );
+            }
+            let scpd = get(&home.http, &urls.scpd_url);
+            assert_eq!(scpd.status, 200);
+            let s = client::parse_scpd(&scpd.body).expect("an SCPD");
+            assert_eq!(s.config_id, Some(device.config_id));
+            for action in &s.actions {
+                let mut seen_out = false;
+                for argument in &action.arguments {
+                    assert!(
+                        s.variable(&argument.related).is_some(),
+                        "{}.{} names a variable",
+                        action.name,
+                        argument.name
+                    );
+                    match argument.direction.as_str() {
+                        "in" => assert!(!seen_out, "{}: in arguments first", action.name),
+                        _ => seen_out = true,
+                    }
+                }
+            }
+            let required: &[&str] = match service {
+                Service::AvTransport => &[
+                    "SetAVTransportURI",
+                    "SetNextAVTransportURI",
+                    "GetMediaInfo",
+                    "GetTransportInfo",
+                    "GetPositionInfo",
+                    "GetDeviceCapabilities",
+                    "GetTransportSettings",
+                    "Stop",
+                    "Play",
+                    "Pause",
+                    "Seek",
+                    "Next",
+                    "Previous",
+                    "GetCurrentTransportActions",
+                ],
+                Service::RenderingControl => &[
+                    "ListPresets",
+                    "SelectPreset",
+                    "GetVolume",
+                    "SetVolume",
+                    "GetMute",
+                    "SetMute",
+                ],
+                Service::ConnectionManager => &[
+                    "GetProtocolInfo",
+                    "GetCurrentConnectionIDs",
+                    "GetCurrentConnectionInfo",
+                ],
+                _ => unreachable!("only the AV services are walked here"),
+            };
+            for name in required {
+                assert!(s.action(name).is_some(), "{name}");
+            }
+            let evented: Vec<&str> = s
+                .variables
+                .iter()
+                .filter(|v| v.send_events)
+                .map(|v| v.name.as_str())
+                .collect();
+            if service != CM {
+                assert_eq!(evented, ["LastChange"], "the only evented variable");
+            }
+        }
+    }
+
+    // HTTP/1.0 gets an HTTP/1.0 answer and a closed socket; HEAD no body; an
+    // unknown device, and a path that is none, 404.
+    let kitchen = devices.iter().find(|d| d.name == "Kitchen").unwrap();
+    let path = format!("/upnp/{}/desc.xml", kitchen.udn);
+    let old = exchange(
+        &home.http,
+        format!("GET {path} HTTP/1.0\r\n\r\n").as_bytes(),
+    );
+    assert!(old.start.starts_with("HTTP/1.0 200"), "{}", old.start);
+    assert!(old.body.contains("<friendlyName>Kitchen</friendlyName>"));
+    let head = exchange(
+        &home.http,
+        format!("HEAD {path} HTTP/1.1\r\nHOST: x\r\n\r\n").as_bytes(),
+    );
+    assert_eq!((head.status, head.body.as_str()), (200, ""));
+    assert_eq!(
+        get(
+            &home.http,
+            "/upnp/00000000-0000-5000-8000-000000000000/desc.xml"
+        )
+        .status,
+        404
+    );
+    assert_eq!(get(&home.http, "/").status, 404);
+    assert_eq!(
+        exchange(
+            &home.http,
+            format!("POST {path} HTTP/1.1\r\nCONTENT-LENGTH: 0\r\n\r\n").as_bytes()
+        )
+        .status,
+        405
+    );
+    println!(
+        "control-point: discovered {} renderers (3 rooms, 1 saved group, 1 live group); \
+         start-up alive messages {} (3 renderers x 6 x 2 sets)",
+        devices.len(),
+        alive.len()
+    );
+}
+
+#[test]
+fn idle_state_queries_and_soap_errors_follow_the_services() {
+    let home = Home::start(&["kitchen"]);
+    let kitchen = wait("the kitchen", || home.devices().into_iter().next());
+    let zero = [("InstanceID", "0")];
+
+    // Idle.
+    assert_eq!(
+        home.transport(&kitchen),
+        ("NO_MEDIA_PRESENT".to_string(), "OK".to_string())
+    );
+    assert_eq!(
+        home.avt(&kitchen, "GetTransportInfo").value("CurrentSpeed"),
+        Some("1")
+    );
+    let media = home.avt(&kitchen, "GetMediaInfo");
+    assert_eq!(media.value("NrTracks"), Some("0"));
+    assert_eq!(media.value("CurrentURI"), Some(""));
+    assert_eq!(media.value("PlayMedium"), Some("NONE"));
+    let position = home.avt(&kitchen, "GetPositionInfo");
+    assert_eq!(position.value("RelTime"), Some("0:00:00"));
+    assert_eq!(position.value("Track"), Some("0"));
+    assert_eq!(
+        home.avt(&kitchen, "GetDeviceCapabilities")
+            .value("PlayMedia"),
+        Some("NETWORK")
+    );
+    assert_eq!(
+        home.avt(&kitchen, "GetTransportSettings").value("PlayMode"),
+        Some("NORMAL")
+    );
+    assert_eq!(
+        home.avt(&kitchen, "GetCurrentTransportActions")
+            .value("Actions"),
+        Some("")
+    );
+    let protocols = home.ok(&kitchen, CM, "GetProtocolInfo", &[]);
+    let sink = protocols.value("Sink").unwrap().to_ascii_lowercase();
+    for wanted in ["flac", "mpeg", "ogg", "wav", "l16", "mp4"] {
+        assert!(sink.contains(wanted), "{wanted} in {sink}");
+    }
+    assert!(!sink.contains("aac"), "no AAC in the sink list");
+    assert!(!sink.contains("dlna.org_pn"), "no DLNA profile name");
+    assert_eq!(protocols.value("Source"), Some(""));
+    assert_eq!(
+        home.ok(&kitchen, CM, "GetCurrentConnectionIDs", &[])
+            .value("ConnectionIDs"),
+        Some("0")
+    );
+    let connection = home.ok(
+        &kitchen,
+        CM,
+        "GetCurrentConnectionInfo",
+        &[("ConnectionID", "0")],
+    );
+    assert_eq!(connection.value("Status"), Some("OK"));
+    home.fault(
+        &kitchen,
+        CM,
+        "GetCurrentConnectionInfo",
+        &[("ConnectionID", "1")],
+        706,
+    );
+    assert_eq!(
+        home.ok(&kitchen, RCS, "ListPresets", &zero)
+            .value("CurrentPresetNameList"),
+        Some("FactoryDefaults")
+    );
+    // Stop with no media is tolerated; Play with none is not.
+    home.avt(&kitchen, "Stop");
+    home.fault(
+        &kitchen,
+        AVT,
+        "Play",
+        &[("InstanceID", "0"), ("Speed", "1")],
+        701,
+    );
+
+    // Errors.
+    let raw = |service: Service, action: &str, arguments: &[(&str, &str)]| {
+        let call = client::soap_request_raw(service.service_type(), action, arguments);
+        let answer = post(
+            &home.http,
+            &kitchen.path(service, "control"),
+            &call.soapaction,
+            &call.body,
+        );
+        (
+            answer.status,
+            client::parse_soap_reply(&answer.body).unwrap().fault_code(),
+        )
+    };
+    assert_eq!(
+        raw(AVT, "Rewind", &zero),
+        (500, Some(401)),
+        "unknown action"
+    );
+    assert_eq!(
+        raw(AVT, "Play", &zero),
+        (500, Some(402)),
+        "missing argument"
+    );
+    assert_eq!(
+        raw(AVT, "GetTransportInfo", &[("InstanceID", "7")]),
+        (500, Some(718))
+    );
+    assert_eq!(
+        raw(
+            RCS,
+            "GetVolume",
+            &[("InstanceID", "7"), ("Channel", "Master")]
+        ),
+        (500, Some(702))
+    );
+    assert_eq!(
+        raw(RCS, "GetVolume", &[("InstanceID", "0"), ("Channel", "LF")]),
+        (500, Some(402))
+    );
+    assert_eq!(
+        raw(
+            RCS,
+            "SelectPreset",
+            &[("InstanceID", "0"), ("PresetName", "Nope")]
+        ),
+        (500, Some(701))
+    );
+    assert_eq!(
+        raw(
+            AVT,
+            "SetAVTransportURI",
+            &[
+                ("InstanceID", "0"),
+                ("CurrentURI", "file:///etc/hostname"),
+                ("CurrentURIMetaData", "")
+            ]
+        ),
+        (500, Some(716)),
+        "not http"
+    );
+    // With media loaded and not started.
+    let media = MediaServer::start();
+    let url = media.serve("/a.wav", wav(48_000, &ramp(0, 48_000)), "audio/wav");
+    assert!(matches!(
+        home.set_uri(&kitchen, &url, ""),
+        SoapReply::Response { .. }
+    ));
+    assert_eq!(
+        raw(AVT, "Play", &[("InstanceID", "0"), ("Speed", "2")]),
+        (500, Some(717))
+    );
+    assert_eq!(
+        raw(
+            AVT,
+            "Seek",
+            &[("InstanceID", "0"), ("Unit", "FRAME"), ("Target", "1")]
+        ),
+        (500, Some(710))
+    );
+    home.fault(&kitchen, AVT, "Next", &zero, 711);
+    home.fault(&kitchen, AVT, "Previous", &zero, 711);
+
+    // Dialects: other prefixes, a default namespace, a chunked body, an
+    // unquoted SOAPACTION, HTTP/1.0: all understood.
+    let control = kitchen.path(AVT, "control");
+    let avt_type = AVT.service_type();
+    let prefixed = format!(
+        "<?xml version=\"1.0\"?><SOAP-ENV:Envelope \
+         xmlns:SOAP-ENV=\"http://schemas.xmlsoap.org/soap/envelope/\"><SOAP-ENV:Body>\
+         <m:GetTransportInfo xmlns:m=\"{avt_type}\"><InstanceID>0</InstanceID>\
+         </m:GetTransportInfo></SOAP-ENV:Body></SOAP-ENV:Envelope>"
+    );
+    let default_ns = format!(
+        "<Envelope xmlns=\"http://schemas.xmlsoap.org/soap/envelope/\"><Body>\
+         <GetTransportInfo xmlns=\"{avt_type}\"><InstanceID xmlns=\"\">0</InstanceID>\
+         </GetTransportInfo></Body></Envelope>"
+    );
+    let state_of = |answer: &Answer| {
+        client::parse_soap_reply(&answer.body)
+            .unwrap()
+            .value("CurrentTransportState")
+            .map(str::to_string)
+    };
+    for body in [&prefixed, &default_ns] {
+        let answer = post(
+            &home.http,
+            &control,
+            &format!("\"{avt_type}#GetTransportInfo\""),
+            body,
+        );
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(state_of(&answer).as_deref(), Some("STOPPED"));
+        assert_eq!(answer.headers.get("EXT"), Some(""));
+        assert_eq!(
+            answer.headers.get("CONTENT-LENGTH").unwrap(),
+            answer.body.len().to_string()
+        );
+    }
+    let unquoted = post(
+        &home.http,
+        &control,
+        &format!("{avt_type}#GetTransportInfo"),
+        &prefixed,
+    );
+    assert_eq!(state_of(&unquoted).as_deref(), Some("STOPPED"));
+    let half = prefixed.len() / 2;
+    let chunked = exchange(
+        &home.http,
+        format!(
+            "POST {control} HTTP/1.1\r\nHOST: x\r\nCONTENT-TYPE: text/xml\r\nSOAPACTION: \
+             \"{avt_type}#GetTransportInfo\"\r\nTRANSFER-ENCODING: chunked\r\n\r\n{:x}\r\n{}\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+            half,
+            &prefixed[..half],
+            prefixed.len() - half,
+            &prefixed[half..]
+        )
+        .as_bytes(),
+    );
+    assert_eq!(state_of(&chunked).as_deref(), Some("STOPPED"), "chunked");
+    let http10 = exchange(
+        &home.http,
+        format!(
+            "POST {control} HTTP/1.0\r\nCONTENT-TYPE: text/xml; charset=\"utf-8\"\r\nSOAPACTION: \
+             \"{avt_type}#GetTransportInfo\"\r\nCONTENT-LENGTH: {}\r\n\r\n{prefixed}",
+            prefixed.len()
+        )
+        .as_bytes(),
+    );
+    assert!(http10.start.starts_with("HTTP/1.0 200"), "{}", http10.start);
+    // Refused before any action: a body that is not text/xml, a DOCTYPE, a
+    // body past the bound, M-POST.
+    let plain = exchange(
+        &home.http,
+        format!(
+            "POST {control} HTTP/1.1\r\nCONTENT-TYPE: text/plain\r\nCONTENT-LENGTH: {}\r\n\r\n{prefixed}",
+            prefixed.len()
+        )
+        .as_bytes(),
+    );
+    assert_eq!(plain.status, 415);
+    let doctype = format!("<!DOCTYPE x [<!ENTITY a \"b\">]>{prefixed}");
+    assert_eq!(
+        post(&home.http, &control, "\"x#GetTransportInfo\"", &doctype).status,
+        400,
+        "DOCTYPE refused"
+    );
+    let huge = exchange(
+        &home.http,
+        format!(
+            "POST {control} HTTP/1.1\r\nCONTENT-TYPE: text/xml\r\nCONTENT-LENGTH: 1000000\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    assert_eq!(huge.status, 413);
+    assert_eq!(
+        exchange(
+            &home.http,
+            format!("M-POST {control} HTTP/1.1\r\nCONTENT-LENGTH: 0\r\n\r\n").as_bytes()
+        )
+        .status,
+        405
+    );
+    println!(
+        "control-point: idle queries answered; error codes 401 402 701 702 706 710 711 716 717 \
+         718 as specified; dialects (prefixes, default namespace, chunked, unquoted SOAPACTION, \
+         HTTP/1.0) accepted; text/plain 415, DOCTYPE 400, oversize 413, M-POST 405"
+    );
+}
+
+#[test]
+fn casting_to_a_group_takes_its_rooms() {
+    let home = Home::start(&["kitchen", "den", "study"]);
+    home.server.applied(
+        r#"{"v":2,"t":"group_save","group":"downstairs","name":"Downstairs","zones":["kitchen","den"]}"#,
+    );
+    let devices = wait("four renderers", || {
+        let d = home.devices();
+        (d.len() == 4).then_some(d)
+    });
+    let by = |name: &str| devices.iter().find(|d| d.name == name).unwrap().clone();
+    let (kitchen, downstairs) = (by("kitchen"), by("Downstairs"));
+    let events = Events::start();
+    let media = MediaServer::start();
+    let one = media.serve("/one.wav", wav(48_000, &ramp(0, 20 * 48_000)), "audio/wav");
+    let two = media.serve("/two.wav", wav(48_000, &ramp(5, 20 * 48_000)), "audio/wav");
+    let kitchen_sid = home.subscribe(&kitchen, AVT, &events.callback("kitchen"));
+    let group_sid = home.subscribe(&downstairs, AVT, &events.callback("downstairs"));
+
+    // The kitchen plays by itself.
+    home.set_uri(&kitchen, &one, "");
+    home.play(&kitchen);
+    let at = events.until(&kitchen_sid, 0, "TransportState", "PLAYING");
+    assert!(home.room("kitchen").contains(r#""group":"kitchen""#));
+
+    // Both players in use (the den's renderer has loaded the other): a third
+    // renderer cannot load, and says so with 501 Action Failed.
+    let (den, study) = (by("den"), by("study"));
+    assert!(matches!(
+        home.set_uri(&den, &one, ""),
+        SoapReply::Response { .. }
+    ));
+    assert_eq!(home.set_uri(&study, &one, "").fault_code(), Some(501));
+    assert_eq!(home.transport(&study).0, "NO_MEDIA_PRESENT");
+    // The den ejects; its player goes back to the pool.
+    home.set_uri(&den, "", "");
+
+    // A control point casts to the saved group, which was not formed: its
+    // rooms are taken (K78), the group forms and plays, and the kitchen's
+    // own renderer says STOPPED.
+    let ferry = didl(
+        "Ferry",
+        "The Harbour Lights",
+        "Salt",
+        &two,
+        "audio/wav",
+        "0:00:20",
+    );
+    wait("a player for the group", || {
+        matches!(
+            home.set_uri(&downstairs, &two, &ferry),
+            SoapReply::Response { .. }
+        )
+        .then_some(())
+    });
+    home.play(&downstairs);
+    let group_at = events.until(&group_sid, 0, "TransportState", "PLAYING");
+    events.until(&kitchen_sid, at, "TransportState", "STOPPED");
+    assert_eq!(home.transport(&kitchen).0, "STOPPED");
+    let state = home.server.state();
+    assert!(
+        state.contains(r#"{"id":"downstairs","kind":"saved","zones":["kitchen","den"]"#),
+        "{state}"
+    );
+    for room in ["kitchen", "den"] {
+        let room = home.room(room);
+        assert!(room.contains(r#""group":"downstairs""#), "{room}");
+        assert!(room.contains(r#""title":"Ferry""#) && room.contains(r#""via":"upnp""#));
+    }
+    assert!(!home.room("study").contains("now_playing"));
+
+    // Somebody else (the app) makes the group play the stream: the group's
+    // renderer says STOPPED.
+    home.server
+        .applied(r#"{"v":2,"t":"take","target":"downstairs","source":"stream"}"#);
+    events.until(&group_sid, group_at, "TransportState", "STOPPED");
+    assert_eq!(home.transport(&downstairs).0, "STOPPED");
+    // Its player went back to the pool with the rooms. Play again takes one
+    // anew, loads the URI again and takes the rooms back.
+    let stopped_at = events.of(&group_sid).len();
+    wait("a player again", || {
+        matches!(
+            home.call(
+                &downstairs,
+                AVT,
+                "Play",
+                &[("InstanceID", "0"), ("Speed", "1")]
+            ),
+            SoapReply::Response { .. }
+        )
+        .then_some(())
+    });
+    events.until(&group_sid, stopped_at, "TransportState", "PLAYING");
+    assert!(home.room("den").contains(r#""title":"Ferry""#));
+    println!(
+        "control-point: K78: casting to the saved group Downstairs took kitchen and den into it; \
+         the kitchen's own renderer evented STOPPED; with 2 of 2 players held a third renderer \
+         answered 501; the app changing the group's source evented STOPPED on the group's renderer"
+    );
+}
+
+#[test]
+fn volume_is_clamped_by_the_room_limit_and_the_real_value_is_evented() {
+    let home = Home::start(&["kitchen", "den"]);
+    home.server.applied(
+        r#"{"v":2,"t":"group_save","group":"downstairs","name":"Downstairs","zones":["kitchen","den"]}"#,
+    );
+    let devices = wait("three renderers", || {
+        let d = home.devices();
+        (d.len() == 3).then_some(d)
+    });
+    let by = |name: &str| devices.iter().find(|d| d.name == name).unwrap().clone();
+    let (kitchen, den, downstairs) = (by("kitchen"), by("den"), by("Downstairs"));
+    let events = Events::start();
+    let sid = home.subscribe(&kitchen, RCS, &events.callback("rcs"));
+    let master = [("InstanceID", "0"), ("Channel", "Master")];
+    let volume = |device: &Device| {
+        home.ok(device, RCS, "GetVolume", &master)
+            .value("CurrentVolume")
+            .unwrap()
+            .to_string()
+    };
+    let set = |device: &Device, v: &str| {
+        home.ok(
+            device,
+            RCS,
+            "SetVolume",
+            &[
+                ("InstanceID", "0"),
+                ("Channel", "Master"),
+                ("DesiredVolume", v),
+            ],
+        )
+    };
+    assert_eq!(volume(&kitchen), "100");
+    set(&kitchen, "40");
+    assert_eq!(volume(&kitchen), "40");
+    let mut at = events.until(&sid, 0, "Volume", "40");
+    assert!(home.room("kitchen").contains(r#""volume":0.400"#));
+
+    // A limit of 60: SetVolume 80 succeeds, and what holds is 60, at once in
+    // GetVolume and in the event; 80 is never evented.
+    home.server
+        .applied(r#"{"v":2,"t":"limit","zone":"kitchen","limit":0.600}"#);
+    set(&kitchen, "80");
+    assert_eq!(volume(&kitchen), "60", "clamped by the room's limit");
+    at = events.until(&sid, at, "Volume", "60");
+    assert!(events
+        .of(&sid)
+        .iter()
+        .all(|n| n.var("Volume").as_deref() != Some("80")));
+    let event = events.of(&sid)[at - 1].last_change().unwrap();
+    assert!(event
+        .changes
+        .iter()
+        .all(|c| c.channel.as_deref() == Some("Master")));
+
+    // A change made elsewhere (the app) reaches the UPnP subscriber.
+    home.server
+        .applied(r#"{"v":1,"t":"volume","zone":"kitchen","volume":0.250}"#);
+    at = events.until(&sid, at, "Volume", "25");
+    assert_eq!(volume(&kitchen), "25");
+
+    // Mute.
+    home.ok(
+        &kitchen,
+        RCS,
+        "SetMute",
+        &[
+            ("InstanceID", "0"),
+            ("Channel", "Master"),
+            ("DesiredMute", "1"),
+        ],
+    );
+    events.until(&sid, at, "Mute", "1");
+    assert_eq!(
+        home.ok(&kitchen, RCS, "GetMute", &master)
+            .value("CurrentMute"),
+        Some("1")
+    );
+    assert!(home.room("kitchen").contains(r#""muted":true"#));
+
+    // A group target: every room is set, each under its own limit.
+    set(&downstairs, "90");
+    assert_eq!(volume(&kitchen), "60", "the kitchen's limit holds");
+    assert_eq!(volume(&den), "90");
+    assert_eq!(volume(&downstairs), "75", "the average of 60 and 90");
+    home.ok(
+        &downstairs,
+        RCS,
+        "SetMute",
+        &[
+            ("InstanceID", "0"),
+            ("Channel", "Master"),
+            ("DesiredMute", "true"),
+        ],
+    );
+    assert!(home.room("den").contains(r#""muted":true"#));
+    home.fault(
+        &kitchen,
+        RCS,
+        "SetVolume",
+        &[
+            ("InstanceID", "0"),
+            ("Channel", "Master"),
+            ("DesiredVolume", "101"),
+        ],
+        402,
+    );
+    println!(
+        "control-point: volume: SetVolume 80 under a room limit of 0.600 gave GetVolume 60 and an \
+         event Volume=60 channel=Master (80 was never evented); the app's change to 0.250 was \
+         evented as 25; a group SetVolume 90 gave kitchen 60, den 90, group 75"
+    );
+}
+
+#[test]
+fn media_urls_obey_the_fetch_rule() {
+    let mut home = Home::start(&["kitchen"]);
+    let kitchen = wait("the kitchen", || home.devices().into_iter().next());
+    let media = MediaServer::start();
+    // Not http: refused inside the action, nothing stored.
+    for uri in [
+        "file:///etc/hostname",
+        "ftp://192.0.2.9/a.flac",
+        "rtsp://192.0.2.9/a",
+    ] {
+        assert_eq!(
+            home.set_uri(&kitchen, uri, "").fault_code(),
+            Some(716),
+            "{uri}"
+        );
+    }
+    assert_eq!(home.transport(&kitchen).0, "NO_MEDIA_PRESENT");
+    // Refused by the fetch policy before any connection: the refusal arrives
+    // as ERROR_OCCURRED.
+    let own_control = format!("http://{}/api/state", home.server.control);
+    let own_upnp = format!("http://{}/upnp/{}/desc.xml", home.http, kitchen.udn);
+    let redirect = media.redirect("/to-control", &own_control);
+    let mut reasons = Vec::new();
+    let mut refused = |uri: &str, what: &str| {
+        let before = failures(&mut home).len();
+        assert!(
+            matches!(home.set_uri(&kitchen, uri, ""), SoapReply::Response { .. }),
+            "{what}"
+        );
+        wait(what, || {
+            (home.transport(&kitchen) == ("STOPPED".to_string(), "ERROR_OCCURRED".to_string()))
+                .then_some(())
+        });
+        // The player's own words: the fetch policy refused it, by name.
+        let line = wait("the failure's line", || {
+            failures(&mut home).get(before).cloned()
+        });
+        let reason = line
+            .split("reason=\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .unwrap_or("")
+            .to_string();
+        assert!(reason.starts_with("refused"), "{what}: {line}");
+        reasons.push(format!("{what} ({reason})"));
+        home.set_uri(&kitchen, "", "");
+    };
+    refused("http://169.254.10.10/a.flac", "a link-local address");
+    refused(&own_control, "the server's own control port");
+    refused(&own_upnp, "the server's own renderer port");
+    refused(&redirect, "a redirect to the server's own control port");
+    // The audio port is refused the same way when it is configured; this
+    // server's is `--listen 127.0.0.1:0`, which names no port to refuse
+    // (the policy is built from the configuration before the audio socket
+    // is bound), so it is not asserted here.
+    drop(home);
+
+    // Without --media-allow-loopback (every deployment), a loopback URL is
+    // refused and no connection is made to it.
+    let strict = Home::start_with(&["kitchen"], &[]);
+    let kitchen = wait("the kitchen", || strict.devices().into_iter().next());
+    let url = media.serve("/a.wav", wav(48_000, &ramp(0, 4_800)), "audio/wav");
+    let before = media.accepts();
+    assert!(matches!(
+        strict.set_uri(&kitchen, &url, ""),
+        SoapReply::Response { .. }
+    ));
+    wait("a loopback URL refused", || {
+        (strict.transport(&kitchen) == ("STOPPED".to_string(), "ERROR_OCCURRED".to_string()))
+            .then_some(())
+    });
+    assert_eq!(media.accepts(), before, "nothing was fetched");
+    println!(
+        "control-point: fetch rule: file, ftp and rtsp 716; refused by the policy with \
+         ERROR_OCCURRED: {}; a loopback URL without --media-allow-loopback ERROR_OCCURRED with 0 \
+         connections",
+        reasons.join("; ")
+    );
+}
+
+/// Every "upnp media failed" line the server has printed so far.
+fn failures(home: &mut Home) -> Vec<String> {
+    home.server.drain();
+    home.server
+        .seen
+        .iter()
+        .filter(|l| l.contains("upnp media failed"))
+        .cloned()
+        .collect()
+}
+
+fn byebyes(notes: &[(SsdpMessage, Instant)], udn: &str) -> Vec<SsdpMessage> {
+    notes
+        .iter()
+        .filter(|(m, _)| m.kind == SsdpKind::Byebye && m.usn.starts_with(&format!("uuid:{udn}")))
+        .map(|(m, _)| m.clone())
+        .collect()
+}
+
+fn alives(notes: &[(SsdpMessage, Instant)], udn: &str) -> Vec<SsdpMessage> {
+    notes
+        .iter()
+        .filter(|(m, _)| m.kind == SsdpKind::Alive && m.usn.starts_with(&format!("uuid:{udn}")))
+        .map(|(m, _)| m.clone())
+        .collect()
+}
+
+#[test]
+fn a_vanished_group_says_byebye_and_its_description_is_gone() {
+    let mut home = Home::start(&["kitchen", "den"]);
+    let events = Events::start();
+    home.server
+        .applied(r#"{"v":2,"t":"join","zone":"den","target":"kitchen"}"#);
+    home.server.applied(
+        r#"{"v":2,"t":"group_save","group":"downstairs","name":"Downstairs","zones":["kitchen","den"]}"#,
+    );
+    // join made a live group; saving a group over the same rooms does not
+    // dissolve it.
+    let devices = wait("the live group and the saved group", || {
+        let d = home.devices();
+        (d.iter().any(|d| d.model == "chorus live group")
+            && d.iter().any(|d| d.model == "chorus saved group"))
+        .then_some(d)
+    });
+    let live = devices
+        .iter()
+        .find(|d| d.model == "chorus live group")
+        .unwrap()
+        .clone();
+    let saved = devices
+        .iter()
+        .find(|d| d.model == "chorus saved group")
+        .unwrap()
+        .clone();
+    assert_eq!(live.name, "den + kitchen");
+    let path = format!("/upnp/{}/desc.xml", live.udn);
+    assert_eq!(get(&home.http, &path).status, 200);
+    let sid = home.subscribe(&live, AVT, &events.callback("live"));
+    wait("its initial event", || events.of(&sid).first().cloned());
+    let announced = wait("the live group's alive sets", || {
+        let a = alives(home.notifications(Duration::from_millis(600)), &live.udn);
+        (a.len() >= 12).then_some(a)
+    });
+    assert_eq!(announced.len(), 12);
+
+    // The live group dissolves: 6 byebye messages (sent twice) with the
+    // BOOTID it had, no description, no subscription.
+    home.server.applied(r#"{"v":2,"t":"take","target":"den"}"#);
+    let gone = wait("the live group's byebye", || {
+        let b = byebyes(home.notifications(Duration::from_millis(300)), &live.udn);
+        (b.len() >= 12).then_some(b)
+    });
+    assert_eq!(gone.len(), 12, "6 messages, 2 sets");
+    let targets: BTreeSet<&str> = gone.iter().map(|m| m.target.as_str()).collect();
+    assert_eq!(targets.len(), 6);
+    assert!(gone.iter().all(|m| m.boot_id == Some(live.boot_id)));
+    assert!(gone.iter().all(|m| m.location.is_none()));
+    assert_eq!(
+        get(&home.http, &path).status,
+        404,
+        "its description is gone"
+    );
+    assert_eq!(
+        exchange(
+            &home.http,
+            client::renew_request(&live.path(AVT, "event"), &home.http, &sid, None).as_bytes()
+        )
+        .status,
+        404,
+        "its subscriptions went with it"
+    );
+    assert!(home.devices().iter().all(|d| d.udn != live.udn));
+
+    // A saved group that is deleted goes the same way.
+    home.server
+        .applied(r#"{"v":2,"t":"group_delete","group":"downstairs"}"#);
+    let gone = wait("the saved group's byebye", || {
+        let b = byebyes(home.notifications(Duration::from_millis(300)), &saved.udn);
+        (b.len() >= 12).then_some(b)
+    });
+    assert_eq!(gone.len(), 12);
+    assert_eq!(
+        get(&home.http, &format!("/upnp/{}/desc.xml", saved.udn)).status,
+        404
+    );
+    println!(
+        "control-point: a dissolved live group sent 12 byebye (6 x 2 sets) with its BOOTID {}, \
+         its description answered 404 and its subscription was gone; a deleted saved group the same",
+        live.boot_id
+    );
+}
+
+#[test]
+fn a_live_group_keeps_its_identity_when_the_same_rooms_re_form() {
+    let mut home = Home::start(&["kitchen", "den", "study"]);
+    home.server
+        .applied(r#"{"v":2,"t":"join","zone":"den","target":"kitchen"}"#);
+    let first = wait("the live group", || {
+        home.devices()
+            .into_iter()
+            .find(|d| d.model == "chorus live group")
+    });
+    home.server.applied(r#"{"v":2,"t":"take","target":"den"}"#);
+    wait("it is gone", || {
+        home.devices()
+            .iter()
+            .all(|d| d.udn != first.udn)
+            .then_some(())
+    });
+    // Another live group in between takes the id `live-1`.
+    home.server
+        .applied(r#"{"v":2,"t":"join","zone":"study","target":"den"}"#);
+    let other = wait("another live group", || {
+        home.devices()
+            .into_iter()
+            .find(|d| d.model == "chorus live group")
+    });
+    assert_ne!(other.udn, first.udn, "other rooms, another device");
+    // The same two rooms again, joined the other way round.
+    home.server
+        .applied(r#"{"v":2,"t":"take","target":"study"}"#);
+    home.server
+        .applied(r#"{"v":2,"t":"join","zone":"kitchen","target":"den"}"#);
+    let again = wait("the same rooms as a live group", || {
+        home.devices()
+            .into_iter()
+            .find(|d| d.name == "den + kitchen")
+    });
+    assert_eq!(again.udn, first.udn, "the same members, the same UDN");
+    assert_eq!(again.config_id, first.config_id);
+    assert!(
+        again.boot_id > first.boot_id,
+        "a larger BOOTID: {} then {}",
+        first.boot_id,
+        again.boot_id
+    );
+
+    // A rename: byebye, then alive with a new CONFIGID, a larger BOOTID, the
+    // new friendlyName and the same UDN.
+    let kitchen = wait("the kitchen", || {
+        home.devices().into_iter().find(|d| d.name == "kitchen")
+    });
+    home.notifications(Duration::from_millis(400));
+    let seen = home.notes.len();
+    home.server
+        .applied(r#"{"v":1,"t":"name","zone":"kitchen","name":"Galley"}"#);
+    // `Home::devices` pairs a search answer with a description fetched after
+    // it, so a rename landing between the two shows the new name beside the
+    // old CONFIGID and BOOTID: wait for a search answer made after the rename.
+    let renamed = wait("the renamed room", || {
+        home.devices()
+            .into_iter()
+            .find(|d| d.name == "Galley" && d.config_id != kitchen.config_id)
+    });
+    assert_eq!(renamed.udn, kitchen.udn, "a rename keeps the UDN");
+    assert_ne!(renamed.config_id, kitchen.config_id, "a new CONFIGID");
+    assert!(renamed.boot_id > kitchen.boot_id);
+    let notes: Vec<(SsdpMessage, Instant)> = wait("the rename's byebye and alive", || {
+        let notes = home.notifications(Duration::from_millis(600))[seen..].to_vec();
+        (byebyes(&notes, &kitchen.udn).len() >= 12 && alives(&notes, &kitchen.udn).len() >= 6)
+            .then_some(notes)
+    });
+    let bye = byebyes(&notes, &kitchen.udn);
+    let alive = alives(&notes, &kitchen.udn);
+    assert_eq!(bye.len(), 12);
+    assert!(bye.iter().all(|m| m.boot_id == Some(kitchen.boot_id)));
+    assert!(alive.len() >= 6);
+    assert!(alive
+        .iter()
+        .all(|m| m.boot_id == Some(renamed.boot_id) && m.config_id == Some(renamed.config_id)));
+    let first_alive = notes
+        .iter()
+        .position(|(m, _)| {
+            m.kind == SsdpKind::Alive && m.usn.starts_with(&format!("uuid:{}", kitchen.udn))
+        })
+        .unwrap();
+    let last_bye = notes
+        .iter()
+        .rposition(|(m, _)| {
+            m.kind == SsdpKind::Byebye && m.usn.starts_with(&format!("uuid:{}", kitchen.udn))
+        })
+        .unwrap();
+    assert!(last_bye < first_alive, "byebye first, then alive");
+    // The live group's name follows its rooms' names.
+    wait("the live group is called by the new name", || {
+        home.devices()
+            .iter()
+            .any(|d| d.name == "den + Galley" && d.udn == first.udn)
+            .then_some(())
+    });
+    println!(
+        "control-point: live group re-formed from the same rooms: same UDN {}, BOOTID {} then {}; \
+         a rename kept the UDN, changed CONFIGID {} to {} and sent byebye before alive",
+        first.udn, first.boot_id, again.boot_id, kitchen.config_id, renamed.config_id
+    );
+}
+
+#[test]
+fn identities_are_uuid_v5_and_survive_a_restart() {
+    let rooms = ["kitchen", "den"];
+    let mut home = Home::start(&rooms);
+    home.server.applied(
+        r#"{"v":2,"t":"group_save","group":"downstairs","name":"Downstairs","zones":["kitchen","den"]}"#,
+    );
+    home.server
+        .applied(r#"{"v":2,"t":"join","zone":"den","target":"kitchen"}"#);
+    let before = wait("four renderers", || {
+        let d = home.devices();
+        (d.len() == 4).then_some(d)
+    });
+    // What the UDNs are made of: UUID version 5 over the server's persisted
+    // key fingerprint and the target's name.
+    let line = home.server.wait_for("identity id=");
+    let key = field(&line, "key=");
+    let expect = |target: Target<'_>| udn(&CHORUS_NAMESPACE, &key, &target).to_string();
+    let by = |devices: &[Device], name: &str| {
+        devices
+            .iter()
+            .find(|d| d.name == name)
+            .unwrap_or_else(|| panic!("{name} in {devices:?}"))
+            .clone()
+    };
+    assert_eq!(by(&before, "kitchen").udn, expect(Target::Room("kitchen")));
+    assert_eq!(by(&before, "den").udn, expect(Target::Room("den")));
+    assert_eq!(
+        by(&before, "Downstairs").udn,
+        expect(Target::Group("downstairs"))
+    );
+    assert_eq!(
+        by(&before, "den + kitchen").udn,
+        expect(Target::Live(&["kitchen", "den"]))
+    );
+    for d in &before {
+        assert_eq!(d.udn.as_bytes()[14], b'5', "version 5: {}", d.udn);
+    }
+
+    // Restart on the same identity and state. BOOTID is the wall clock's
+    // second, so the restart is held until the second has turned.
+    let dir = home.dir.clone();
+    let notify = home.notify.try_clone().unwrap();
+    drop(home);
+    thread::sleep(Duration::from_millis(1100));
+    let again = Home::start_in(dir, notify, &rooms, &["--media-allow-loopback"]);
+    let after = wait("four renderers again", || {
+        let d = again.devices();
+        (d.len() == 4).then_some(d)
+    });
+    let mut equal = 0;
+    for d in &before {
+        let now = by(&after, &d.name);
+        assert_eq!(now.udn, d.udn, "{}: the same UDN", d.name);
+        assert_eq!(now.config_id, d.config_id, "{}: the same CONFIGID", d.name);
+        assert!(now.boot_id > d.boot_id, "{}: a larger BOOTID", d.name);
+        equal += 1;
+    }
+    // Another server (another key) has other UDNs for the same rooms.
+    let other = Home::start(&rooms);
+    let theirs = wait("the other server's renderers", || {
+        let d = other.devices();
+        (d.len() == 2).then_some(d)
+    });
+    assert_ne!(by(&theirs, "kitchen").udn, by(&before, "kitchen").udn);
+    println!(
+        "control-point: identities stable across restart: {equal} of {} UDNs equal (2 rooms, 1 \
+         saved group, 1 live group), CONFIGIDs equal, BOOTIDs larger; a second server's kitchen \
+         has another UDN",
+        before.len()
+    );
+}
+
+#[test]
+fn stopping_the_server_says_byebye_for_every_renderer() {
+    // The slot shape serves until its source fails, so the stream is a file
+    // this test takes away: the server then ends by itself, through main's
+    // own return, which is where the byebye is said. (A killed process says
+    // nothing; its advertisements expire after max-age.)
+    let dir = fresh_dir();
+    let pcm = dir.join("stream.pcm");
+    std::fs::write(&pcm, vec![0u8; 48_000 * 4 / 2]).unwrap();
+    let pcm_path = pcm.display().to_string();
+    let notify = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut home = Home::start_in(dir, notify, &["kitchen", "den"], &["--source", &pcm_path]);
+    let devices = wait("two renderers", || {
+        let d = home.devices();
+        (d.len() == 2).then_some(d)
+    });
+    home.notifications(Duration::from_millis(600));
+    std::fs::remove_file(&pcm).unwrap();
+    assert_eq!(
+        home.server.exited(Duration::from_secs(20)),
+        Some(false),
+        "the server ends when its source cannot be reopened"
+    );
+    let notes = home.notifications(Duration::from_millis(500)).to_vec();
+    for device in &devices {
+        let bye = byebyes(&notes, &device.udn);
+        assert_eq!(bye.len(), 12, "{}: 6 byebye, 2 sets", device.name);
+        assert!(bye.iter().all(|m| m.boot_id == Some(device.boot_id)));
+    }
+    home.server.wait_for("upnp stopped byebye_renderers=2");
+    println!(
+        "control-point: shutdown: byebye for 2 of 2 renderers (12 messages each) when the server ended"
+    );
+}

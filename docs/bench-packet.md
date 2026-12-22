@@ -944,10 +944,10 @@ owner's choice, and a few music files the application can serve (FLAC or MP3; an
 tracks run into each other for S12.3). `curl` on the bench machine. No bought part.
 
 This is goal 16's hardware step. The renderers are graded in the gate by a scripted control
-point over loopback (`crates/server/tests/upnp_control_point.rs`): no control point application
-has been run against them, no discovery datagram of that test crosses a multicast group, and the
-join is compared in samples, never heard. What is not known: whether the applications people
-use find the renderers, like their descriptions and play through them.
+point over loopback (`crates/server/tests/upnp_control_point.rs` and `upnp_protocol.rs`): no
+control point application has been run against them, no discovery datagram of those tests
+crosses a multicast group, and the join is compared in samples, never heard. What is not
+known: whether the applications people use find the renderers, like their descriptions and play through them.
 
 ```
 ss -lun | grep ':1900 '
