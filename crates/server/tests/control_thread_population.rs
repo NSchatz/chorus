@@ -152,7 +152,7 @@ struct ReportedThread {
 /// Carry one of the child's streams into `tx`, line by line, labelled.
 ///
 /// BOTH streams are carried, and into the same channel. The server reports every
-/// refusal on stderr (`report` in `crates/server/src/main.rs`) and says it
+/// refusal on stderr (`report` in `crates/server/src/status.rs`) and says it
 /// stopped on stdout, so a run that discarded stderr would be a run whose
 /// failure could not say why it failed: that is how a server which could not
 /// bind a socket reached this file as nothing but "it never said it was
