@@ -271,6 +271,43 @@ test("another group that is given the same id is its own card, and the form keep
   }
 });
 
+test("a form shows its rooms' names as they are now, and the last one of a room that has gone", async () => {
+  const server = groupsServer();
+  const { app, input } = await typing(server);
+  const heading = () => text(forms(app)[0].querySelector("h2"));
+  assert.equal(heading(), `Save ${LIVE}`);
+  const state = house(5, PAIR);
+  state.zones[0].name = "Galley";
+  server.send(state);
+  await rendered(app);
+  assert.equal(heading(), "Save Galley + Living Room");
+  assert.equal(saves(app), "Saves Galley and Living Room as a group you can form again.");
+  assert.equal(field(app, "Galley + Living Room"), input);
+  assert.equal(input.value, "Party");
+  const without = house(6, {});
+  without.zones.shift();
+  without.groups = without.groups.filter((group) => group.id !== "kitchen");
+  server.send(without);
+  await rendered(app);
+  assert.equal(heading(), `Save ${LIVE}`);
+});
+
+test("a form that stays open after its save, because more was typed, still gives the focus back on Cancel", async () => {
+  const server = groupsServer();
+  const { app, input } = await typing(server);
+  getByLabel(app, `Save ${LIVE} under this name`).click();
+  // Typed on before the answer is here.
+  input.value = "Party two";
+  input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  await rendered(app);
+  assert.equal(server.commands.length, 1);
+  assert.equal(announced(app), "Saved as Party, listed with the saved groups.");
+  assert.equal(field(app).value, "Party two");
+  await click(app, `Do not save ${LIVE}`);
+  assert.equal(formOf(app), null);
+  assert.equal(cardOf(app, "live-1").shadowRoot.activeElement, getByLabel(app, `Save ${LIVE} as a group`));
+});
+
 test("a definition another client saves under the live group's own id leaves the form", async () => {
   const server = groupsServer();
   const { app, input } = await typing(server);

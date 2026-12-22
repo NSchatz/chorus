@@ -102,10 +102,12 @@ Enter saves.
   beside the field and is not sent. Everything else is the server's to refuse, and its words are
   shown at the field, which stays open with what was typed.
 - A state that arrives while a person is typing changes nothing in the field, and pressing the
-  button again goes back to the field: only "Cancel" and Escape give up what is typed.
+  button again goes back to the field: "Cancel", Escape and opening another screen
+  give up what is typed, and nothing else does.
 - The form of "Save group" is under the groups and not in the group's card. It saves the rooms
   that were in the group when it was opened, which it names, whatever then happens to the group:
-  rooms that join or leave it, its end, or its id given to another group. It says when the rooms
+  rooms that join or leave it, its end, or its id given to another group. A room renamed
+  meanwhile is shown under its new name. It says when the rooms
   are no longer a live group of their own. "Save group" on a group with other rooms opens a form
   for those.
 - A saved group that an alarm or an autoplay rule plays in is not deleted: the question names

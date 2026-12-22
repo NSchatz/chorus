@@ -716,7 +716,7 @@ function Z(s){let e=Math.min(1e3,Math.max(0,Math.round(Number(s)||0)));return`${
     [role="alert"] {
       color: var(--bad);
     }
-  `;constructor(){super(),this.group=null,this.inputs=[],this.refusal="",this.uses=null,this.say=null,this._deleting=!1,this._kind=null,this._dragged=null,this._sliderHeld=!1}get _slider(){return this.renderRoot.querySelector("input[type=range]")}willUpdate(){this.group?.kind!==this._kind&&(this._kind=this.group?.kind??null,this._deleting=!1)}focusSave(){this.renderRoot.querySelector("[data-save]")?.focus()}updated(e){let t=this._slider;if(!t||!this.group||this.group.volume===null)return;let r=e.has("refusal")&&!!this.refusal;r&&(this._dragged=null),(!this._sliderHeld||r)&&(t.value=String(this.group.volume))}_ask(e,t){this.dispatchEvent(new CustomEvent("chorus-command",{detail:{subject:this.group.id,body:e,...t?{done:t}:{}},bubbles:!0,composed:!0}))}_onSliderFocus(){this._sliderHeld=!0}_onSliderBlur(){this._sliderHeld=!1,this._dragged=null,this._slider&&this.group.volume!==null&&(this._slider.value=String(this.group.volume))}_onSliderInput(e){this._dragged=Number(e.target.value)}_onSliderChange(e){this._dragged=null,this._ask(fr(this.group.id,Number(e.target.value)))}_onActivate(){this._ask(he(this.group.id))}_onSave(){let{name:e,rooms:t}=this.group;this.dispatchEvent(new CustomEvent("chorus-group-save",{detail:{name:e,rooms:t}}))}_usedBy(){let e=o=>Ct(o.map(i=>`"${i}"`)),{alarms:t=[],inputs:r=[]}=this.uses??{},a=[];return t.length>0&&a.push(`the ${t.length===1?"alarm":"alarms"} ${e(t)}`),r.length>0&&a.push(`the autoplay ${r.length===1?"rule":"rules"} of ${e(r)}`),a.join(" and ")}async _onDelete(e){let t=e.currentTarget.dataset.delete;if(this._deleting=t==="ask",t==="yes"&&!this._usedBy()){let{id:r,name:a}=this.group;this._ask(mr(r),o=>o&&this.say?.(`${a} is deleted.`))}await this.updateComplete,this.renderRoot.querySelector(t==="ask"?'[data-delete="no"]':'[data-delete="ask"]')?.focus()}_onRemove(e){this.dispatchEvent(new CustomEvent("chorus-move",{detail:{room:e.id,destination:{kind:"alone"}},bubbles:!0,composed:!0}))}_kindText(){let e=this.group;return e.kind==="live"?"Live group":e.active?"Saved group, active":e.rooms.length>0?"Saved group, partly formed":"Saved group, not active"}_listed(){let e=this.group,t=new Set(e.rooms.map(o=>o.id)),r=e.defined??[],a=new Set(r.map(o=>o.id));return[...r.map(o=>({...o,playing:t.has(o.id)})),...e.rooms.filter(o=>!a.has(o.id)).map(o=>({...o,playing:!0}))]}_manage(){let e=this.group;if(e.kind==="live")return n`
+  `;constructor(){super(),this.group=null,this.inputs=[],this.refusal="",this.uses=null,this.say=null,this._deleting=!1,this._kind=null,this._dragged=null,this._sliderHeld=!1}get _slider(){return this.renderRoot.querySelector("input[type=range]")}willUpdate(){this.group?.kind!==this._kind&&(this._kind=this.group?.kind??null,this._deleting=!1)}focusSave(){this.renderRoot.querySelector("[data-save]")?.focus()}updated(e){let t=this._slider;if(!t||!this.group||this.group.volume===null)return;let r=e.has("refusal")&&!!this.refusal;r&&(this._dragged=null),(!this._sliderHeld||r)&&(t.value=String(this.group.volume))}_ask(e,t){this.dispatchEvent(new CustomEvent("chorus-command",{detail:{subject:this.group.id,body:e,...t?{done:t}:{}},bubbles:!0,composed:!0}))}_onSliderFocus(){this._sliderHeld=!0}_onSliderBlur(){this._sliderHeld=!1,this._dragged=null,this._slider&&this.group.volume!==null&&(this._slider.value=String(this.group.volume))}_onSliderInput(e){this._dragged=Number(e.target.value)}_onSliderChange(e){this._dragged=null,this._ask(fr(this.group.id,Number(e.target.value)))}_onActivate(){this._ask(he(this.group.id))}_onSave(){this.dispatchEvent(new CustomEvent("chorus-group-save",{detail:{rooms:this.group.rooms}}))}_usedBy(){let e=o=>Ct(o.map(i=>`"${i}"`)),{alarms:t=[],inputs:r=[]}=this.uses??{},a=[];return t.length>0&&a.push(`the ${t.length===1?"alarm":"alarms"} ${e(t)}`),r.length>0&&a.push(`the autoplay ${r.length===1?"rule":"rules"} of ${e(r)}`),a.join(" and ")}async _onDelete(e){let t=e.currentTarget.dataset.delete;if(this._deleting=t==="ask",t==="yes"&&!this._usedBy()){let{id:r,name:a}=this.group;this._ask(mr(r),o=>o&&this.say?.(`${a} is deleted.`))}await this.updateComplete,this.renderRoot.querySelector(t==="ask"?'[data-delete="no"]':'[data-delete="ask"]')?.focus()}_onRemove(e){this.dispatchEvent(new CustomEvent("chorus-move",{detail:{room:e.id,destination:{kind:"alone"}},bubbles:!0,composed:!0}))}_kindText(){let e=this.group;return e.kind==="live"?"Live group":e.active?"Saved group, active":e.rooms.length>0?"Saved group, partly formed":"Saved group, not active"}_listed(){let e=this.group,t=new Set(e.rooms.map(o=>o.id)),r=e.defined??[],a=new Set(r.map(o=>o.id));return[...r.map(o=>({...o,playing:t.has(o.id)})),...e.rooms.filter(o=>!a.has(o.id)).map(o=>({...o,playing:!0}))]}_manage(){let e=this.group;if(e.kind==="live")return n`
         <div class="row">
           <button type="button" data-save aria-label="Save ${e.name} as a group" @click=${this._onSave}>Save group</button>
         </div>
@@ -855,7 +855,7 @@ function Z(s){let e=Math.min(1e3,Math.max(0,Math.round(Number(s)||0)));return`${
         ${e||(t?"There is one with this name already. This makes a second.":c)}
       </p>
       <p role="alert">${this._sent&&this.refusal&&!e?`Refused: ${this.refusal}`:c}</p>
-    `}};customElements.define("chorus-name-form",Nt);var js=s=>`save:${s}`,Rt=(s,e)=>s.length===e.length&&s.every(t=>e.some(r=>r.id===t.id)),zt=class s extends v{static properties={groups:{attribute:!1},inputs:{attribute:!1},refusals:{attribute:!1},taken:{attribute:!1},uses:{attribute:!1},moving:{attribute:!1},over:{attribute:!1},_forms:{state:!0},_said:{state:!0}};static NOTICE_MS=1e4;static styles=_`
+    `}};customElements.define("chorus-name-form",Nt);var js=s=>`save:${s}`,Rt=(s,e)=>s.length===e.length&&s.every(t=>e.some(r=>r.id===t.id)),zt=class s extends v{static properties={groups:{attribute:!1},rooms:{attribute:!1},inputs:{attribute:!1},refusals:{attribute:!1},taken:{attribute:!1},uses:{attribute:!1},moving:{attribute:!1},over:{attribute:!1},_forms:{state:!0},_said:{state:!0}};static NOTICE_MS=1e4;static styles=_`
     :host {
       display: block;
     }
@@ -887,6 +887,7 @@ function Z(s){let e=Math.min(1e3,Math.max(0,Math.round(Number(s)||0)));return`${
       border: var(--stroke-1) solid var(--border);
       border-radius: var(--surface-radius);
       background: var(--panel);
+      overflow-wrap: anywhere;
     }
     h2 {
       margin: var(--reset-margin);
@@ -907,23 +908,23 @@ function Z(s){let e=Math.min(1e3,Math.max(0,Math.round(Number(s)||0)));return`${
       outline: var(--focus-ring-width) solid var(--accent);
       outline-offset: var(--focus-ring-offset);
     }
-  `;constructor(){super(),this.groups=null,this.inputs=[],this.refusals={},this.taken=[],this.uses=new Map,this._forms=[],this._opened=0,this._said=null,this._quiet=void 0,this.moving=null,this.over=null}async _onSave(e){let{name:t,rooms:r}=e.detail,a=this._forms.find(o=>Rt(o.rooms,r));a||(this._opened+=1,a={key:String(this._opened),name:t,rooms:r.map(o=>({id:o.id,name:o.name}))},this._forms=[...this._forms,a]),await this.updateComplete,this.renderRoot.querySelector(`[data-form="${a.key}"] chorus-name-form`)?.focus()}_onName(e,t){let{name:r,done:a}=t.detail,o=Ds(r,[...this.taken,...(this.groups??[]).map(u=>u.id)]),i=pr(o,r,e.rooms.map(u=>u.id));this.dispatchEvent(new CustomEvent("chorus-command",{detail:{subject:js(e.key),body:i,done:u=>{u&&(e.saved=!0),a(u),u&&this._say(`Saved as ${r}, listed with the saved groups.`)}},bubbles:!0,composed:!0}))}async _onClose(e){if(this._forms=this._forms.filter(r=>r!==e),e.saved)return;await this.updateComplete;let t=[...this.renderRoot.querySelectorAll("chorus-group-card")].find(({group:r})=>r.kind==="live"&&Rt(r.rooms,e.rooms));t?t.focusSave():this._say(`${e.name} was not saved.`)}_say=async e=>{if(clearTimeout(this._quiet),await new Promise(r=>setTimeout(r,0)),!this.isConnected)return;let t=Pe();this._said={words:e,focused:t},await this.updateComplete,t?this.renderRoot.querySelector("[data-said-here]")?.focus({preventScroll:!0}):this._quiet=setTimeout(()=>this._said=null,s.NOTICE_MS)};disconnectedCallback(){super.disconnectedCallback(),clearTimeout(this._quiet),this._said=null}_onSaidBlur(e){e.target!==this.renderRoot.activeElement&&(this._said=null)}_form(e,t,r){let a=r.some(o=>o.kind==="live"&&Rt(o.rooms,e.rooms));return n`
-      <section data-form=${e.key} aria-label="Save ${e.name}">
-        <h2>Save group</h2>
-        <p data-saves>Saves ${Ct(e.rooms.map(o=>o.name))} as a group you can form again.</p>
+  `;constructor(){super(),this.groups=null,this.rooms=[],this.inputs=[],this.refusals={},this.taken=[],this.uses=new Map,this._forms=[],this._opened=0,this._said=null,this._quiet=void 0,this.moving=null,this.over=null}async _onSave(e){let{rooms:t}=e.detail,r=this._forms.find(a=>Rt(a.rooms,t));r||(this._opened+=1,r={key:String(this._opened),rooms:t.map(a=>({id:a.id,name:a.name}))},this._forms=[...this._forms,r]),await this.updateComplete,this.renderRoot.querySelector(`[data-form="${r.key}"] chorus-name-form`)?.focus()}_onName(e,t){let{name:r,done:a}=t.detail,o=Ds(r,[...this.taken,...(this.groups??[]).map(u=>u.id)]),i=pr(o,r,e.rooms.map(u=>u.id));this.dispatchEvent(new CustomEvent("chorus-command",{detail:{subject:js(e.key),body:i,done:u=>{e.saved=u,a(u),e.saved=!1,u&&this._say(`Saved as ${r}, listed with the saved groups.`)}},bubbles:!0,composed:!0}))}async _onClose(e){if(this._forms=this._forms.filter(r=>r!==e),e.saved)return;await this.updateComplete;let t=[...this.renderRoot.querySelectorAll("chorus-group-card")].find(({group:r})=>r.kind==="live"&&Rt(r.rooms,e.rooms));t?t.focusSave():this._say(`${this._namesIn(e).join(" + ")} was not saved.`)}_namesIn(e){return e.rooms.map(({id:t,name:r})=>this.rooms?.find(a=>a.id===t)?.name??r)}_say=async e=>{if(clearTimeout(this._quiet),await new Promise(r=>setTimeout(r,0)),!this.isConnected)return;let t=Pe();this._said={words:e,focused:t},await this.updateComplete,t?this.renderRoot.querySelector("[data-said-here]")?.focus({preventScroll:!0}):this._quiet=setTimeout(()=>this._said=null,s.NOTICE_MS)};disconnectedCallback(){super.disconnectedCallback(),clearTimeout(this._quiet),this._said=null}_onSaidBlur(e){e.target!==this.renderRoot.activeElement&&(this._said=null)}_form(e,t,r){let a=r.some(u=>u.kind==="live"&&Rt(u.rooms,e.rooms)),o=this._namesIn(e),i=o.join(" + ");return n`
+      <section data-form=${e.key} aria-label="Save ${i}">
+        <h2>Save ${i}</h2>
+        <p data-saves>Saves ${Ct(o)} as a group you can form again.</p>
         <p role="status" data-apart>
           ${a?c:"These rooms are no longer a live group of their own. They can still be saved."}
         </p>
         <chorus-name-form
-          .start=${G(e.name)?e.name:""}
-          .label=${`Name to save ${e.name} under`}
+          .start=${G(i)?i:""}
+          .label=${`Name to save ${i} under`}
           .action=${"Save group"}
-          .actionLabel=${`Save ${e.name} under this name`}
-          .cancelLabel=${`Do not save ${e.name}`}
+          .actionLabel=${`Save ${i} under this name`}
+          .cancelLabel=${`Do not save ${i}`}
           .blocked=${e.rooms.length<2?"A saved group has two rooms or more.":""}
           .others=${t}
           .refusal=${this.refusals[js(e.key)]??""}
-          @chorus-name=${o=>this._onName(e,o)}
+          @chorus-name=${u=>this._onName(e,u)}
           @chorus-name-close=${()=>this._onClose(e)}
         ></chorus-name-form>
       </section>
@@ -2857,6 +2858,7 @@ function Z(s){let e=Math.min(1e3,Math.max(0,Math.round(Number(s)||0)));return`${
       >
         <chorus-groups
           .groups=${this._view.state===null?null:this._groups}
+          .rooms=${this._view.rooms}
           .inputs=${this._view.inputs??[]}
           .refusals=${this._refusals}
           .taken=${_s(this._view.state)}

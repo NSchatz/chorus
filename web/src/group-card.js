@@ -214,8 +214,7 @@ export class ChorusGroupCard extends LitElement {
   }
 
   _onSave() {
-    const { name, rooms } = this.group;
-    this.dispatchEvent(new CustomEvent("chorus-group-save", { detail: { name, rooms } }));
+    this.dispatchEvent(new CustomEvent("chorus-group-save", { detail: { rooms: this.group.rooms } }));
   }
 
   // What still plays in this group by itself, in words, or "".

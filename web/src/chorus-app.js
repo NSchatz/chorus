@@ -473,6 +473,7 @@ export class ChorusApp extends LitElement {
       >
         <chorus-groups
           .groups=${this._view.state === null ? null : this._groups}
+          .rooms=${this._view.rooms}
           .inputs=${this._view.inputs ?? []}
           .refusals=${this._refusals}
           .taken=${takenGroupIds(this._view.state)}

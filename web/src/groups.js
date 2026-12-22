@@ -41,6 +41,8 @@ export class ChorusGroups extends LitElement {
   static properties = {
     // The groups as state.js reads them, or null before the first state.
     groups: { attribute: false },
+    // The house's rooms, [{ id, name }]: what a form's rooms are called now.
+    rooms: { attribute: false },
     // The inputs the server offers, as state.js reads them.
     inputs: { attribute: false },
     // Refusal words by group id.
@@ -53,8 +55,8 @@ export class ChorusGroups extends LitElement {
     moving: { attribute: false },
     // The destination under the pointer during a drag (grouping.js), or null.
     over: { attribute: false },
-    // The open forms: { key, name, rooms, saved }, the name and the rooms of
-    // the group each was opened for, as they were then.
+    // The open forms: { key, rooms, saved }, the rooms the group each was
+    // opened for had then, and whether its save has just been accepted.
     _forms: { state: true },
     // What was last done, { words, focused }, or null.
     _said: { state: true },
@@ -95,6 +97,7 @@ export class ChorusGroups extends LitElement {
       border: var(--stroke-1) solid var(--border);
       border-radius: var(--surface-radius);
       background: var(--panel);
+      overflow-wrap: anywhere;
     }
     h2 {
       margin: var(--reset-margin);
@@ -120,6 +123,7 @@ export class ChorusGroups extends LitElement {
   constructor() {
     super();
     this.groups = null;
+    this.rooms = [];
     this.inputs = [];
     this.refusals = {};
     this.taken = [];
@@ -136,11 +140,11 @@ export class ChorusGroups extends LitElement {
 
   // One form for each set of rooms: asked for again, it is gone back to.
   async _onSave(event) {
-    const { name, rooms } = event.detail;
+    const { rooms } = event.detail;
     let form = this._forms.find((open) => sameRooms(open.rooms, rooms));
     if (!form) {
       this._opened += 1;
-      form = { key: String(this._opened), name, rooms: rooms.map((room) => ({ id: room.id, name: room.name })) };
+      form = { key: String(this._opened), rooms: rooms.map((room) => ({ id: room.id, name: room.name })) };
       this._forms = [...this._forms, form];
     }
     await this.updateComplete;
@@ -160,8 +164,11 @@ export class ChorusGroups extends LitElement {
           subject: saveSubject(form.key),
           body,
           done: (accepted) => {
-            if (accepted) form.saved = true;
+            // Read while `done` closes the form. One that stays open, because
+            // a person typed on, has not saved what it holds now.
+            form.saved = accepted;
             done(accepted);
+            form.saved = false;
             if (accepted) this._say(`Saved as ${name}, listed with the saved groups.`);
           },
         },
@@ -181,7 +188,13 @@ export class ChorusGroups extends LitElement {
       ({ group }) => group.kind === "live" && sameRooms(group.rooms, form.rooms),
     );
     if (card) card.focusSave();
-    else this._say(`${form.name} was not saved.`);
+    else this._say(`${this._namesIn(form).join(" + ")} was not saved.`);
+  }
+
+  // What the form's rooms are called now, or were when it was opened for a
+  // room that has gone since.
+  _namesIn(form) {
+    return form.rooms.map(({ id, name }) => this.rooms?.find((room) => room.id === id)?.name ?? name);
   }
 
   // --- what was done -------------------------------------------------------
@@ -217,19 +230,21 @@ export class ChorusGroups extends LitElement {
 
   _form(form, saved, groups) {
     const together = groups.some((group) => group.kind === "live" && sameRooms(group.rooms, form.rooms));
+    const names = this._namesIn(form);
+    const name = names.join(" + ");
     return html`
-      <section data-form=${form.key} aria-label="Save ${form.name}">
-        <h2>Save group</h2>
-        <p data-saves>Saves ${wordList(form.rooms.map((room) => room.name))} as a group you can form again.</p>
+      <section data-form=${form.key} aria-label="Save ${name}">
+        <h2>Save ${name}</h2>
+        <p data-saves>Saves ${wordList(names)} as a group you can form again.</p>
         <p role="status" data-apart>
           ${together ? nothing : "These rooms are no longer a live group of their own. They can still be saved."}
         </p>
         <chorus-name-form
-          .start=${isName(form.name) ? form.name : ""}
-          .label=${`Name to save ${form.name} under`}
+          .start=${isName(name) ? name : ""}
+          .label=${`Name to save ${name} under`}
           .action=${"Save group"}
-          .actionLabel=${`Save ${form.name} under this name`}
-          .cancelLabel=${`Do not save ${form.name}`}
+          .actionLabel=${`Save ${name} under this name`}
+          .cancelLabel=${`Do not save ${name}`}
           .blocked=${form.rooms.length < 2 ? "A saved group has two rooms or more." : ""}
           .others=${saved}
           .refusal=${this.refusals[saveSubject(form.key)] ?? ""}
