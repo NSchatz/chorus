@@ -126,7 +126,27 @@ test_work_done_meanwhile_is_kept() {
         fail "${FUNCNAME[0]}" "a commit was lost or published: $(cat "$tmp/out")"
         return
     fi
+    setup; draft
+    echo 'git switch -q main' > "$tmp/state/meanwhile"
+    run "docs: a thing" "$tmp/body" || true
+    if [ "$(git -C "$tmp/repo" rev-parse main)" != "$(git -C "$tmp/origin" rev-parse main)" ]; then
+        fail "${FUNCNAME[0]}" "another branch was moved: $(cat "$tmp/out")"
+        return
+    fi
     pass "${FUNCNAME[0]}"
+}
+
+# Stopped between pushing the numbered record and taking it over here, a second run takes it.
+test_a_second_run_takes_the_pushed_record() {
+    setup; draft
+    run "docs: a thing" "$tmp/body"
+    git -C "$tmp/repo" reset -q --hard HEAD~1
+    if run "docs: a thing" "$tmp/body" && [ "$(opened)" = 1 ] &&
+        [ -f "$tmp/repo/docs/decisions/7001-a-thing.md" ]; then
+        pass "${FUNCNAME[0]}"
+    else
+        fail "${FUNCNAME[0]}" "$(cat "$tmp/out")"
+    fi
 }
 
 # A record that is still wrong once numbered is not pushed, the branch is as it was, and the same
@@ -214,6 +234,7 @@ test_no_record_is_one_push
 test_a_second_run_finishes_the_first
 test_a_failed_renumbering_changes_nothing_here
 test_work_done_meanwhile_is_kept
+test_a_second_run_takes_the_pushed_record
 test_the_renaming_keeps_to_the_record
 test_refusals
 

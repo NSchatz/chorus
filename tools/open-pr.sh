@@ -32,6 +32,10 @@ shift 2
 branch="$(git symbolic-ref --quiet --short HEAD)" || die "not on a branch"
 [ "$branch" != main ] || die "on main; a pull request has its own branch"
 [ -z "$(git status --porcelain)" ] || die "the worktree has uncommitted changes"
+# A run stopped after it pushed the numbered record left it at origin only: take it from there.
+if git fetch -q origin "refs/heads/$branch" 2> /dev/null && git merge-base --is-ancestor HEAD FETCH_HEAD; then
+    git merge -q --ff-only FETCH_HEAD
+fi
 # What is checked is what is pushed, whatever is committed here meanwhile.
 head="$(git rev-parse HEAD)"
 git fetch -q origin main
@@ -121,7 +125,7 @@ if [ "${#drafts[@]}" = 1 ]; then
     numbered="$(git rev-parse HEAD)"
     cd "$here"
     echo "open-pr: the record is docs/decisions/$new.md"
-    git merge -q --ff-only "$numbered" ||
+    { [ "$(git symbolic-ref --quiet --short HEAD)" = "$branch" ] && git merge -q --ff-only "$numbered"; } ||
         die "#$pr is open and its record numbered, but this worktree changed meanwhile: git merge origin/$branch"
 fi
 echo "open-pr: #$pr is open"
