@@ -93,7 +93,8 @@ services:
       --soloist-dir, /run/chorus/soloist, --soloist-receivers, "1"]
 ```
 
-Then, with the release's version for `VERSION`:
+Then, with the release's version for `VERSION`, without its `v` (`--slots` above is the number of
+rooms):
 
 ```
 export CHORUS_IMAGE=ghcr.io/nschatz/chorus-server:VERSION
