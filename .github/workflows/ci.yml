@@ -76,7 +76,8 @@ jobs:
             base="$(git merge-base origin/main HEAD)"
           fi
           echo "CHORUS_GATE_BASE=$base" >> "$GITHUB_ENV"
-          # check-adrs.sh: a record this pull request adds takes its number.
+          # check-adrs.sh: a record this pull request adds takes its number;
+          # check-changes.sh: this pull request brings a change fragment.
           if [ -n "$PR_NUMBER" ]; then
             echo "CHORUS_GATE_PR=$PR_NUMBER" >> "$GITHUB_ENV"
           fi
@@ -222,6 +223,8 @@ jobs:
       - name: make gate-quick
         if: steps.plan.outputs.full != '1'
         env:
+          # check-changes.sh names the fragment to add after the branch.
+          CHORUS_GATE_BRANCH: ${{ github.head_ref }}
           IDF_PY_BUILD_JOBS: "2"
           CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: make gate-quick
@@ -230,6 +233,8 @@ jobs:
       - name: make gate-full
         if: steps.plan.outputs.full == '1'
         env:
+          # check-changes.sh names the fragment to add after the branch.
+          CHORUS_GATE_BRANCH: ${{ github.head_ref }}
           IDF_PY_BUILD_JOBS: "2"
           CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
           CARGO_BUILD_JOBS: "2"

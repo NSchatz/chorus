@@ -217,6 +217,7 @@ verify: tools-executable
 	bash tools/wireless-expectations-check.sh
 	bash tools/bench/e2e-test.sh
 	bash tools/gate-targets-test.sh
+	bash tools/changes-test.sh
 	bash tools/release-path-test.sh
 	bash tools/full-gate-green-test.sh
 	bash tools/nextest-timeout-test.sh

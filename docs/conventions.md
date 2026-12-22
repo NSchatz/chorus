@@ -53,6 +53,7 @@ How the rules work:
 | 24 | No Soloist file is shipped | gate step `soloist-lists`: `make soloist-lists` (`tools/soloist-lists.py`, after gate steps `image` and `soloist-image` built what it lists) |
 | 25 | The Home Assistant integration | `tools/conventions/check-ha-integration.sh`; `tools/conventions/check-ha-export.sh` (the pinned install copy is reproducible); gate step `ha-test`: `make ha-test` (ruff, `mypy --strict`, the tests under the pinned harness with coverage, the no-unauthenticated-endpoint test; a run narrowed with `HA_TEST_ARGS` is the inner loop, not this step); gate step `ha-hassfest`: `make ha-hassfest` (Home Assistant's own hassfest from the pinned core checkout); gate step `ha-live`: `make ha-live` (the integration against the built `chorus-server` on loopback, full tier); each of the three runs or is red, never `SKIPPED` |
 | 26 | The parity checklist | `tools/conventions/check-parity.sh` |
+| 27 | Change fragments | `tools/conventions/check-changes.sh` |
 
 The rest of this file is each rule in full, in table order.
 
@@ -484,3 +485,18 @@ items, when a state is not one of `done`, `partial`, `deferred`, `dropped` and `
 a row names no evidence path in backticks or a path git does not track, or when a state other
 than `done` has no reason or follow-up. It prints the count per state. Whether a state is true
 is **Review-only (no check)**: the check holds the shape, a reviewer reads the evidence.
+
+## 27. Change fragments
+
+A pull request that changes what a user gets adds `changes/<branch>.<fix|feature|major>.md`, one
+`- ` line per change; [`changes/README.md`](../changes/README.md) is the rule in full. The
+release's pull request turns the fragments into `CHANGELOG.md`, and no other one edits that file.
+`check-changes.sh` refuses a malformed fragment anywhere, and on a pull request (CI passes its
+number, base and branch) a missing one, naming the file to add, and an edit of `CHANGELOG.md` that
+is not a release. It holds the list of paths that change nothing for a user: docs, tests, and
+tools, CI and conventions. A change elsewhere that a user cannot notice says
+`No-user-change: <why>` on a line of a commit message instead. The pull requests open when the
+rule was written, #292 to #297, are not asked for one. `tools/changes-test.sh` (`make verify`)
+tests the check. **Review-only (no check):** a line is true, says what the change means for a user, and has
+the right kind; a `No-user-change` is right; and a change under `tools/` that alters what is
+shipped has a fragment though none is asked for.
