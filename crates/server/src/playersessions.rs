@@ -482,7 +482,11 @@ impl PlayerSessions {
             let Some(Some(session)) = held.get_mut(index) else {
                 return;
             };
-            if report.epoch < session.since {
+            // A held play's epoch is above every renderer's, so a report left
+            // over from one is not older than the renderer's session that
+            // took the player after it: it is known by its range.
+            let of_a_held_play = report.epoch >= HELD_EPOCH_BASE;
+            if report.epoch < session.since || (of_a_held_play && session.since < HELD_EPOCH_BASE) {
                 return;
             }
             match &report.event {

@@ -10,6 +10,7 @@ use std::fmt;
 use chorus_audio::UnsupportedFormat;
 use chorus_control::rooms::{CivilTime, ClockTime, DAY_NAMES};
 use chorus_control::transport::{Transport, DEFAULT_TRANSPORT};
+use chorus_hostctl::LARGEST_CPU_TIME_BOUND_US;
 use chorus_protocol::MAX_SAMPLE_RATE_HZ;
 
 /// The most stream slots one server serves. ASSUMED: a large house's rooms
@@ -701,6 +702,12 @@ pub enum ServerConfigError {
     },
     /// A CPU-time bound of zero would kill a real-time thread immediately.
     RtTimeIsZero,
+    /// A CPU-time bound the kernel reads as none would let a runaway real-time
+    /// thread keep its processor for ever.
+    RtTimeIsUnlimited {
+        /// The bound as it was read.
+        rttime_us: u64,
+    },
     /// A ceiling of zero clients would refuse every connection.
     NoClientsAllowed,
     /// A control channel with no worker would refuse every connection.
@@ -847,6 +854,12 @@ impl fmt::Display for ServerConfigError {
                 f,
                 "a CPU-time bound of 0 us would terminate a real-time thread the instant it \
                  started"
+            ),
+            ServerConfigError::RtTimeIsUnlimited { rttime_us } => write!(
+                f,
+                "a CPU-time bound of {} us is no bound to the kernel, and nothing would stop a \
+                 runaway real-time thread",
+                rttime_us
             ),
             ServerConfigError::NoClientsAllowed => write!(
                 f,
@@ -1271,6 +1284,11 @@ impl ServerConfig {
         if config.rttime_us == 0 {
             return Err(ServerConfigError::RtTimeIsZero);
         }
+        if config.rttime_us > LARGEST_CPU_TIME_BOUND_US {
+            return Err(ServerConfigError::RtTimeIsUnlimited {
+                rttime_us: config.rttime_us,
+            });
+        }
         if config.max_clients == 0 {
             return Err(ServerConfigError::NoClientsAllowed);
         }
@@ -1638,6 +1656,18 @@ mod tests {
         let err =
             ServerConfig::from_args(["--rttime-us".to_string(), "0".to_string()]).unwrap_err();
         assert_eq!(err, ServerConfigError::RtTimeIsZero);
+    }
+
+    #[test]
+    fn a_cpu_time_bound_the_kernel_reads_as_none_is_refused() {
+        let bound = |us: u64| ServerConfig::from_args(["--rttime-us".to_string(), us.to_string()]);
+        assert_eq!(
+            bound(u64::MAX).unwrap_err(),
+            ServerConfigError::RtTimeIsUnlimited {
+                rttime_us: u64::MAX
+            }
+        );
+        assert!(bound(LARGEST_CPU_TIME_BOUND_US).is_ok());
     }
 
     #[test]

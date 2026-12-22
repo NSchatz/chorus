@@ -47,7 +47,8 @@ folded header lines and bare line feeds, skips interim (1xx) responses, and fram
 as RFC 9112 section 6.3 says: chunked, else `Content-Length`, else until the connection
 closes. Nothing buffers a body: the reader's pace is the pace, behind one 16 KiB socket buffer.
 A body that ends before its length or inside a chunk is an error (`UnexpectedEof`), never a
-quiet end.
+quiet end. After an error that leaves a line between two chunks half read, every later read is
+an error too: the rest of that line could pass for a chunk size.
 
 Why written here (BRIEF 3.2: build what is small and instructive, vendor what is large and
 undifferentiated): the part of HTTP a media fetch needs is small (the client is about 500
