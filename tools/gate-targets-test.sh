@@ -341,6 +341,7 @@ docs/chorusctl.md|chorus-ctl
 docs/mqtt.md|chorus-mqtt
 docs/measurements/latency-growth-sim.md|chorus-sync
 docs/measurements/low-latency-budget-sim.md|chorus-sync
+docs/measurements/rig3-free-run-noiseless-fixture.md|chorus-measure
 deploy/endpoint/chorus-client.service|chorus-client-linux
 docs/control-page.md|chorus-control chorus-server
 docs/control-plane.md|web

@@ -110,7 +110,8 @@ request that broke them was green and the nightly was not. `tools/changed.sh` no
 - `crates/client-linux/src/sync.rs` selects the firmware's host suites, one of which compares its
   constants, and `crates/server/src/metrics.rs` the Home Assistant suites, which parse it;
 - the documents and the unit file that tests compare with the program: `docs/chorusctl.md`,
-  `docs/mqtt.md`, the two generated `docs/measurements/*-sim.md`, `docs/control-page.md` (the
+  `docs/mqtt.md`, the two generated
+  `docs/measurements/*-sim.md`, the `rig3-*.md` reports beside them, `docs/control-page.md` (the
   server embeds it), `docs/control-plane.md`, `docs/chimes.md`, ADR 0103 and
   `deploy/endpoint/chorus-client.service`.
 
@@ -118,5 +119,7 @@ The crates picked this way are picked alone: their tests read the files, they do
 
 **Left to the nightly:** three suites of `chorus-server` also build the endpoint (`adoption`,
 `firmware_install` and `metrics_scrape`). Selecting the server for every firmware change would
-add its whole suite, over 4 minutes on three runners, to reach them. So are the three
-`tools/*-run.sh` scripts that `chirp_pairs_with_lag` reads, for the same reason.
+add its whole suite, over 4 minutes on three runners, to reach them. So are the four
+capture scripts under `tools/` that `chirp_pairs_with_lag` reads, for the same reason, and a
+server change against `firmware/tests/{session-outage,identity-session,dsp-session}.sh`, which
+run in `firmware-check`.

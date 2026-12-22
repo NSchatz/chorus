@@ -77,6 +77,7 @@ for f in "${files[@]}"; do
         docs/mqtt.md) tests+=(chorus-mqtt) ;;                        # tests/payloads.rs
         docs/measurements/low-latency-budget-sim.md | docs/measurements/latency-growth-sim.md)
             tests+=(chorus-sync) ;;                                  # tests/{lowlat_budget,latency_growth}.rs
+        docs/measurements/rig3-*.md) tests+=(chorus-measure) ;;      # tests/report_shape.rs
         deploy/endpoint/chorus-client.service) tests+=(chorus-client-linux) ;; # endpoint_package_config.rs
         docs/control-page.md) dirs+=(crates/server) ;;               # control.rs embeds it
         docs/control-plane.md | docs/chimes.md | docs/decisions/0103-*) web=1 ;; # web/test
