@@ -327,7 +327,7 @@ fn frames_for(format: &StreamFormat, ms: u64) -> Option<u64> {
     if ms == 0 {
         None
     } else {
-        Some(ms * u64::from(format.sample_rate_hz) / 1_000)
+        Some(ms.saturating_mul(u64::from(format.sample_rate_hz)) / 1_000)
     }
 }
 
@@ -508,6 +508,16 @@ mod tests {
             total += n;
         }
         assert_eq!(total, 480 * 4, "10 ms at 48 kHz is 480 frames");
+    }
+
+    #[test]
+    fn a_tone_too_long_to_count_does_not_end_early() {
+        let format = StreamFormat::new(48_000, 2, "pcm_s16le").unwrap();
+        // The first length whose product with the rate passes 64 bits. Cut to
+        // 64 bits it would be a tone of 32 frames, 128 bytes.
+        let mut tone = ToneSource::new(format, u64::MAX / 48_000 + 1);
+        let mut buf = vec![0u8; 4096];
+        assert_eq!(tone.read(&mut buf).unwrap(), buf.len());
     }
 
     #[test]

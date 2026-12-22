@@ -110,8 +110,9 @@ pub fn open(url: &str, policy: &Policy) -> Result<Stream, FetchError> {
     open_with(url, policy, None)
 }
 
-/// [`open`], for a caller that may give the fetch up: `cancel` is asked at
-/// least every [`CANCEL_SLICE`] while the fetch waits on a connected socket
+/// [`open`], for a caller that may give the fetch up: `cancel` is asked before
+/// every read and write of a connected socket, however fast its data comes,
+/// and at least every [`CANCEL_SLICE`] while the fetch waits on one
 /// (the response head, the TLS handshake, every later read of the stream,
 /// HLS segments and reloads included) and once it answers `true` the wait
 /// ends with an `io::Error` of kind `TimedOut`. The read timeout of the

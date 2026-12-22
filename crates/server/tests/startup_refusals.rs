@@ -183,6 +183,14 @@ const REFUSALS: &[Refusal] = &[
         phrase: "configuration refused: argument '--chunk-us' got 'many', which is not a number",
         ..ARGUMENT
     },
+    // 2^32 + 48000, which 32 bits would cut to 48000.
+    Refusal {
+        name: "number too large",
+        args: "--rate 4295015296",
+        phrase: "configuration refused: argument '--rate' got '4295015296', which is more than \
+                 the 4294967295 it can take",
+        ..ARGUMENT
+    },
     // The one argument refusal that says it stopped (WIFI-7).
     Refusal {
         name: "unknown transport",
@@ -378,15 +386,6 @@ const REFUSALS: &[Refusal] = &[
     Refusal {
         name: "no channel map",
         args: "--channels 5",
-        stopped: Some("chorus-server: stopped reason=no-channel-map chunks_sent=0"),
-        phrase: "stream format refused: 5 channels has no channel map",
-        ..ARGUMENT
-    },
-    // Looks like a bug, pinned as it is: --rate is cut to 32 bits, so 2^32 + 48000 is taken for
-    // 48000 and the start gets past the rate, to the channel map.
-    Refusal {
-        name: "a rate past 32 bits is not refused",
-        args: "--rate 4295015296 --channels 5",
         stopped: Some("chorus-server: stopped reason=no-channel-map chunks_sent=0"),
         phrase: "stream format refused: 5 channels has no channel map",
         ..ARGUMENT

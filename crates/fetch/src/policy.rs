@@ -33,7 +33,8 @@ pub struct Policy {
     /// The bound on one TCP connect.
     pub connect_timeout: Duration,
     /// The bound on one read (and one write) on the socket, on a whole TLS
-    /// handshake, and on receiving a whole response head.
+    /// handshake, on receiving a whole response head, and on the whole
+    /// trailer section of a chunked body.
     pub read_timeout: Duration,
     /// The most bytes a response's status line and headers may take.
     pub max_header_bytes: usize,
