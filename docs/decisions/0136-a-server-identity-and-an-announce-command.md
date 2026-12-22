@@ -285,7 +285,8 @@ milliseconds. Nothing here is timing evidence.
 ## Follow-ups
 
 - Goal 20: the ducking mixer replaces decision 4's playback.
-- `chorusctl announce <target> <url> [--volume v]`.
+- `chorusctl announce <target> <url> [--volume v]`. (2026-12-22: it is `chorusctl announcements
+  play`.)
 - A failed announcement shown in the state, if the integration turns out to need it.
 - A resume for a cast or a receiver an announcement interrupted, once the mixer makes the
   interruption unnecessary.

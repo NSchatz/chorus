@@ -43,6 +43,17 @@ fn case(vector: &'static str, noun: &'static str, verb: &'static str, shape: &[&
     }
 }
 
+/// A case whose words are not the vector's own spelling (`on` for 1), or name
+/// a field themselves: the arguments as typed.
+fn typed(vector: &'static str, noun: &'static str, verb: &'static str, line: &str) -> Case {
+    Case {
+        vector,
+        noun,
+        verb,
+        args: line.split(' ').map(str::to_string).collect(),
+    }
+}
+
 fn cases() -> Vec<Case> {
     let mut cases = vec![
         case("name", "rooms", "name", &["zone", "name"]),
@@ -139,6 +150,55 @@ fn cases() -> Vec<Case> {
             &["alarm", "minutes"],
         ),
         case("v2/alarm_delete", "alarms", "delete", &["alarm"]),
+        case("v2/sleep", "sleep", "set", &["target", "minutes"]),
+        typed(
+            "v2/quiet_hours",
+            "quiet",
+            "set",
+            "bedroom mon,tue,wed,thu,fri 22:00-07:00 0.250 sat,sun 13:00-15:00 0.400",
+        ),
+        case("v2/quiet_hours_enabled", "quiet", "off", &["zone"]),
+        typed(
+            "v2/sound",
+            "sound",
+            "set",
+            "living bass 3 treble -2 loudness off night on speech on",
+        ),
+        typed("v2/sound-partial", "sound", "set", "kitchen night on"),
+        typed(
+            "v2/sound-tv-upmix",
+            "sound",
+            "set",
+            "living tv-upmix ambient",
+        ),
+        typed(
+            "v2/bass_management",
+            "sound",
+            "sub",
+            "living polarity inverted level -3.5 crossover 100",
+        ),
+        typed(
+            "v2/bass_management-partial",
+            "sound",
+            "sub",
+            "living crossover 80",
+        ),
+        case("v2/av_trim", "sound", "av-trim", &["zone", "av_trim_ms"]),
+        case(
+            "v2/av_trim-delay",
+            "sound",
+            "av-trim",
+            &["zone", "av_trim_ms"],
+        ),
+        case("v2/bond", "bonds", "set", &["zone", "*members"]),
+        case("v2/unbond", "bonds", "clear", &["zone"]),
+        case("v2/announce", "announcements", "play", &["target", "url"]),
+        case(
+            "v2/announce-volume",
+            "announcements",
+            "play",
+            &["target", "url", "--volume", "volume"],
+        ),
         case(
             "v2/source_store",
             "sources",
@@ -224,10 +284,16 @@ fn every_message_a_verb_sends_has_a_vector_case_and_every_case_is_in_the_table()
                     cases.iter().any(|c| c.noun == noun.name
                         && c.verb == verb.name
                         && field(c.vector, "message_type").as_deref() == Some(*sends))
-                        // `unmute` is `mute` with `muted` false; the catalog's one
-                        // `mute` vector is the true one, and the parser's own test
-                        // holds the false one to `Command::encode()`.
-                        || (noun.name, verb.name) == ("volume", "unmute"),
+                        // These send a command at the value its one vector does not
+                        // have (`unmute` is `mute` with `muted` false); the parser's
+                        // own tests hold their bytes.
+                        || matches!(
+                            (noun.name, verb.name),
+                            ("volume", "unmute")
+                                | ("sleep", "cancel")
+                                | ("quiet", "clear" | "on")
+                                | ("sound", "reset")
+                        ),
                     "'{} {}' sends {} and no case holds it to a vector",
                     noun.name,
                     verb.name,
@@ -258,6 +324,11 @@ fn a_read_verb_gets_the_state_and_sends_no_command() {
         vec!["inputs", "list"],
         vec!["inputs", "labels"],
         vec!["alarms", "list"],
+        vec!["sound", "get", "living"],
+        vec!["bonds", "list"],
+        vec!["sleep", "list"],
+        vec!["quiet", "list"],
+        vec!["announcements", "list"],
         vec!["sources", "list"],
         vec!["endpoints", "list"],
         vec!["endpoints", "show", "endpoint-a"],

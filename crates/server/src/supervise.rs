@@ -153,10 +153,11 @@ pub fn serve_single_stream(
     loop {
         // A client is waited for before a chunk is cut, so that nothing is
         // produced into an empty room and the stream a listener joins starts
-        // where the audio does. The clients of a stream that has ended had
-        // their end-of-stream signal and are leaving, so their arrivals are
-        // passed over. One that attached after that end starts the next
-        // stream, even if it did so before this thread got back here.
+        // where the audio does. The clients that heard a stream that has ended
+        // had their end-of-stream signal, so their arrivals are passed over.
+        // One that heard none of it starts the next stream, whether it
+        // attached just before that end or after it. Each arrival is spent
+        // here, so a source that holds nothing is not reopened in a loop.
         if next_listener(arrivals, fanout).is_none() {
             report(
                 "a client connection failed",
