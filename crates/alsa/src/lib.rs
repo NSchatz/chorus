@@ -406,7 +406,6 @@ pub struct Pcm {
     format: Format,
     channels: u16,
     rate_hz: u32,
-    capture: bool,
     closed: bool,
 }
 
@@ -482,7 +481,6 @@ impl Pcm {
             format,
             channels,
             rate_hz,
-            capture: stream == STREAM_CAPTURE,
             closed: false,
         };
 
@@ -626,11 +624,6 @@ impl Pcm {
             frames_written,
             underran,
         })
-    }
-
-    /// Whether this stream was opened for capture.
-    pub fn is_capture(&self) -> bool {
-        self.capture
     }
 
     /// Channels this stream was opened with.

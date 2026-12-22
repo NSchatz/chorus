@@ -362,7 +362,6 @@ pub struct Voice {
     dropped: [AtomicU64; 4],
     buffered: AtomicU64,
     wakes: AtomicU64,
-    runs: AtomicU64,
     limit: Duration,
     hooks: OnceLock<Hooks>,
 }
@@ -415,7 +414,6 @@ impl Voice {
             dropped: Default::default(),
             buffered: AtomicU64::new(0),
             wakes: AtomicU64::new(0),
-            runs: AtomicU64::new(0),
             limit,
             hooks: OnceLock::new(),
         }
@@ -449,11 +447,6 @@ impl Voice {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         }
-    }
-
-    /// The longest a run lasts.
-    pub fn run_limit(&self) -> Duration {
-        self.limit
     }
 
     /// A session is up. Its gate is muted and its uplink off until it and
@@ -713,11 +706,6 @@ impl Voice {
     pub fn wakes(&self) -> u64 {
         self.wakes.load(Ordering::Relaxed)
     }
-
-    /// Runs opened since this server started.
-    pub fn runs_opened(&self) -> u64 {
-        self.runs.load(Ordering::Relaxed)
-    }
 }
 
 /// The wake word and the run.
@@ -948,7 +936,6 @@ impl Voice {
             served_bytes: 0,
             lost_bytes: 0,
         });
-        self.runs.fetch_add(1, Ordering::Relaxed);
         drop(guard);
         self.poke();
         Some(self.limit)

@@ -6,23 +6,6 @@
 
 #define NS_PER_S 1000000000.0
 
-const char *chorus_playout_offer_name(chorus_playout_offer_t offer)
-{
-    switch (offer) {
-    case CHORUS_PLAYOUT_QUEUED:
-        return "queued";
-    case CHORUS_PLAYOUT_DUPLICATE:
-        return "duplicate";
-    case CHORUS_PLAYOUT_LATE:
-        return "late";
-    case CHORUS_PLAYOUT_OVERFLOW:
-        return "overflow";
-    case CHORUS_PLAYOUT_REFUSED:
-        return "refused";
-    }
-    return "unknown";
-}
-
 const char *chorus_playout_observation_name(chorus_playout_observation_t observation)
 {
     switch (observation) {

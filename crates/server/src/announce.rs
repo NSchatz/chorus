@@ -240,7 +240,6 @@ pub struct Announcer {
     /// The announcement mixes, on a server with stream slots and players.
     mixes: Option<Mixes>,
     table: Mutex<Table>,
-    max_clip: Duration,
     log: Box<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -322,15 +321,8 @@ impl Announcer {
                 .collect(),
             mixes: None,
             table: Mutex::new(Table::default()),
-            max_clip: MAX_CLIP,
             log,
         }
-    }
-
-    /// The same, with another bound on a clip's length (the tests').
-    pub fn with_max_clip(mut self, max_clip: Duration) -> Announcer {
-        self.max_clip = max_clip;
-        self
     }
 
     /// Mix announcements over what their rooms play, through `mixes`
@@ -927,13 +919,13 @@ impl Announcer {
                         false,
                     )),
                 }
-            } else if live.since.elapsed() >= self.max_clip {
+            } else if live.since.elapsed() >= MAX_CLIP {
                 Some((
                     "cut-at-the-bound",
                     AnnouncementState::Failed,
                     Some(format!(
                         "cut at the bound of {} s on a clip's length",
-                        self.max_clip.as_secs()
+                        MAX_CLIP.as_secs()
                     )),
                     cancel(true),
                     true,
@@ -1048,7 +1040,7 @@ impl Announcer {
         let why = match (&group, playing) {
             (None, _) => "displaced",
             (Some(_), false) => "ended",
-            (Some(_), true) if live.since.elapsed() >= self.max_clip => "cut-at-the-bound",
+            (Some(_), true) if live.since.elapsed() >= MAX_CLIP => "cut-at-the-bound",
             (Some(_), true) => return false,
         };
         let live = table.live.remove(at);
@@ -1074,7 +1066,7 @@ impl Announcer {
                 AnnouncementState::Failed,
                 Some(format!(
                     "cut at the bound of {} s on a clip's length",
-                    self.max_clip.as_secs()
+                    MAX_CLIP.as_secs()
                 )),
             ),
         };

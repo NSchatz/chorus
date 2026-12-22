@@ -696,18 +696,6 @@ impl FecParams {
         let column = u64::from(group) % depth;
         block * self.block_len() + column + u64::from(index) * depth
     }
-
-    /// How many chunk durations the worst-placed lost chunk waits for its
-    /// repair: the first chunk of a group is repaired when the parity sent
-    /// right after its last chunk arrives, `(k - 1) x depth` chunks later.
-    /// 0 without FEC.
-    pub fn wait_chunks(&self) -> u64 {
-        if self.k == 0 {
-            0
-        } else {
-            u64::from(self.k - 1) * u64::from(self.depth)
-        }
-    }
 }
 
 /// One datagram's plaintext, before it is sealed.
@@ -991,11 +979,6 @@ impl FecDecoder {
     /// The counts so far.
     pub fn stats(&self) -> FecStats {
         self.stats
-    }
-
-    /// The first group not yet closed.
-    pub fn next_open_group(&self) -> u32 {
-        self.next_close
     }
 
     /// Push one opened datagram's plaintext; returns the chunks it makes

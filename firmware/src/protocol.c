@@ -95,17 +95,6 @@ const char *chorus_message_type_name(uint8_t wire)
     }
 }
 
-uint8_t chorus_message_type_from_name(const char *name)
-{
-    for (uint8_t wire = 1; wire <= 3; wire++) {
-        const char *known = chorus_message_type_name(wire);
-        if (known != NULL && strcmp(known, name) == 0) {
-            return wire;
-        }
-    }
-    return 0;
-}
-
 size_t chorus_min_payload_len(uint8_t wire)
 {
     switch (wire) {

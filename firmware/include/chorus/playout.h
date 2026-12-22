@@ -130,8 +130,6 @@ typedef enum {
     CHORUS_PLAYOUT_REFUSED
 } chorus_playout_offer_t;
 
-const char *chorus_playout_offer_name(chorus_playout_offer_t offer);
-
 typedef enum {
     CHORUS_PLAYOUT_NO_DATA = 0,
     CHORUS_PLAYOUT_NO_OFFSET,

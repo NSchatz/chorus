@@ -36,10 +36,6 @@ static const chorus_controls_profile_t PROFILES[CHORUS_CLASS_COUNT] = {
 static const char *const CLASS_NAMES[CHORUS_CLASS_COUNT] = {"compact", "two-way", "subwoofer",
                                                             "streaming-amp"};
 
-static const char *const INPUT_NAMES[CHORUS_INPUT_COUNT] = {
-    "play-pause", "volume-up",       "volume-down",    "next",          "previous",
-    "pairing",    "mic-mute-switch", "sub-level-knob", "sub-phase-knob"};
-
 const char *chorus_speaker_class_name(chorus_speaker_class_t speaker_class)
 {
     return (unsigned)speaker_class < CHORUS_CLASS_COUNT ? CLASS_NAMES[speaker_class] : NULL;
@@ -54,11 +50,6 @@ int chorus_speaker_class_from_name(const char *name, chorus_speaker_class_t *out
         }
     }
     return -1;
-}
-
-const char *chorus_control_input_name(chorus_control_input_t input)
-{
-    return (unsigned)input < CHORUS_INPUT_COUNT ? INPUT_NAMES[input] : NULL;
 }
 
 const chorus_controls_profile_t *chorus_controls_profile(chorus_speaker_class_t speaker_class)
