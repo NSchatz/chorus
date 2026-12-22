@@ -617,8 +617,8 @@ on a real device.
   - every capability dropped;
   - a health check on the control plane.
 
-  The homelab deploy is a PR in the owner's homelab repository, which the owner merges and
-  applies. [`deploy/README.md`](deploy/README.md) has the files, the identity directory and the
+  No production host runs it today. A homelab deploy is a PR in the owner's homelab repository,
+  which the owner merges and applies. [`deploy/README.md`](deploy/README.md) has the files, the identity directory and the
   log lines.
 - **Linux endpoints** install the `chorus-endpoint` `.deb`, built by `make endpoint-packages`
   (cross-built for arm64 and amd64 at glibc 2.36). It runs `chorus-client` under a hardened
