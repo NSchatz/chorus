@@ -471,11 +471,6 @@ impl LowLatRun {
     pub fn residual(&self) -> u64 {
         self.late + self.lost
     }
-
-    /// [`LowLatRun::residual`] as a fraction of the chunks.
-    pub fn residual_rate(&self) -> f64 {
-        self.residual() as f64 / self.chunks.max(1) as f64
-    }
 }
 
 /// A scenario's two runs: its own FEC, and none.

@@ -36,7 +36,7 @@
 //!   a fact about a zone, and zones are what this crate owns.
 //!
 //! There is no socket in this crate, no clock in it, and no thread. The server
-//! binds and threads in `crates/server/src/control.rs`; keeping those out of
+//! binds and threads in `crates/server/src/control/plane.rs`; keeping those out of
 //! here is what lets every rule above be tested with nothing running.
 
 #![warn(missing_docs)]

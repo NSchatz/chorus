@@ -10,6 +10,8 @@ use std::fmt;
 use chorus_audio::UnsupportedFormat;
 use chorus_control::rooms::{CivilTime, ClockTime, DAY_NAMES};
 use chorus_control::transport::{Transport, DEFAULT_TRANSPORT};
+use chorus_hostctl::LARGEST_CPU_TIME_BOUND_US;
+use chorus_protocol::MAX_SAMPLE_RATE_HZ;
 
 /// The most stream slots one server serves. ASSUMED: a large house's rooms
 /// with room to spare (a slot costs one broadcast per chunk on the audio
@@ -138,7 +140,7 @@ pub struct ServerConfig {
     pub civil_time: Option<CivilTime>,
     /// The time zone file the schedule keeps civil time in (`--tz <path>`, a
     /// TZif file). `None`: `$TZ`, then `/etc/localtime`, else UTC, decided at
-    /// start (`main.rs`).
+    /// start (`crate::startup::bind`).
     pub tz: Option<String>,
     /// Run the civil clock from this UTC instant, seconds since the epoch,
     /// plus the schedule time elapsed since start (`--civil-time-from
@@ -689,8 +691,23 @@ pub enum ServerConfigError {
         /// The value as it was given.
         value: String,
     },
+    /// A number too large for what it sets, or for the arithmetic done on it.
+    NumberTooLarge {
+        /// The argument as it was given.
+        argument: String,
+        /// The value as it was read.
+        value: u64,
+        /// The largest value taken.
+        most: u64,
+    },
     /// A CPU-time bound of zero would kill a real-time thread immediately.
     RtTimeIsZero,
+    /// A CPU-time bound the kernel reads as none would let a runaway real-time
+    /// thread keep its processor for ever.
+    RtTimeIsUnlimited {
+        /// The bound as it was read.
+        rttime_us: u64,
+    },
     /// A ceiling of zero clients would refuse every connection.
     NoClientsAllowed,
     /// A control channel with no worker would refuse every connection.
@@ -824,10 +841,25 @@ impl fmt::Display for ServerConfigError {
                 "argument '{}' got '{}', which is not a number",
                 argument, value
             ),
+            ServerConfigError::NumberTooLarge {
+                argument,
+                value,
+                most,
+            } => write!(
+                f,
+                "argument '{}' got '{}', which is more than the {} it can take",
+                argument, value, most
+            ),
             ServerConfigError::RtTimeIsZero => write!(
                 f,
                 "a CPU-time bound of 0 us would terminate a real-time thread the instant it \
                  started"
+            ),
+            ServerConfigError::RtTimeIsUnlimited { rttime_us } => write!(
+                f,
+                "a CPU-time bound of {} us is no bound to the kernel, and nothing would stop a \
+                 runaway real-time thread",
+                rttime_us
             ),
             ServerConfigError::NoClientsAllowed => write!(
                 f,
@@ -970,21 +1002,25 @@ impl ServerConfig {
                     config.chirp_amplitude = Some(amplitude);
                 }
                 "--format" => config.sample_format = value()?,
-                "--rate" => config.sample_rate_hz = number(&arg, &value()?)? as u32,
-                "--channels" => config.channels = number(&arg, &value()?)? as u32,
+                "--rate" => config.sample_rate_hz = number_u32(&arg, &value()?)?,
+                "--channels" => config.channels = number_u32(&arg, &value()?)?,
                 "--chunk-us" => config.chunk_us = number(&arg, &value()?)?,
-                "--rate-skew-ppm" => config.rate_skew_ppm = number(&arg, &value()?)?,
+                "--rate-skew-ppm" => {
+                    // The emit interval divides by a million plus this.
+                    let skew = number(&arg, &value()?)?;
+                    config.rate_skew_ppm = at_most(&arg, skew, u64::MAX - 1_000_000)?;
+                }
                 "--tone-ms" => config.tone_ms = number(&arg, &value()?)?,
-                "--rt-priority" => config.rt_priority = number(&arg, &value()?)? as u32,
+                "--rt-priority" => config.rt_priority = number_u32(&arg, &value()?)?,
                 "--rttime-us" => config.rttime_us = number(&arg, &value()?)?,
                 "--allow-non-realtime" => config.allow_non_realtime = true,
                 "--no-lock-memory" => config.lock_memory = false,
                 "--memlock-wanted-bytes" => config.memlock_wanted_bytes = number(&arg, &value()?)?,
                 "--allow-unlocked-memory" => config.allow_unlocked_memory = true,
                 "--serve-forever" => config.once = false,
-                "--max-clients" => config.max_clients = number(&arg, &value()?)? as usize,
+                "--max-clients" => config.max_clients = number_usize(&arg, &value()?)?,
                 "--control-listen" => config.control_listen = Some(value()?),
-                "--control-workers" => config.control_workers = number(&arg, &value()?)? as usize,
+                "--control-workers" => config.control_workers = number_usize(&arg, &value()?)?,
                 "--state-file" => config.state_file = Some(value()?),
                 "--identity-dir" => config.identity_dir = Some(value()?),
                 "--firmware-dir" => config.firmware_dir = Some(value()?),
@@ -1056,7 +1092,7 @@ impl ServerConfig {
                         .group_audio
                         .push((group.to_string(), address.to_string()));
                 }
-                "--slots" => config.slots = number(&arg, &value()?)? as usize,
+                "--slots" => config.slots = number_usize(&arg, &value()?)?,
                 "--players" => {
                     config.players = usize::try_from(number(&arg, &value()?)?).unwrap_or(usize::MAX)
                 }
@@ -1172,7 +1208,7 @@ impl ServerConfig {
                         _ => config.upnp.ssdp_group = Some(text),
                     }
                 }
-                "--event-streams" => config.event_streams = number(&arg, &value()?)? as usize,
+                "--event-streams" => config.event_streams = number_usize(&arg, &value()?)?,
                 "--civil-time" => {
                     let text = value()?;
                     config.civil_time =
@@ -1248,6 +1284,11 @@ impl ServerConfig {
         if config.rttime_us == 0 {
             return Err(ServerConfigError::RtTimeIsZero);
         }
+        if config.rttime_us > LARGEST_CPU_TIME_BOUND_US {
+            return Err(ServerConfigError::RtTimeIsUnlimited {
+                rttime_us: config.rttime_us,
+            });
+        }
         if config.max_clients == 0 {
             return Err(ServerConfigError::NoClientsAllowed);
         }
@@ -1306,6 +1347,11 @@ impl ServerConfig {
         if config.event_streams == 0 {
             return Err(ServerConfigError::NoEventStreamsAllowed);
         }
+        // It is multiplied by the rate to count frames. A rate past the
+        // band is refused as that later, so it does not tighten this.
+        let rate = config.sample_rate_hz.clamp(1, MAX_SAMPLE_RATE_HZ);
+        let most = u64::MAX / u64::from(rate);
+        at_most("--chunk-us", config.chunk_us, most)?;
         Ok(config)
     }
 }
@@ -1408,6 +1454,28 @@ fn number(argument: &str, value: &str) -> Result<u64, ServerConfigError> {
         argument: argument.to_string(),
         value: value.to_string(),
     })
+}
+
+/// `value`, refused when it is more than `most`.
+fn at_most(argument: &str, value: u64, most: u64) -> Result<u64, ServerConfigError> {
+    if value > most {
+        return Err(ServerConfigError::NumberTooLarge {
+            argument: argument.to_string(),
+            value,
+            most,
+        });
+    }
+    Ok(value)
+}
+
+/// A number for a 32-bit field, refused rather than cut when it does not fit.
+fn number_u32(argument: &str, value: &str) -> Result<u32, ServerConfigError> {
+    Ok(at_most(argument, number(argument, value)?, u64::from(u32::MAX))? as u32)
+}
+
+/// A count, refused rather than cut on a host whose `usize` cannot hold it.
+fn number_usize(argument: &str, value: &str) -> Result<usize, ServerConfigError> {
+    Ok(at_most(argument, number(argument, value)?, usize::MAX as u64)? as usize)
 }
 
 #[cfg(test)]
@@ -1524,6 +1592,53 @@ mod tests {
     }
 
     #[test]
+    fn a_number_that_does_not_fit_is_refused_by_name_and_never_cut() {
+        const U32: u64 = u32::MAX as u64;
+        const SKEW: u64 = u64::MAX - 1_000_000;
+        // The rate, the flag, the most it takes. The next number is refused.
+        let table = [
+            ("48000", "--rate", U32),
+            ("48000", "--channels", U32),
+            ("48000", "--rt-priority", U32),
+            ("48000", "--rate-skew-ppm", SKEW),
+            ("48000", "--chunk-us", u64::MAX / 48_000),
+            ("384000", "--chunk-us", u64::MAX / 384_000),
+            // A longer tone than can be counted is one that does not end.
+            ("48000", "--tone-ms", u64::MAX),
+            // A rate out of the band is refused later, as that.
+            ("0", "--chunk-us", u64::MAX),
+            ("4294967295", "--chunk-us", u64::MAX / 384_000),
+        ];
+        let parse = |rate: &str, flag: &str, value: u64| {
+            let value = value.to_string();
+            // The rate comes last where it is not the flag under test: the
+            // order of the two does not matter.
+            let mut args = vec![flag, value.as_str()];
+            if flag != "--rate" {
+                args.extend(["--rate", rate]);
+            }
+            ServerConfig::from_args(args.into_iter().map(str::to_string))
+        };
+        for (rate, flag, most) in table {
+            let taken = parse(rate, flag, most);
+            assert!(taken.is_ok(), "{flag} {most} at {rate}: {taken:?}");
+            let Some(value) = most.checked_add(1) else {
+                continue;
+            };
+            let err = parse(rate, flag, value).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "argument '{flag}' got '{value}', which is more than the {most} it can take"
+                ),
+                "at {rate}"
+            );
+        }
+        // 2^32 + 48000 was taken for 48000.
+        assert!(parse("48000", "--rate", 4_295_015_296).is_err());
+    }
+
+    #[test]
     fn the_defaults_are_the_documented_ones() {
         let c = ServerConfig::default();
         assert_eq!(c.chunk_us, 20_000);
@@ -1541,6 +1656,18 @@ mod tests {
         let err =
             ServerConfig::from_args(["--rttime-us".to_string(), "0".to_string()]).unwrap_err();
         assert_eq!(err, ServerConfigError::RtTimeIsZero);
+    }
+
+    #[test]
+    fn a_cpu_time_bound_the_kernel_reads_as_none_is_refused() {
+        let bound = |us: u64| ServerConfig::from_args(["--rttime-us".to_string(), us.to_string()]);
+        assert_eq!(
+            bound(u64::MAX).unwrap_err(),
+            ServerConfigError::RtTimeIsUnlimited {
+                rttime_us: u64::MAX
+            }
+        );
+        assert!(bound(LARGEST_CPU_TIME_BOUND_US).is_ok());
     }
 
     #[test]

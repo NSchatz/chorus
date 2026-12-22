@@ -47,8 +47,6 @@
 //! expected to do, and that is reported too.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 use chorus_protocol::v2::ChannelPosition;
 use chorus_protocol::{SampleFormat, MAX_CHANNELS};
@@ -685,11 +683,6 @@ impl ResolvedMap {
     pub fn unused(&self) -> &[ChannelPosition] {
         &self.unused
     }
-
-    /// Each output's delay in whole frames, in device order.
-    pub fn delays_frames(&self) -> Vec<usize> {
-        self.plans.iter().map(|p| p.delay_frames).collect()
-    }
 }
 
 /// The remap itself: stream frames in, device frames out, one for one.
@@ -832,7 +825,6 @@ pub struct MappedSink<S: PcmSink> {
     inner: S,
     remap: Remapper,
     scratch: Vec<u8>,
-    clipped: Arc<AtomicU64>,
 }
 
 impl<S: PcmSink> MappedSink<S> {
@@ -858,7 +850,6 @@ impl<S: PcmSink> MappedSink<S> {
                 inner,
                 remap: Remapper::new(resolved.clone()),
                 scratch: Vec::new(),
-                clipped: Arc::new(AtomicU64::new(0)),
             },
             resolved,
         ))
@@ -869,19 +860,9 @@ impl<S: PcmSink> MappedSink<S> {
         self.remap.clipped_samples()
     }
 
-    /// The same count, readable after the sink has been handed away.
-    pub fn clip_counter(&self) -> Arc<AtomicU64> {
-        Arc::clone(&self.clipped)
-    }
-
     /// The device underneath.
     pub fn inner(&self) -> &S {
         &self.inner
-    }
-
-    /// The device underneath, mutably.
-    pub fn inner_mut(&mut self) -> &mut S {
-        &mut self.inner
     }
 }
 
@@ -901,8 +882,6 @@ impl<S: PcmSink> PcmSink for MappedSink<S> {
 
     fn write(&mut self, pcm: &[u8]) -> Result<SinkWrite, SinkError> {
         self.remap.apply(pcm, &mut self.scratch);
-        self.clipped
-            .store(self.remap.clipped_samples(), Ordering::Relaxed);
         self.inner.write(&self.scratch)
     }
 

@@ -18,28 +18,19 @@
 mod common;
 
 use std::io::Read;
-use std::net::{TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use chorus_client_linux::config::ClientConfig;
 use chorus_client_linux::session::{self, EndpointIdentity};
 use chorus_protocol::{decode_frame, FrameOutcome, Message};
+use common::RunningServer;
 
-/// A port nothing is listening on, by binding one and letting it go.
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
-
-/// Connect, retrying until `deadline`, because the server binds after it has
-/// reported its host contract.
-fn connect_within(port: u16, deadline: Duration) -> Option<TcpStream> {
+/// Connect, retrying until `deadline`.
+fn connect_within(address: &str, deadline: Duration) -> Option<TcpStream> {
     let started = Instant::now();
     while started.elapsed() < deadline {
-        if let Ok(stream) = TcpStream::connect(("127.0.0.1", port)) {
+        if let Ok(stream) = TcpStream::connect(address) {
             return Some(stream);
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -84,43 +75,22 @@ fn drain(stream: TcpStream) -> usize {
     }
 }
 
-struct Server(Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 #[test]
 fn serve_forever_still_serves_a_second_client_after_the_first_stream_ends() {
-    let port = free_port();
-    let server = Server(
-        Command::new(env!("CARGO_BIN_EXE_chorus-server"))
-            .args([
-                "--listen",
-                &format!("127.0.0.1:{}", port),
-                "--source",
-                "tone",
-                // A finite source, so the first stream ends cleanly, which is
-                // the only case `--serve-forever` was ever about.
-                "--tone-ms",
-                "150",
-                // This container grants no real-time priority and less locked
-                // memory than the server wants; neither is what is under test.
-                "--allow-non-realtime",
-                "--allow-unlocked-memory",
-                "--ephemeral-identity",
-                "--serve-forever",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the server binary runs"),
+    let server = RunningServer::start_without_control(
+        &["--ephemeral-identity"],
+        &[
+            "--source",
+            "tone",
+            // A finite source, so the first stream ends cleanly, which is
+            // the only case `--serve-forever` was ever about.
+            "--tone-ms",
+            "150",
+            "--serve-forever",
+        ],
     );
 
-    let first = connect_within(port, Duration::from_secs(10))
+    let first = connect_within(&server.audio, Duration::from_secs(10))
         .expect("the first client connects to a server that has just started");
     let first_bytes = drain(first);
     assert!(
@@ -133,15 +103,15 @@ fn serve_forever_still_serves_a_second_client_after_the_first_stream_ends() {
     // soon as the first has read `stream_end`, with no wait for the server to be
     // ready for it. Its arrival may land just as the ended stream's are discarded,
     // which once left such a client in silence (stream.rs tests every order).
-    let second = connect_within(port, Duration::from_secs(10));
+    let second = connect_within(&server.audio, Duration::from_secs(10));
     let second = match second {
         Some(s) => s,
         None => panic!(
             "a second client could not connect after the first stream ended, so --serve-forever \
              served exactly one client and exited. ServerConfig::once documents the flag as \
              \"Serve one client and exit, rather than serving one client after another\" and \
-             deploy/run-server.sh passes --serve-forever; crates/server/src/main.rs no longer \
-             reads config.once anywhere"
+             deploy/run-server.sh passes --serve-forever; crates/server/src/supervise.rs no \
+             longer reads config.once anywhere"
         ),
     };
     let second_bytes = drain(second);

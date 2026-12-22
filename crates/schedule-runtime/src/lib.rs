@@ -9,7 +9,7 @@
 //! entry points below, and carries out the [`Effect`]s that come back, in
 //! order. Because every instant arrives as an argument, every rule here is
 //! tested at any instant of any year with modelled time
-//! (`crates/server/tests/schedule_runtime.rs`), including the two nights a year
+//! (`crates/schedule-runtime/tests/schedule_runtime.rs`), including the two nights a year
 //! daylight saving makes awkward. `audio-path.conf` records this unit as
 //! excluded: civil time for scheduling only (K30), and what crosses towards the
 //! audio path is a volume in thousandths or a source id, never a timestamp.
@@ -88,6 +88,8 @@
 //!
 //! The decisions, and every ASSUMED value below, are recorded in
 //! `docs/decisions/0076-the-schedule-runtime.md`.
+
+#![warn(missing_docs)]
 
 use std::collections::BTreeMap;
 

@@ -79,7 +79,7 @@ for f in "${files[@]}"; do
             tests+=(chorus-sync) ;;                                  # tests/{lowlat_budget,latency_growth}.rs
         docs/measurements/rig3-*.md) tests+=(chorus-measure) ;;      # tests/report_shape.rs
         deploy/endpoint/chorus-client.service) tests+=(chorus-client-linux) ;; # endpoint_package_config.rs
-        docs/control-page.md) dirs+=(crates/server) ;;               # control.rs embeds it
+        docs/control-page.md) dirs+=(crates/server) ;;               # control/mod.rs embeds it
         docs/control-plane.md | docs/chimes.md | docs/decisions/0103-*) web=1 ;; # web/test
     esac
     # A gate step's own script: that step and the steps it needs before it (the table above).

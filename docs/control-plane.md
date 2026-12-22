@@ -1926,7 +1926,7 @@ default) the server is the one-stream shape it always was.
 ## The schedule runtime: alarms, sleep timers, quiet hours, line-in autoplay
 
 With `--control-listen` the conductor runs the schedule runtime
-(`crates/server/src/schedule_runtime.rs`, ADR 0076) as part of every pass, and
+(`crates/schedule-runtime/src/lib.rs`, ADR 0076) as part of every pass, and
 this is what carries out the alarms, sleep timers, quiet hours and autoplay
 rules the catalog configures (ADR 0079 wires it):
 

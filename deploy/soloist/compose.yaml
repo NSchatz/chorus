@@ -1,7 +1,8 @@
 # The Spotify Soloist receivers under Docker Compose: the reference form
 # (docs/soloist.md, "Running the receivers"; ADR 0131).
-# The homelab's stack is a copy in the homelab repo's own conventions, opened
-# there as a PR the owner merges and applies (K28). Nothing here deploys.
+# A homelab stack would be a copy in the homelab repo's own conventions, a PR
+# there that the owner merges and applies (K28). There is none today, and
+# nothing here deploys.
 #
 # One service, CHORUS_SOLOIST_RECEIVERS identical containers. Each holds
 # PipeWire, WirePlumber, chorus-soloistd and, mounted from the host, the

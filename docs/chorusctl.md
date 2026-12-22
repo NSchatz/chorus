@@ -1,8 +1,9 @@
 # chorusctl
 
 `chorusctl` is the command line over the chorus control API (`docs/control-plane.md`): rooms,
-groups, volume, inputs, stored sources, Spotify receivers, endpoints and firmware updates, from a terminal or a script. It is a thin
-client. It keeps no state, decides nothing the server decides, and every command it sends is one
+groups, volume, sound, bonded sets, inputs, alarms, sleep timers, quiet hours, announcements,
+stored sources, Spotify receivers, endpoints and firmware updates, from a terminal or a script. It
+is a thin client. It keeps no state, decides nothing the server decides, and every command it sends is one
 message of the control catalog, byte for byte the vector under `fixtures/control` for the same
 arguments (`crates/ctl/tests/commands.rs` holds it to that).
 
@@ -39,7 +40,7 @@ documentation one.
 
 `--timeout <seconds>` (1 to 60, default 5) bounds the whole exchange: connecting, sending and
 reading the answer. The default is the server's own bound on a request (`REQUEST_DEADLINE` in
-`crates/server/src/control.rs`).
+`crates/server/src/control/http.rs`).
 
 ## Grammar
 
@@ -88,6 +89,18 @@ volume: volume, mute and limit of a room, or the volume of a group
   unmute <room>                            unmute a room
   limit <room> <limit>                     set a room's maximum volume, written as a volume
 
+sound: how a room sounds: tone, night mode, speech, the sub and the A/V trim
+  get <room>                         a room's sound settings now
+  set <room> (<setting> <value>)...  bass, treble (-10 to 10), loudness, night, speech (on, off), tv-upmix (off, ambient)
+  reset <room>                       put what 'sound set' changes back to the defaults: flat, loudness on
+  sub <room> (<setting> <value>)...  crossover (40 to 200 Hz), level (-12.00 to 6.00 dB), polarity (normal, inverted)
+  av-trim <room> <ms>                play TV sound later, or earlier when negative: -100 to 200 ms, 0 for none
+
+bonds: bonded sets: a room's speakers, each playing one channel
+  list                             every room's bonded set
+  set <room> <endpoint>:<role>...  bond a room's endpoints, replacing its set; roles: FL FR FC LFE SL SR BL BR
+  clear <room>                     dissolve a room's bonded set
+
 inputs: the line inputs endpoints offer
   list                         every input offered now, and the groups playing it
   select <input> <target>      play an input (<endpoint>/<input>) in a room or a group
@@ -101,6 +114,22 @@ alarms: the alarms: set, stop, snooze and delete them
   stop <id>                                                  stop an alarm that is ringing, and clear its snooze
   snooze <id> [<minutes>]                                    snooze a ringing alarm, 1 to 1440 minutes; default 9
   delete <id>                                                delete an alarm
+
+sleep: sleep timers: a room or a group goes quiet after some minutes
+  list                    every sleep timer and the time left
+  set <target> <minutes>  start a timer, or replace the target's, 1 to 720 minutes
+  cancel <target>         cancel a target's timer
+
+quiet: quiet hours: weekly windows that cap a room's volume
+  list                                          every window, and if it caps its room now
+  set <room> (<days> <start>-<end> <limit>)...  replace a room's windows
+  clear <room>                                  remove a room's windows
+  off <room>                                    switch a room's quiet hours off and keep its windows
+  on <room>                                     switch a room's quiet hours on again
+
+announcements: short clips played over a room's or a group's music
+  list                                     the announcements playing and the last that ended, and how
+  play <target> <url> [--volume <volume>]  play a clip from an origin the server allows (its --announce-origin)
 
 sources: the stored sources an alarm can play (stored:<id>)
   list                              every stored source: kind, name, value
@@ -142,6 +171,7 @@ flags:
   --ramp <seconds>      alarms set: seconds from silence to the volume, 0 to 600; default 30
   --duration <minutes>  alarms set: minutes it plays, 0 to 720, 0 until stopped; default 60
   --off                 alarms set: keep the alarm but do not let it ring
+  --volume <volume>     announcements play: the volume for the clip; default: the rooms' own
 
 exit codes:
   0  ok: the command was applied, or the state was read and printed
@@ -209,6 +239,47 @@ thousandths, -1000 to 1000. A volume above a room's limit is not an error: the s
 and the line printed is what the room has now. Mute and limit are per room; the catalog has no
 group mute.
 
+### sound
+
+| Command | Sends | `--json` prints |
+|---|---|---|
+| `sound get <room>` | (reads) | that room's object from `zones` |
+| `sound set <room> (<setting> <value>)...` | `sound` | the state message |
+| `sound reset <room>` | `sound` with every setting at its default | the state message |
+| `sound sub <room> (<setting> <value>)...` | `bass_management` | the state message |
+| `sound av-trim <room> <ms>` | `av_trim` | the state message |
+
+`sound set` and `sound sub` change the settings the line names and leave the others alone:
+`chorusctl sound set living bass 3 night on`.
+
+| Verb | Setting | Values |
+|---|---|---|
+| `sound set` | `bass`, `treble` | whole dB, -10 to 10 |
+| `sound set` | `loudness`, `night`, `speech` | `on` or `off` |
+| `sound set` | `tv-upmix`: what a theater set's surrounds play from a stereo stream | `off` or `ambient` |
+| `sound sub` | `crossover` | whole Hz, 40 to 200 |
+| `sound sub` | `level` | dB, -12.00 to 6.00, at most two decimals |
+| `sound sub` | `polarity` | `normal` or `inverted` |
+
+`sound reset` is flat tone, loudness on and the rest off; it leaves the sub and the A/V trim
+alone. The sub's settings are kept in a room whose bonded set has no `LFE` member and take effect
+when it gets one; `sound get` says when there is none. The A/V trim moves a room's TV sound later
+(positive) or earlier, -100 to 200 ms, and `0` clears it. Room correction (`room_eq`) has no verb:
+its filters come from a measurement, which the app makes.
+
+### bonds
+
+| Command | Sends | `--json` prints |
+|---|---|---|
+| `bonds list` | (reads) | `[{"id":...,"bond":[...]}]`, one object a room, `bond` empty for none |
+| `bonds set <room> <endpoint>:<role>...` | `bond` | the state message |
+| `bonds clear <room>` | `unbond` | the state message |
+
+A bonded set is a room's own wired endpoints, each playing one channel:
+`chorusctl bonds set living endpoint-a:FL endpoint-b:FR endpoint-c:LFE`. `bonds set` replaces the
+whole set. The server refuses a set that is not a layout it has, naming the layouts, and an
+endpoint that is not the room's or not wired. Clearing a room with no set is not an error.
+
 ### inputs
 
 | Command | Sends | `--json` prints |
@@ -255,6 +326,54 @@ minutes (ADR 0281). The server answers a snooze before its schedule has recorded
 prints no list and its `--json` state does not show the snooze yet; `alarms list` a moment later
 does. Stopping or snoozing an alarm that is not ringing is not an error; an id no alarm has is the
 server's refusal (exit 3).
+
+### sleep
+
+| Command | Sends | `--json` prints |
+|---|---|---|
+| `sleep list` | (reads) | the state's `sleep` array (empty when none) |
+| `sleep set <target> <minutes>` | `sleep` | the state message |
+| `sleep cancel <target>` | `sleep` with `minutes` 0 | the state message |
+
+A target is a room or a group that exists now, and has one timer: setting it again replaces it.
+`sleep list` shows the minutes asked for and the minutes left, rounded up. Cancelling a target
+with no timer is not an error.
+
+### quiet
+
+| Command | Sends | `--json` prints |
+|---|---|---|
+| `quiet list` | (reads) | `[{"id":...,"quiet":[...],"quiet_enabled":...}]`, one object a room |
+| `quiet set <room> (<days> <start>-<end> <limit>)...` | `quiet_hours` | the state message |
+| `quiet clear <room>` | `quiet_hours` with no windows | the state message |
+| `quiet off <room>` | `quiet_hours_enabled` (`enabled` false) | the state message |
+| `quiet on <room>` | `quiet_hours_enabled` (`enabled` true) | the state message |
+
+A window caps the room's volume at its limit every week between its times. The days it starts on
+are names in week order (`mon,wed,fri`) or `daily`, the times are `HH:MM` in the server's time
+zone, and one that ends before it starts runs past midnight. `quiet set` replaces every window the
+room had, so a room with two is written with both:
+`chorusctl quiet set bedroom mon,tue,wed,thu,fri 22:00-07:00 0.250 sat,sun 13:00-15:00 0.400`.
+A room has at most 8.
+
+`quiet off` keeps the windows and lets none of them cap the room until `quiet on`. `quiet set` and
+`quiet clear` do not change that switch. `quiet list` says of each window that it is `active`
+(capping the room now), `on` or `off`.
+
+### announcements
+
+| Command | Sends | `--json` prints |
+|---|---|---|
+| `announcements list` | (reads) | the state's `announcements` array (empty when none) |
+| `announcements play <target> <url> [--volume <volume>]` | `announce` | the state message, with `announcement`, this one's number |
+
+`announcements play` plays a clip over what a room, a saved group or a live group is playing, and
+the music comes back after it. The server plays a URL only from an origin it was started with
+(`--announce-origin`) and refuses any other, naming the ones it has. `--volume` is for the clip
+alone; the rooms get their own volume back. The server answers before it has fetched the clip, so
+`announcements list` is where a failure shows: `playing`, `finished`, `failed` or `displaced`, and
+the reason, for those playing and the last eight that ended. The catalog has no command that stops
+one.
 
 ### sources
 
@@ -378,7 +497,7 @@ none) and `status` is the HTTP status it answered with.
 - 3 is any answer that is the catalog's `error` or `refused`, whatever its HTTP status: a command
   the state refuses (400), a catalog version the server does not implement (426), a busy server
   (503). Nothing was applied.
-- 4 is only for the read verbs that name one thing (`rooms show`, `volume get`,
+- 4 is only for the read verbs that name one thing (`rooms show`, `volume get`, `sound get`,
   `endpoints show`): the server answered and its state has no such room, group, speaker or
   endpoint. A mutating verb that names something unknown is the server's refusal, exit 3.
 
@@ -390,8 +509,8 @@ none) and `status` is the HTTP status it answered with.
 - `crates/ctl/tests/output.rs`: the listings and the `--json` output, from the state vectors.
 - `crates/ctl/tests/exit_codes.rs`: each exit code, against an in-process fake server on loopback
   replaying the vectors' bytes.
-- `crates/server/tests/chorusctl.rs`: the real `chorus-server` binary driven through all eight
-  nouns; `crates/server/tests/soloist_receivers.rs` drives the `soloist` verbs against real
+- `crates/server/tests/chorusctl.rs`: the real `chorus-server` binary driven through eight
+  of the nouns; `crates/server/tests/soloist_receivers.rs` drives the `soloist` verbs against real
   receiver supervisors and the fake Soloist.
 
 ```sh

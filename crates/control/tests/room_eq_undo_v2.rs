@@ -7,11 +7,15 @@
 //! only switches the correction on or off keeps the undo as it is. The state
 //! says whether there is one, and the state file carries it (format 10).
 
+mod common;
+
 use chorus_control::catalog::decode_command;
 use chorus_control::json::{self, Value};
 use chorus_control::persist::{load, render, STATE_FORMAT};
 use chorus_control::sound::RoomEq;
 use chorus_control::zones::{Zone, Zones};
+
+use common::apply;
 
 const FIRST: &str = r#"[{"freq_hz":42,"gain_db":-6.00,"q":4.500}]"#;
 const SECOND: &str =
@@ -22,13 +26,6 @@ fn house() -> Zones {
     zones.add(Zone::new("living")).unwrap();
     zones.add(Zone::new("kitchen")).unwrap();
     zones
-}
-
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
 }
 
 fn refused(zones: &mut Zones, text: &str) -> String {

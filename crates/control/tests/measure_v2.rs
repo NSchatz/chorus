@@ -8,35 +8,19 @@
 //! `tests/catalog_v2.rs`; the real server is
 //! `crates/server/tests/measure_sweep.rs`.
 
+mod common;
+
 use chorus_control::catalog::{decode_command, decode_message, Command, Volume};
 use chorus_control::rooms::{CivilTime, ClockTime, Source};
 use chorus_control::zones::{MeasurementState, Zone, Zones};
+
+use common::{apply, refused};
 
 /// The lengths a server plays: the lead silence, the sweep, the tail.
 const LENGTHS: (u64, u64, u64) = (500, 5_000, 1_000);
 
 fn v(thousandths: i64) -> Volume {
     Volume::from_thousandths(thousandths).unwrap()
-}
-
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
-}
-
-fn refused(zones: &mut Zones, text: &str, field: &str) -> String {
-    let before = zones.encode_state();
-    let refusal = match decode_command(text) {
-        Err(r) => r,
-        Ok(command) => zones
-            .apply(&command)
-            .expect_err(&format!("'{}' has to be refused", text)),
-    };
-    assert_eq!(refusal.field, field, "{}: {}", text, refusal);
-    assert_eq!(zones.encode_state(), before, "'{}' moved the state", text);
-    refusal.detail
 }
 
 fn sweep(zone: &str) -> String {

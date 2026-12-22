@@ -89,8 +89,6 @@ typedef enum {
     CHORUS_INPUT_COUNT
 } chorus_control_input_t;
 
-const char *chorus_control_input_name(chorus_control_input_t input);
-
 typedef enum {
     CHORUS_LED_NONE = 0,
     /* A status LED a listener sees (compact, subwoofer, streaming amp). */

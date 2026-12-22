@@ -1,0 +1,25 @@
+[package]
+name = "chorus-schedule-runtime"
+description = "the chorus schedule runtime: alarms, sleep timers, quiet hours and line-in autoplay over the room model, driven by time the caller passes in; reads no clock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# The room model the runtime changes, through its own hooks and commands.
+chorus-control = { path = "../control" }
+# The wire's word for a line-in's kind, translated to the room model's.
+chorus-protocol = { path = "../protocol" }
+# Civil time from TZif, the due query, ramps, sleep timers and the chime names.
+chorus-schedule = { path = "../schedule" }
+
+[dev-dependencies]
+# tests/schedule_runtime.rs holds the schedule runtime to reading no clock with
+# the audio-path check's own settable-clock vocabulary, as the schedule crate's
+# no-clock test does, rather than a second word list that could drift.
+chorus-audio-path = { path = "../audio-path" }
+
+[lints]
+workspace = true

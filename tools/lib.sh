@@ -38,11 +38,13 @@ missing_prerequisite() {
     exit 3
 }
 
+# build_once [<cargo target options>]: the workspace built, every target of it unless a caller that
+# runs only the programs says --bins.
 build_once() {
     if [ "${CHORUS_SKIP_BUILD:-0}" = "1" ]; then
         return
     fi
-    (cd "$REPO_ROOT" && cargo build --quiet --workspace --all-targets)
+    (cd "$REPO_ROOT" && cargo build --quiet --workspace "${@:---all-targets}")
 }
 
 # A value from config/verification.conf.
@@ -222,25 +224,6 @@ require_rtprio() {
             "$criterion" \
             "a granted rtprio ceiling above zero; RLIMIT_RTPRIO reads ${ceiling:-0} here" \
             "run in a container started with 'docker run --ulimit rtprio=<n>', as deploy/run-server.sh does"
-    fi
-}
-
-# Refuse to continue unless the host allows locking as much memory as the
-# server asks for.
-require_memlock() {
-    local criterion="$1"
-    local wanted_bytes="$2"
-    local limit_kb
-    limit_kb="$(ulimit -l 2>/dev/null || printf '0')"
-    if [ "$limit_kb" = "unlimited" ]; then
-        return
-    fi
-    local limit_bytes=$(( ${limit_kb:-0} * 1024 ))
-    if [ "$limit_bytes" -lt "$wanted_bytes" ]; then
-        missing_prerequisite \
-            "$criterion" \
-            "a locked-memory limit of at least $wanted_bytes bytes; RLIMIT_MEMLOCK reads $limit_bytes bytes here" \
-            "run in a container started with 'docker run --ulimit memlock=<bytes>', as deploy/run-server.sh does"
     fi
 }
 

@@ -41,7 +41,7 @@ None of them is a dependency.
 
 chorus is one server and many speakers on a home network:
 
-- **chorus-server** runs in a Docker Compose container with host networking on a bare-metal
+- **chorus-server** is built to run in a Docker Compose container with host networking on a bare-metal
   Debian 13 homelab host. It is the timeline authority, the time-sync master, the room model and
   the control plane.
 - **Speakers run chorus's own code.** ESP32-S3 smart speakers drive a TAS5825M class-D amplifier
@@ -397,7 +397,7 @@ Hardware results come back as schema-checked reports on `bench/*` branches
 ```
 BRIEF.md                     the guiding document: goals, targets, guardrails, design areas, roadmap
 CLAUDE.md                    the must-knows for the agents that build chorus (in full: docs/working-agreement.md)
-crates/                      26 Rust crates: the server, the Linux client, chorusctl, the pure cores
+crates/                      27 Rust crates: the server, the Linux client, chorusctl, the pure cores
 firmware/                    the ESP32-S3 endpoint in C (ESP-IDF v6.1) and its host test suites
 web/                         the app (Lit 3, esbuild); its build output, dist/, is committed
 integrations/homeassistant/  the Home Assistant custom integration and its test harness
@@ -428,6 +428,7 @@ docs/                        contracts, guides, decisions, measurements, proposa
 | `discovery` | multicast DNS and DNS-SD, hand-written |
 | `dsp` | filters, crossovers, delay, limiter, compressor, loudness, speech, bass management, room-correction fitting, the visualizer, the announcement mixer |
 | `schedule` | civil time from TZif, weekly windows, alarms, sleep timers, ramps and generated chimes; reads no clock |
+| `schedule-runtime` | alarms, sleep timers, quiet hours and line-in autoplay run over the room model, on time passed in; reads no clock |
 | `controls` | one model of a speaker's buttons, LED and microphone gate (the twin of `firmware/src/controls.c`) |
 | `upnp` | the UPnP AV and OpenHome renderer protocol, written from the specifications |
 | `soloist` | the Soloist receiver protocol, API model and pool |
@@ -617,8 +618,8 @@ on a real device.
   - every capability dropped;
   - a health check on the control plane.
 
-  The homelab deploy is a PR in the owner's homelab repository, which the owner merges and
-  applies. [`deploy/README.md`](deploy/README.md) has the files, the identity directory and the
+  No production host runs it today. A homelab deploy is a PR in the owner's homelab repository,
+  which the owner merges and applies. [`deploy/README.md`](deploy/README.md) has the files, the identity directory and the
   log lines.
 - **Linux endpoints** install the `chorus-endpoint` `.deb`, built by `make endpoint-packages`
   (cross-built for arm64 and amd64 at glibc 2.36). It runs `chorus-client` under a hardened

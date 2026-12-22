@@ -149,4 +149,6 @@ envelope offered alternatives (`join`/`leave`, `select`, `list` and `status` as 
   `CHORUS_SERVER` set to their own control port, and `make image` runs `chorusctl rooms list`
   against the unpacked server. A release artifact is still open.)
 - The catalog's remaining commands as nouns (`alarms`, `sound`, `bonds`), and a `watch` verb over
-  the event stream, when a goal asks for them. (2026-12-22: `alarms` landed in #288.)
+  the event stream, when a goal asks for them. (2026-12-22: `alarms` landed in #288,
+  then `sound` (with bass management and the A/V trim), `bonds`, `sleep`, `quiet` and
+  `announcements`. Autoplay, room correction and voice have no noun.)

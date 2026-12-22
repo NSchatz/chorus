@@ -158,7 +158,7 @@ impl Input {
         1u32 << self.index()
     }
 
-    /// The input's name, as `chorus_control_input_name` gives it.
+    /// The input's name.
     pub fn name(self) -> &'static str {
         match self {
             Input::PlayPause => "play-pause",

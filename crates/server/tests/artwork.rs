@@ -32,7 +32,7 @@ use chorus_server::artwork::{self, Artwork, Bounds};
 use chorus_server::control::{ControlPlane, ControlState};
 use chorus_server::mediaplayer::fetch_policy;
 
-/// `crates/server/src/control.rs::CONTENT_SECURITY_POLICY`, written out a
+/// `crates/server/src/control/http.rs::CONTENT_SECURITY_POLICY`, written out a
 /// second time on purpose: serving artwork must not have changed one byte of
 /// it, and a check that read the constant could not tell.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \

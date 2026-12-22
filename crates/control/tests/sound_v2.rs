@@ -7,33 +7,16 @@
 //! The wire vectors are `catalog_v2.rs`'s, discovered under
 //! `fixtures/control/v2/`; this file holds the room model's rules.
 
-use chorus_control::catalog::{decode_command, Volume};
+mod common;
+
+use chorus_control::catalog::Volume;
 use chorus_control::json::{self, Value};
 use chorus_control::persist::{load, render, STATE_FORMAT};
 use chorus_control::sound::{Polarity, SoundSettings};
 use chorus_control::zones::{Zone, Zones};
 use chorus_control::{ROOM_EQ_FREQ_HZ, ROOM_EQ_GAIN_CDB, ROOM_EQ_MAX_FILTERS, ROOM_EQ_Q_MILLI};
 
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
-}
-
-/// Offer `text`, require a refusal naming `field`, and the state unchanged.
-fn refused(zones: &mut Zones, text: &str, field: &str) -> String {
-    let before = zones.encode_state();
-    let refusal = match decode_command(text) {
-        Err(r) => r,
-        Ok(command) => zones
-            .apply(&command)
-            .expect_err(&format!("'{}' has to be refused", text)),
-    };
-    assert_eq!(refusal.field, field, "{}: {}", text, refusal);
-    assert_eq!(zones.encode_state(), before, "'{}' moved the state", text);
-    refusal.detail
-}
+use common::{apply, refused, zone_state};
 
 /// Two rooms; the living room has a wired 2.1 set.
 fn house() -> Zones {
@@ -50,18 +33,6 @@ fn house() -> Zones {
         );
     }
     zones
-}
-
-fn zone_state(zones: &Zones, id: &str) -> Value {
-    let state = json::parse(&zones.encode_state()).unwrap();
-    match state.get("zones") {
-        Some(Value::Arr(items)) => items
-            .iter()
-            .find(|z| z.get("id").and_then(Value::as_str) == Some(id))
-            .cloned()
-            .expect("the room is in the state"),
-        _ => panic!("no zones"),
-    }
 }
 
 #[test]

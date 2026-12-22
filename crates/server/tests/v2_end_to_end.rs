@@ -13,10 +13,10 @@
 
 mod common;
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,6 +32,7 @@ use chorus_client_linux::{Counters, ZoneWatch};
 use chorus_protocol::v2::adoption::PinStore;
 use chorus_protocol::v2::noise::{fingerprint, Keypair};
 use chorus_protocol::{encode, Message, TimeSync};
+use common::RunningServer;
 
 const RATE_HZ: u32 = 48_000;
 const FRAME_LEN: usize = 4; // stereo pcm_s16le
@@ -50,11 +51,6 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    listener.local_addr().unwrap().port()
-}
-
 /// Bytes nothing else produces: a linear congruential sequence, so any
 /// 64-byte window of it is found only where it was put.
 fn known_pcm(len: usize) -> Vec<u8> {
@@ -67,84 +63,6 @@ fn known_pcm(len: usize) -> Vec<u8> {
         .collect()
 }
 
-struct Server {
-    child: Child,
-    lines: mpsc::Receiver<String>,
-    seen: Vec<String>,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if thread::panicking() {
-            while let Ok(line) = self.lines.recv_timeout(Duration::from_millis(200)) {
-                self.seen.push(line);
-            }
-            eprintln!("the server said:\n{}", self.seen.join("\n"));
-        }
-    }
-}
-
-impl Server {
-    fn start(port: u16, extra: &[&str]) -> Server {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_chorus-server"))
-            .args([
-                "--listen",
-                &format!("127.0.0.1:{}", port),
-                "--allow-non-realtime",
-                "--allow-unlocked-memory",
-            ])
-            .args(extra)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the server binary runs");
-        let (tx, lines) = mpsc::channel();
-        for pipe in [
-            Box::new(child.stdout.take().unwrap()) as Box<dyn Read + Send>,
-            Box::new(child.stderr.take().unwrap()),
-        ] {
-            let tx = tx.clone();
-            thread::spawn(move || {
-                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                    if tx.send(line).is_err() {
-                        return;
-                    }
-                }
-            });
-        }
-        let mut server = Server {
-            child,
-            lines,
-            seen: Vec::new(),
-        };
-        server.wait_for("listening on=");
-        server
-    }
-
-    /// Wait for a line containing `what`, and give it back.
-    fn wait_for(&mut self, what: &str) -> String {
-        if let Some(line) = self.seen.iter().find(|l| l.contains(what)) {
-            return line.clone();
-        }
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < deadline {
-            if let Ok(line) = self.lines.recv_timeout(Duration::from_millis(200)) {
-                self.seen.push(line.clone());
-                if line.contains(what) {
-                    return line;
-                }
-            }
-        }
-        panic!(
-            "the server never said {:?}; it said:\n{}",
-            what,
-            self.seen.join("\n")
-        );
-    }
-}
-
 /// A TCP proxy that forwards one connection and keeps every byte it carried,
 /// each direction on its own.
 struct Proxy {
@@ -155,7 +73,8 @@ struct Proxy {
 }
 
 impl Proxy {
-    fn start(server_port: u16) -> Proxy {
+    fn start(server: &str) -> Proxy {
+        let server = server.to_string();
         let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
         let port = listener.local_addr().unwrap().port();
         let up = Arc::new(Mutex::new(Vec::new()));
@@ -166,8 +85,7 @@ impl Proxy {
             let down = Arc::clone(&down);
             thread::spawn(move || {
                 let (client, _) = listener.accept().expect("the client connects");
-                let server =
-                    TcpStream::connect(("127.0.0.1", server_port)).expect("the server listens");
+                let server = TcpStream::connect(&server).expect("the server listens");
                 let pump = |mut from: TcpStream, mut to: TcpStream, keep: Arc<Mutex<Vec<u8>>>| {
                     thread::spawn(move || {
                         let mut buf = vec![0u8; 65_536];
@@ -340,17 +258,11 @@ fn encryption_on_the_real_server_and_the_linux_client_stream_pcm_end_to_end_as_s
     let source = dir.join("known.pcm");
     std::fs::write(&source, &pcm).unwrap();
 
-    let port = free_port();
-    let mut server = Server::start(
-        port,
-        &[
-            "--source",
-            source.to_str().unwrap(),
-            "--identity-dir",
-            dir.join("identity").to_str().unwrap(),
-        ],
+    let mut server = RunningServer::start_without_control(
+        &["--identity-dir", dir.join("identity").to_str().unwrap()],
+        &["--source", source.to_str().unwrap()],
     );
-    let proxy = Proxy::start(port);
+    let proxy = Proxy::start(&server.audio);
 
     // The client, exactly as chorus-client opens its session.
     let endpoint_id = common::fresh_id("e2e-endpoint");
@@ -552,17 +464,9 @@ fn a_5_1_stream_from_the_real_server_plays_through_an_output_map_onto_8_channels
     let source = dir.join("known-5-1.pcm");
     std::fs::write(&source, &pcm).unwrap();
 
-    let port = free_port();
-    let _server = Server::start(
-        port,
-        &[
-            "--source",
-            source.to_str().unwrap(),
-            "--channels",
-            "6",
-            "--identity-dir",
-            dir.join("identity").to_str().unwrap(),
-        ],
+    let server = RunningServer::start_without_control(
+        &["--identity-dir", dir.join("identity").to_str().unwrap()],
+        &["--source", source.to_str().unwrap(), "--channels", "6"],
     );
 
     // The device's order: ALSA surround51 (FL FR RL RR FC LFE), then a stereo
@@ -580,7 +484,7 @@ fn a_5_1_stream_from_the_real_server_plays_through_an_output_map_onto_8_channels
     };
     config.validate().unwrap();
     assert_eq!(session::capabilities(&config).max_channels, 6);
-    let stream = TcpStream::connect(("127.0.0.1", port)).expect("the server listens");
+    let stream = TcpStream::connect(&server.audio).expect("the server listens");
     stream
         .set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
@@ -676,19 +580,13 @@ fn an_endpoint_whose_key_changed_is_refused_and_surfaced_by_the_server() {
     std::fs::write(&pin_path, pins.to_text()).unwrap();
     let before = std::fs::read(&pin_path).unwrap();
 
-    let port = free_port();
-    let mut server = Server::start(
-        port,
-        &[
-            "--source",
-            "tone",
-            "--identity-dir",
-            identity.to_str().unwrap(),
-        ],
+    let mut server = RunningServer::start_without_control(
+        &["--identity-dir", identity.to_str().unwrap()],
+        &["--source", "tone"],
     );
 
     let mut me = EndpointIdentity::from_secret(endpoint_id, [0x42; 32]).unwrap();
-    let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let stream = TcpStream::connect(&server.audio).unwrap();
     let refusal = match session::open(stream, &mut me, &ClientConfig::default()) {
         Err(e) => e,
         Ok(_) => panic!("a changed key was admitted"),
@@ -735,9 +633,9 @@ fn fixture_frame(stem: &str) -> Vec<u8> {
 
 #[test]
 fn a_v1_client_is_refused_with_the_committed_frame_and_the_server_names_protocol_v1() {
-    let port = free_port();
-    let mut server = Server::start(port, &["--source", "tone", "--ephemeral-identity"]);
-    let mut v1 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut server =
+        RunningServer::start_without_control(&["--ephemeral-identity"], &["--source", "tone"]);
+    let mut v1 = TcpStream::connect(&server.audio).unwrap();
     v1.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let request = encode(&Message::TimeSync(TimeSync {
         t0_ns: 1,
@@ -783,15 +681,13 @@ fn a_server_started_with_no_identity_is_refused_by_name() {
 fn a_slow_handshake_holds_a_slot_not_the_acceptor() {
     // One silent peer that never sends handshake_init, then a real session:
     // the second is served while the first is still being waited on.
-    let port = free_port();
-    let mut server = Server::start(
-        port,
+    let mut server = RunningServer::start_without_control(
+        &["--ephemeral-identity"],
         &[
             "--source",
             "tone",
             "--tone-ms",
             "200",
-            "--ephemeral-identity",
             "--max-clients",
             "2",
             // Keep serving after the stream, so the silent peer's handshake
@@ -799,9 +695,9 @@ fn a_slow_handshake_holds_a_slot_not_the_acceptor() {
             "--serve-forever",
         ],
     );
-    let silent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let silent = TcpStream::connect(&server.audio).unwrap();
     let started = Instant::now();
-    let mut client = common::v2_client(("127.0.0.1", port), Duration::from_secs(5));
+    let mut client = common::v2_client(&server.audio, Duration::from_secs(5));
     assert!(
         started.elapsed() < Duration::from_millis(1_500),
         "the session waited on the silent peer's handshake: {:?}",

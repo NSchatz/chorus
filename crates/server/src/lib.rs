@@ -24,7 +24,7 @@
 //! group holds which slot before a change commits, and [`conductor`] carries
 //! every change to the sessions it concerns (`room_volume`,
 //! `controller_state`, routing). The conductor also runs the
-//! [`schedule_runtime`] (alarms, sleep timers, quiet hours, line-in autoplay)
+//! [`chorus_schedule_runtime`] (alarms, sleep timers, quiet hours, line-in autoplay)
 //! on the civil and monotonic clocks, the only place this server reads the
 //! civil one; a slot can play a generated chime or an endpoint's line-in,
 //! which [`linein`] accepts from the endpoint's session and the slot plays
@@ -91,7 +91,6 @@ pub mod playersessions;
 pub mod probe_media;
 pub mod roomfit;
 pub mod router;
-pub mod schedule_runtime;
 pub mod serve;
 pub mod session;
 pub mod slot_table;
@@ -100,7 +99,10 @@ pub mod soloist;
 pub mod soloistport;
 pub mod soloistreader;
 pub mod source;
+pub mod startup;
+pub mod status;
 pub mod stream;
+pub mod supervise;
 pub mod sweep;
 pub mod targets;
 pub mod tvrelay;

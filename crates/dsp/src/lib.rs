@@ -133,8 +133,3 @@ pub const MAX_RATE_HZ: u32 = 384_000;
 pub fn db_to_gain(db: f64) -> f64 {
     10f64.powf(db / 20.0)
 }
-
-/// A linear amplitude factor to decibels, in `f64` (design time).
-pub fn gain_to_db(gain: f64) -> f64 {
-    20.0 * gain.log10()
-}

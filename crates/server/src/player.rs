@@ -70,13 +70,6 @@ impl PlayerDriver for IdleDriver {
     }
 }
 
-/// One [`IdleDriver`] per player.
-pub fn idle_drivers(players: usize) -> Vec<Box<dyn PlayerDriver>> {
-    (0..players)
-        .map(|_| Box::new(IdleDriver) as Box<dyn PlayerDriver>)
-        .collect()
-}
-
 /// The id of player `index`, which a group's source names as `player:<id>`.
 pub fn player_id(index: usize) -> String {
     format!("p{}", index)

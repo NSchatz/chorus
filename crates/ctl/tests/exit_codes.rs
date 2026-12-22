@@ -285,6 +285,47 @@ fn refused_is_3_for_every_refusal_the_server_writes() {
 }
 
 #[test]
+fn a_refused_setting_prints_the_servers_words_and_the_field_it_names() {
+    for (name, args) in [
+        ("v2/error-sound-unknown-zone", "sound set attic bass 1"),
+        (
+            "v2/error-bond-layout",
+            "bonds set living endpoint-a:FL endpoint-b:FR endpoint-c:SL endpoint-d:SR",
+        ),
+        ("v2/error-sleep-minutes", "sleep set bedroom 720"),
+        (
+            "v2/error-quiet-window-ambiguous",
+            "quiet set bedroom daily 22:00-07:00 0.250",
+        ),
+        (
+            "v2/error-announce-no-origin",
+            "announcements play kitchen http://ha.example:8123/a.mp3",
+        ),
+    ] {
+        let refusal = vector(name);
+        let fake = Fake::answering(&[("400 Bad Request", &refusal)]);
+        let args: Vec<&str> = args.split(' ').collect();
+        let outcome = ctl(&fake.address, &args);
+        assert_eq!(outcome.code, EXIT_REFUSED, "{}: {}", name, outcome.stderr);
+        assert_eq!(outcome.stdout, "", "{}", name);
+        let said = chorus_control::json::parse(&refusal).expect("the vector is JSON");
+        let member = |key: &str| said.get(key).and_then(|v| v.as_str()).expect("a string");
+        assert_eq!(
+            outcome.stderr,
+            format!(
+                "chorusctl: refused: {}\n  the server answered HTTP 400 naming the field '{}'; \
+                 nothing was applied\n",
+                member("detail"),
+                member("field")
+            ),
+            "{}",
+            name
+        );
+        fake.requests();
+    }
+}
+
+#[test]
 fn not_found_is_4_for_a_read_of_something_the_state_lacks() {
     let state = vector("v2/state-rich");
     for (args, says) in [
@@ -295,6 +336,10 @@ fn not_found_is_4_for_a_read_of_something_the_state_lacks() {
         (
             vec!["volume", "get", "--group", "upstairs"],
             "there is no group 'upstairs' now; the groups are downstairs, live-1",
+        ),
+        (
+            vec!["sound", "get", "attic"],
+            "there is no room 'attic'; the rooms are living, kitchen, study, bedroom",
         ),
         (
             vec!["endpoints", "show", "endpoint-z"],

@@ -47,7 +47,8 @@ folded header lines and bare line feeds, skips interim (1xx) responses, and fram
 as RFC 9112 section 6.3 says: chunked, else `Content-Length`, else until the connection
 closes. Nothing buffers a body: the reader's pace is the pace, behind one 16 KiB socket buffer.
 A body that ends before its length or inside a chunk is an error (`UnexpectedEof`), never a
-quiet end.
+quiet end. After an error that leaves a line between two chunks half read, every later read is
+an error too: the rest of that line could pass for a chunk size.
 
 Why written here (BRIEF 3.2: build what is small and instructive, vendor what is large and
 undifferentiated): the part of HTTP a media fetch needs is small (the client is about 500
@@ -118,9 +119,9 @@ everywhere: it fails closed. Loopback always counts as this machine.
 
 `Policy` carries the bounds; `Policy::default()` is the production policy with no ports
 named. Its values are ASSUMED, not measured: 5 redirects, 10 s to connect, 15 s per socket
-read or write and for a whole response head, 32 KiB of response headers. The server (track
-R) names its own listeners in `denied_ports_on_self`. Tests set `allow_loopback`; nothing
-else does.
+read or write, for a whole response head and for a whole trailer section, 32 KiB of
+response headers. The server (track R) names its own listeners in `denied_ports_on_self`.
+Tests set `allow_loopback`; nothing else does.
 
 ### 3. HTTPS is rustls 0.23.45 with the ring provider; the roots are a PEM bundle on disk
 
@@ -245,6 +246,7 @@ with the same words, carried inside the `io::Error` (`FetchError::in_io`).
 | Socket read and write | 15 s | `Policy::default` | ASSUMED |
 | A whole TLS handshake | the read timeout | `http.rs` | ASSUMED; stops a server that drips a record, which is many socket reads |
 | A whole response head | the read timeout, counted from the end of the connect or handshake | `http.rs` | ASSUMED; stops a server that drips headers, or a TLS record that holds them |
+| A whole trailer section | the read timeout, counted from the chunk of size 0 | `http.rs` | ASSUMED; stops a server that drips trailers. Past it the body has ended without an error: every chunk had arrived, and trailers are dropped anyway |
 | Response headers | 32 KiB | `Policy::default` | ASSUMED |
 | URL length | 4096 bytes | `url.rs` | ASSUMED |
 | Chunk-size line, trailers | 256 bytes, 8 KiB | `http.rs` | ASSUMED |

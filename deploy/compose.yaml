@@ -1,8 +1,8 @@
 # chorus-server under Docker Compose: the same contract as deploy/run-server.sh
-# (R14, decided 2026-09-29 by the owner, K24, K34). The homelab's stack is a
-# copy of this file in the homelab repo's own conventions, opened there as a PR
-# the owner merges and applies (K28); this file is the reference and is what a
-# host other than the homelab runs.
+# (R14, decided 2026-09-29 by the owner, K24, K34). This file is the reference,
+# and what a host runs as it is; a homelab stack would be a copy of it in the
+# homelab repo's own conventions, a PR there that the owner merges and applies
+# (K28). There is none today.
 #
 #   CHORUS_IMAGE=<ref> docker compose -f deploy/compose.yaml up -d
 #
