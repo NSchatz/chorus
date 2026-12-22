@@ -273,6 +273,11 @@ tools/gate.sh|
 firmware/src/amp.c|
 .github/workflows/ci.yml|
 TABLE
+    # A base git cannot read is a failure, not a change that touches nothing.
+    if short="$(bash "$dir/repo/tools/changed.sh" --rust no-such-commit 2> /dev/null)"; then
+        fail "${FUNCNAME[0]}" "--rust passed on a base that does not exist, printing '$short'"
+        bad=1
+    fi
     rm -rf "$dir"
     [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
 }
