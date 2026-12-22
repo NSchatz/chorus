@@ -2,9 +2,13 @@
 # What a change touches, for the changed-only gate (`make gate-changed`, tools/gate.sh changed):
 # the files that differ from BASE (committed, staged, unstaged and untracked), mapped to what
 # has to be checked. Prints one line per area:
-#   crate <package> <lib|bin>  a workspace crate the change touches, or one that depends on such
-#                              a crate (any dependency kind, from `cargo metadata`); `lib` when
-#                              it has a library target (and so documentation tests)
+#   crate <package> <lib|bin>  a workspace crate the change touches, one that depends on such a
+#                              crate through normal or build dependencies, however far, or one
+#                              whose tests use any of those (a dev-dependency, from
+#                              `cargo metadata`); `lib` when it has a library target (and so
+#                              documentation tests). A dev-dependency is not followed further:
+#                              it reaches its own package's tests and nothing that uses the
+#                              package
 #   web | ha | firmware        the app (web/, which also touches chorus-server, the crate that
 #                              embeds web/dist), the Home Assistant integration (integrations/),
 #                              the ESP32-S3 endpoint (firmware/)
@@ -141,16 +145,18 @@ def rel(p):
 touched = set(os.environ["CHANGED_DIRS"].split())
 want = set(pkgs) if os.environ["CHANGED_ALL"] == "1" else {n for n, p in pkgs.items() if rel(p) in touched}
 users = {n: set() for n in pkgs}
+testers = {n: set() for n in pkgs}
 for n, p in pkgs.items():
     for d in p["dependencies"]:
         if d["name"] in pkgs:
-            users[d["name"]].add(n)
+            (testers if d["kind"] == "dev" else users)[d["name"]].add(n)
 todo = list(want)
 while todo:
     for u in users[todo.pop()]:
         if u not in want:
             want.add(u)
             todo.append(u)
+want |= {t for n in want for t in testers[n]}
 for n in sorted(want):
     lib = any("lib" in t["kind"] or "rlib" in t["kind"] for t in pkgs[n]["targets"])
     print("crate", n, "lib" if lib else "bin")

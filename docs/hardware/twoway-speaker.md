@@ -6,6 +6,12 @@ version: 2
   number here is a datasheet value or a calculation from datasheet values (CLAUDE.md rule 6:
   starting points, not truth); the first built box is measured before any number here is called
   confirmed.
+- **Parked, 2026-12-21.** The owner's devices repository, which is private and held the build
+  made from this file (the enclosure, the wiring, the parts list and the build log), no longer
+  holds it. Its last commit that does is `6893be624bd778f384a9243fcef8e61e380a26aa`, under
+  `projects/chorus-twoway/v1/`. No build is planned. The design here stands on its own, and the
+  board profile is still built and tested. Where this file says "the devices repository's plan",
+  it means that one.
 - What this is: chorus's source of truth for the active two-way's acoustics (K22, K68, K90):
   the drivers in three priced tiers, the box alignment and port, the baffle step, the crossover,
   the DSP EQ and the tolerances an enclosure must hold, with the amplifier arrangement, the

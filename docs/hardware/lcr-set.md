@@ -9,6 +9,11 @@ version: 1
   arithmetic on cited numbers or marked **ASSUMED**. The prices rest on the two-way's budget,
   which is PROPOSED (the owner decides its class budget and tier), so the totals here are
   PROPOSED for the same reason.
+- **Parked, 2026-12-21.** The owner's devices repository, which is private and held the build
+  made from this file (the enclosure, the wiring, the parts list and the build log), no longer
+  holds it. Its last commit that does is `6893be624bd778f384a9243fcef8e61e380a26aa`, under
+  `projects/chorus-lcr/v1/`. No build is planned. The set here stands on its own as a design. The
+  request at the end of this file, for the hub's case, is withdrawn with it.
 - What this is: the theater front of both TV rooms, the living room and the master bedroom, as
   K72's "separate-LCR set (three clean speakers with no visible controls; TV inputs on a hidden
   hub)" within P2's settled scope (Option A: stereo LPCM from the TV's optical output, CEC

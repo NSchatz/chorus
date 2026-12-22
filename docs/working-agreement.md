@@ -54,7 +54,8 @@ umbrella's section, its specs, stages and pointers, is removed.)
   the lead adds when a PR changes `tools/gate.sh`, `tools/changed.sh`, `tools/lib.sh`,
   `tools/firmware-image.sh` or a workflow
   (`docs/decisions/0276-a-pull-request-runs-the-steps-its-scripts-feed.md`, decided by the
-  owner 2026-12-21); a red night gets a fix-forward task (decided by the owner 2026-10-06).
+  owner 2026-12-21); both run it as parallel jobs, the parts of `tools/gate.sh`'s step list, about
+  15 minutes (an estimate until measured); a red night gets a fix-forward task (decided by the owner 2026-10-06).
   `make gate-fast` is the conventions checks alone.
 - Local runs are narrow tests only: one crate's focused test on a built tree, or one
   `tools/conventions/check-*.sh`. No gate, tier, whole-workspace cargo build or test, or
