@@ -336,6 +336,17 @@ test_changed_follows_reads_cargo_cannot_see() {
 crates/hostprobe/src/lib.rs|chorus-audio-path chorus-hostprobe
 firmware/src/amp.c|firmware chorus-protocol
 crates/client-linux/src/sync.rs|firmware chorus-audio-path chorus-client-linux chorus-server
+crates/server/src/metrics.rs|ha chorus-audio-path chorus-control chorus-server
+docs/chorusctl.md|chorus-ctl
+docs/mqtt.md|chorus-mqtt
+docs/measurements/latency-growth-sim.md|chorus-sync
+docs/measurements/low-latency-budget-sim.md|chorus-sync
+deploy/endpoint/chorus-client.service|chorus-client-linux
+docs/control-page.md|chorus-control chorus-server
+docs/control-plane.md|web
+docs/chimes.md|web
+docs/decisions/0103-wifi-provisioning-over-softap.md|web
+docs/upnp.md|
 TABLE
     rm -rf "$dir"
     [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
