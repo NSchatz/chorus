@@ -170,5 +170,9 @@ in exactly one.
 - Every test runs as often as before, and with `fail-fast: false` a red run still names each
   failing test in each part.
 - Only a change that selects `chorus-server` is split. For any other, and on a pull request
-  labelled `full-gate`, parts 2 and 3 stop after the plan step. The nightly full gate is not split.
-- `tools/gate-targets-test.sh` holds the parts to 1 to N, so no slice can be left out.
+  labelled `full-gate`, parts 2 and 3 run no test. The nightly full gate is not split.
+- Whether parts 2 and 3 are needed at all is asked of `tools/changed.sh --rust`, the mapping the
+  gate itself uses. The first version matched paths in `ci.yml`, and review found it missed
+  `deploy/endpoint/client.conf`: part 1 would have run its slice and nobody the other two.
+- The run prints each part's test count (`gate: tests: Summary`). `tools/gate-targets-test.sh`,
+  which the nightly runs in `make verify`, holds the parts to 1 to N.

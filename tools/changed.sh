@@ -34,14 +34,18 @@
 #
 #   tools/changed.sh BASE
 #   tools/changed.sh --steps BASE   the step lines only, with no cargo (ci.yml's plan step)
+#   tools/changed.sh --rust BASE    `rust` when the change touches any crate, nothing when it
+#                                   does not, with no cargo (ci.yml's plan step again)
 set -u
 cd "$(dirname "$0")/.." || exit 2
-steps_only=0
-if [ "${1:-}" = --steps ]; then
-    steps_only=1
-    shift
-fi
-base="${1:?usage: tools/changed.sh [--steps] BASE}"
+only=""
+case "${1:-}" in
+    --steps | --rust)
+        only="${1#--}"
+        shift
+        ;;
+esac
+base="${1:?usage: tools/changed.sh [--steps | --rust] BASE}"
 
 mapfile -t files < <({
     git diff --name-only "$base"...HEAD
@@ -96,6 +100,11 @@ for f in "${files[@]}"; do
     esac
 done
 
+if [ "$only" = rust ]; then
+    if [ "$all" = 1 ] || [ "${#dirs[@]}" -gt 0 ]; then echo rust; fi
+    exit 0
+fi
+
 # The steps once each, in the full gate's order.
 for s in build firmware-esp32s3-qemu qemu-boot ota-qemu image soloist-image soloist-lists \
     endpoint-packages; do
@@ -106,7 +115,7 @@ for s in build firmware-esp32s3-qemu qemu-boot ota-qemu image soloist-image solo
         fi
     done
 done
-[ "$steps_only" = 1 ] && exit 0
+[ "$only" = steps ] && exit 0
 [ "$web" = 1 ] && echo web
 [ "$ha" = 1 ] && echo ha
 [ "$firmware" = 1 ] && echo firmware

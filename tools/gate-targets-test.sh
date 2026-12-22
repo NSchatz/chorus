@@ -238,6 +238,45 @@ test_ci_parts_cover_every_slice() {
     pass "${FUNCNAME[0]}"
 }
 
+# 11. `tools/changed.sh --rust`, by which ci.yml's parts 2 and 3 decide whether to run, says `rust`
+# exactly when the whole plan names a crate. A path it missed would leave part 1 running its slice
+# of the tests and nobody the rest, all green.
+test_changed_rust_agrees_with_the_plan() {
+    local dir path want short full bad=0
+    dir="$(mktemp -d)"
+    git clone -q --shared --no-tags . "$dir/repo" 2> /dev/null
+    cp tools/changed.sh "$dir/repo/tools/"
+    git -C "$dir/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -am base
+    while IFS='|' read -r path want; do
+        mkdir -p "$dir/repo/$(dirname "$path")"
+        printf '\n' >> "$dir/repo/$path"
+        short="$(bash "$dir/repo/tools/changed.sh" --rust HEAD)"
+        full="$(bash "$dir/repo/tools/changed.sh" HEAD | grep -m 1 -o '^crate' || true)"
+        git -C "$dir/repo" reset -q --hard
+        git -C "$dir/repo" clean -fdq
+        if [ "$short" != "$want" ] || [ "${full:+rust}" != "$want" ]; then
+            fail "${FUNCNAME[0]}" "$path: --rust says '$short', the plan '${full:+rust}', wanted '$want'"
+            bad=1
+        fi
+    done << 'TABLE'
+crates/server/src/main.rs|rust
+crates/hostprobe/src/lib.rs|rust
+web/src/main.js|rust
+Cargo.lock|rust
+.config/nextest.toml|rust
+deploy/endpoint/client.conf|rust
+deploy/endpoint/front-panel.conf|rust
+docs/measurements/free-run-baseline.conf|rust
+tools/bench/topics.conf|rust
+docs/app.md|
+tools/gate.sh|
+firmware/src/amp.c|
+.github/workflows/ci.yml|
+TABLE
+    rm -rf "$dir"
+    [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
+}
+
 test_gate_quick_keeps_ci_base
 test_gate_full_is_gate
 test_workflows_call_standard_targets
@@ -248,6 +287,7 @@ test_changed_maps_step_scripts
 test_gate_runs_every_mapped_step
 test_full_gate_label_runs_full_gate
 test_ci_parts_cover_every_slice
+test_changed_rust_agrees_with_the_plan
 
 if [ "$fails" -ne 0 ]; then
     echo "gate targets: $fails failed" >&2
