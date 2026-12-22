@@ -974,6 +974,15 @@ impl ControlState {
         self.locked().zones.encode_state_at(version)
     }
 
+    /// The state as it stands at `version`, and every state message sent after
+    /// it. Both are taken under the room model's lock, which every state is
+    /// sent under, so none is missed and none in the inbox is older than the
+    /// state it follows.
+    pub(crate) fn follow(&self, version: i64) -> (String, Receiver<Arc<String>>) {
+        let held = self.locked();
+        (held.zones.encode_state_at(version), self.fanout.subscribe())
+    }
+
     /// The line a run prints about what the control plane did.
     pub fn report(&self) -> String {
         format!(
@@ -1833,6 +1842,51 @@ mod tests {
             let last = subscriber.try_iter().last().expect("a state was sent");
             assert_eq!(*last, state.encoded_state(), "{name}");
         }
+    }
+
+    /// Followed while another thread changes the house: the first message a
+    /// subscriber is sent is newer than the state its stream opened with.
+    #[test]
+    fn a_stream_is_never_sent_a_state_older_than_the_one_it_opened_with() {
+        let serial = |state: &str| {
+            let (_, rest) = state.split_once(r#""serial":"#).expect("a serial");
+            let digits = rest.split(|c: char| !c.is_ascii_digit()).next();
+            digits.unwrap().parse::<u64>().unwrap()
+        };
+        let mut zones = Zones::new("127.0.0.1:4010");
+        zones.add(Zone::new("kitchen")).unwrap();
+        let state = ControlState::new(zones, None);
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    for volume in ["0.100", "0.200"] {
+                        state
+                            .apply(&format!(
+                                r#"{{"v":1,"t":"volume","zone":"kitchen","volume":{volume}}}"#
+                            ))
+                            .unwrap();
+                    }
+                }
+            });
+            // Judged only once the other thread was told to stop: a panic
+            // before that would wait for it for ever.
+            let seen: Vec<_> = (0..500)
+                .map(|_| {
+                    let (opening, inbox) = state.follow(chorus_control::CATALOG_VERSION);
+                    (
+                        opening,
+                        inbox.recv_timeout(std::time::Duration::from_secs(30)),
+                    )
+                })
+                .take_while(|(_, first)| first.is_ok())
+                .collect();
+            done.store(true, Ordering::SeqCst);
+            assert_eq!(seen.len(), 500, "the house kept changing");
+            for (opening, first) in seen {
+                assert!(serial(&first.unwrap()) > serial(&opening));
+            }
+        });
     }
 
     /// Goal 14: the speakers a server lists are the ones its pins hold, a

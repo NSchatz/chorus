@@ -1,0 +1,2 @@
+- A page or app that connects just as something changes no longer shows an older state for a moment after the current one.
+- Muting a saved group from a UPnP or OpenHome app mutes the rooms that are playing in it now. Before, it muted a room that had left the group and missed one that had joined.
