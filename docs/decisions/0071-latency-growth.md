@@ -155,3 +155,9 @@ refused) and `latency_sim` (3: the scenario parser).
   same plan at a tiny rate.
 - A listening test of 500 ppm and the 10 s ramp on music, and a windowed-sinc interpolator if the
   cubic's artifacts are audible.
+
+## The tests' shape (2026-12-21)
+
+Six of the seven tests of `crates/sync/tests/latency_growth.rs` are now named checks of one test,
+so the scenarios are simulated once (ADR 0259, its note of the same day). What they assert is
+unchanged.

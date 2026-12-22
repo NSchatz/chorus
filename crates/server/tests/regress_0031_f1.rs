@@ -17,12 +17,14 @@
 
 mod common;
 
+use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use chorus_client_linux::config::ClientConfig;
 use chorus_client_linux::session::{self, EndpointIdentity};
+use chorus_protocol::{decode_frame, FrameOutcome, Message};
 
 /// A port nothing is listening on, by binding one and letting it go.
 fn free_port() -> u16 {
@@ -45,8 +47,11 @@ fn connect_within(port: u16, deadline: Duration) -> Option<TcpStream> {
     None
 }
 
-/// Open a v2 session on the connection, read its audio to the end, and report
-/// how many bytes of frames it carried.
+/// Open a v2 session on the connection, read its audio to the `stream_end`
+/// the server sends after the last chunk, and report how many bytes of audio
+/// it carried. The server keeps the connection open after that message, so a
+/// read to the close would only ever end at the read timeout; here the timeout
+/// is a failure, named.
 fn drain(stream: TcpStream) -> usize {
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -54,7 +59,29 @@ fn drain(stream: TcpStream) -> usize {
     let mut me = EndpointIdentity::ephemeral(&common::fresh_id("regress-0031-f1")).unwrap();
     let mut session = session::open(stream, &mut me, &ClientConfig::default())
         .unwrap_or_else(|e| panic!("the v2 session opens: {}", e));
-    common::drain(&mut session)
+    let (mut audio, mut pending) = (0usize, Vec::new());
+    let mut scratch = vec![0u8; 65_536];
+    loop {
+        match session.reader.read(&mut scratch) {
+            Ok(0) => panic!("the connection closed before stream_end, after {audio} bytes"),
+            Ok(n) => pending.extend_from_slice(&scratch[..n]),
+            Err(e) => panic!("no stream_end after {audio} bytes of audio: {e}"),
+        }
+        let mut at = 0usize;
+        loop {
+            let frame = decode_frame(&pending[at..]);
+            if frame.consumed == 0 {
+                break;
+            }
+            at += frame.consumed;
+            match frame.outcome {
+                FrameOutcome::Decoded(Message::AudioChunk(c)) => audio += c.audio_data.len(),
+                FrameOutcome::Decoded(Message::StreamEnd(_)) => return audio,
+                _ => {}
+            }
+        }
+        pending.drain(..at);
+    }
 }
 
 struct Server(Child);
@@ -102,7 +129,10 @@ fn serve_forever_still_serves_a_second_client_after_the_first_stream_ends() {
     );
 
     // The stream ended. `--serve-forever` says the server serves one client
-    // after another, so a second client gets a second stream.
+    // after another, so a second client gets a second stream. It connects as
+    // soon as the first has read `stream_end`, with no wait for the server to be
+    // ready for it. Its arrival may land just as the ended stream's are discarded,
+    // which once left such a client in silence (stream.rs tests every order).
     let second = connect_within(port, Duration::from_secs(10));
     let second = match second {
         Some(s) => s,
