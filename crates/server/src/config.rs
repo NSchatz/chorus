@@ -1329,12 +1329,11 @@ impl ServerConfig {
         if config.event_streams == 0 {
             return Err(ServerConfigError::NoEventStreamsAllowed);
         }
-        // Both are multiplied by the rate to count frames. A rate past the
+        // It is multiplied by the rate to count frames. A rate past the
         // band is refused as that later, so it does not tighten this.
         let rate = config.sample_rate_hz.clamp(1, MAX_SAMPLE_RATE_HZ);
         let most = u64::MAX / u64::from(rate);
         at_most("--chunk-us", config.chunk_us, most)?;
-        at_most("--tone-ms", config.tone_ms, most)?;
         Ok(config)
     }
 }
@@ -1585,9 +1584,9 @@ mod tests {
             ("48000", "--rt-priority", U32),
             ("48000", "--rate-skew-ppm", SKEW),
             ("48000", "--chunk-us", u64::MAX / 48_000),
-            ("48000", "--tone-ms", u64::MAX / 48_000),
             ("384000", "--chunk-us", u64::MAX / 384_000),
-            ("384000", "--tone-ms", u64::MAX / 384_000),
+            // A longer tone than can be counted is one that does not end.
+            ("48000", "--tone-ms", u64::MAX),
             // A rate out of the band is refused later, as that.
             ("0", "--chunk-us", u64::MAX),
             ("4294967295", "--chunk-us", u64::MAX / 384_000),
