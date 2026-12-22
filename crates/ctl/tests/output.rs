@@ -179,6 +179,23 @@ fn inputs_list_from_the_rich_state() {
 }
 
 #[test]
+fn alarms_list_from_the_rich_state() {
+    assert_eq!(
+        printed("v2/state-rich", &["alarms", "list"]),
+        "\
+ALARM  NOW      TIME   DAYS                 TARGET   SOURCE      VOLUME
+wake   ringing  06:45  mon,tue,wed,thu,fri  bedroom  chime:bell  0.300
+"
+    );
+    let json = cut_out_of("v2/state-rich", &["alarms", "list"]);
+    assert!(json.starts_with(r#"[{"alarm":"wake","#), "{}", json);
+    assert_eq!(
+        printed("v2/state-empty", &["alarms", "list"]),
+        "no alarms\n"
+    );
+}
+
+#[test]
 fn endpoints_list_and_show_from_the_speakers_state() {
     assert_eq!(
         printed("v2/state-speakers", &["endpoints", "list"]),
@@ -323,6 +340,23 @@ fn a_mutating_verb_prints_what_it_changed_and_with_json_the_whole_answer() {
         &["volume", "set", "kitchen", "0.343", "--json"],
     );
     assert_eq!((whole.code, whole.stdout), (0, format!("{}\n", state)));
+    fake.requests();
+}
+
+#[test]
+fn a_snooze_does_not_read_the_answer_as_the_alarms_present_state() {
+    // The server answers with the alarm no longer ringing and its snooze not
+    // yet recorded: a listing of that state would call it `on`.
+    let state = vector("v2/state-rich").replace(r#""ringing":true"#, r#""ringing":false"#);
+    let fake = Fake::answering(&[("200 OK", &state)]);
+    let outcome = ctl(&fake.address, &["alarms", "snooze", "wake"]);
+    assert_eq!(
+        (outcome.code, outcome.stdout.as_str()),
+        (
+            0,
+            "wake: snoozed if it was ringing; 'chorusctl alarms list' shows the time left\n"
+        )
+    );
     fake.requests();
 }
 
