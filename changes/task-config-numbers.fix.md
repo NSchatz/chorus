@@ -1,0 +1,2 @@
+- A number too large for a server option, such as `--rate 4295015296`, is refused by name at start. Before, it could be cut to a smaller number without a word, or overflow later.
+- A very long `--soloist-grace` no longer stops the Soloist receivers when a group is dissolved.
