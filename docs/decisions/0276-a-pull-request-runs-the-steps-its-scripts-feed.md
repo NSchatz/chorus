@@ -88,3 +88,11 @@ the changed code. It now follows normal and build dependencies as far as they go
 crates whose tests use any of those. A `chorus-server` change selects 2 crates and not 8, a
 `chorus-ctl` one 2 and not 8, a `chorus-protocol` one 8 and not 13; a `chorus-control` one still
 selects 8. The nightly tests the whole workspace, as before.
+
+## Note, 2026-12-21: the full gate on a labelled pull request is parallel jobs
+
+A labelled pull request's full gate runs in jobs of its own in `ci.yml` (`full-checks`, `full-parts`
+and `full-verdict`), the same parts as `nightly.yml`'s, and the changed-only job is skipped. The
+wait of decision 4 is an estimated 15 minutes and not 45 (0112's note of the same day has the
+parts and the times). `tools/gate-targets-test.sh` now compares the two workflows' jobs, so a
+change to one that is not in both fails.

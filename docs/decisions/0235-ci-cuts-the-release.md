@@ -63,7 +63,10 @@ release attached. Amended:
    that runs `make gate-full` on a commit of main. A push runs the changed-only gate, and a
    `full-gate` pull request runs on a test merge, not on the squash commit. No run, one in
    progress, a red one and an API error each refuse by name (`tools/full-gate-green.sh`). A dry
-   run asks and only warns, so it stays possible without one.
+   run asks and only warns, so it stays possible without one. Since the full gate runs as parallel
+   jobs (0112's note of 2026-12-21), green means the run and each of its parts by name: one that
+   is missing, skipped, cancelled, renamed or not in `tools/gate.sh`'s list refuses, and so does a
+   run of the old single job.
 8. **`tools/release.sh` names no machine's ESP-IDF.** It fell back to a path that exists on one
    host; it now refuses first of all when neither `CHORUS_IDF_ENV` nor `IDF_PATH` is set.
 9. **The tag must still name the built commit** just before the images are pushed and again just

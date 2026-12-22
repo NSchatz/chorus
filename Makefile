@@ -44,7 +44,8 @@ gate-changed: tools-executable
 
 # The standard target names the workflows call (ci.yml, nightly.yml). chorus has no host gate
 # (CI is the gate), so these are aliases: gate-quick is gate-changed against the merge base with
-# origin/main, unless CHORUS_GATE_BASE is already set, as ci.yml sets it; gate-full is gate.
+# origin/main, unless CHORUS_GATE_BASE is already set, as ci.yml sets it; gate-full is gate, all of
+# it in one run, or the one part CHORUS_GATE_PART names, as the workflows run it.
 # tools/gate-targets-test.sh holds both.
 gate-quick: tools-executable
 	CHORUS_GATE_BASE="$${CHORUS_GATE_BASE:-$$(git merge-base origin/main HEAD)}" $(BUILD_RUNNER) bash tools/gate.sh changed

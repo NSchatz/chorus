@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # The standard gate targets (Makefile gate-quick and gate-full) and the workflows that call them,
 # the per-test limit of the web tests' run, the failure lines a red gate step prints, the
-# default goal (help, not a build), the gate step scripts tools/changed.sh maps to their steps
-# and the `full-gate` label (P15).
+# default goal (help, not a build), the gate step scripts tools/changed.sh maps to their steps,
+# the `full-gate` label (P15), and the parts CI runs the full gate in: each step in one of them,
+# and between them the commands of one run, each as often.
 # chorus has no host gate, so the targets are aliases: this reads what make would run (`make -n`)
-# and what the workflows' run steps call, and builds and runs nothing.
+# and what the workflows' run steps call, runs tools/gate.sh on stubs of its tools only, and builds
+# nothing.
 #
 #   bash tools/gate-targets-test.sh
 set -euo pipefail
@@ -181,28 +183,33 @@ test_gate_runs_every_mapped_step() {
     fi
 }
 
-# 9. A pull request labelled full-gate runs the full gate: ci.yml starts on the label, reads it,
-# and runs make gate-full in place of make gate-quick when it is there. The job runs on the
-# full-gate label and no other, and a run started by another label has a concurrency group of
-# its own (its run id), so it cancels nothing.
+# job <workflow> <job>: that job's lines, without comments and blank lines.
+job() {
+    awk -v j="  $2:" '$0 == j {on = 1; print; next} on && /^  [a-z]/ {exit} on' "$1" | grep -vE '^ *(#|$)'
+}
+
+# 9. A pull request labelled full-gate runs the full gate: ci.yml starts on the label, and then its
+# full-* jobs run in place of the changed-only one, never both. They run on the full-gate label
+# and no other, and a run started by another label has a concurrency group of its own (its run
+# id), so it cancels nothing.
 test_full_gate_label_runs_full_gate() {
-    local ci=.github/workflows/ci.yml job conc
-    job="$(sed -n '/^  gate:$/,/runs-on:/p' "$ci" | tr -s ' \n' ' ')"
+    local ci=.github/workflows/ci.yml conc when labelled quick checks verdict
     conc="$(sed -n '/^concurrency:$/,/cancel-in-progress:/p' "$ci" | tr -s ' \n' ' ')"
+    when="(github.event.action != 'labeled' || github.event.label.name == 'full-gate')"
+    labelled="contains(github.event.pull_request.labels.*.name, 'full-gate')"
+    quick="$(job "$ci" gate | tr -s ' \n' ' ')"
+    checks="$(job "$ci" full-checks | tr -s ' \n' ' ')"
+    verdict="$(job "$ci" full-verdict | tr -s ' \n' ' ')"
     if ! grep -q 'types: \[.*labeled.*\]' "$ci"; then
         fail "${FUNCNAME[0]}" "$ci does not start on a label"
-    elif ! grep -qF "if: >- github.event.action != 'labeled' || github.event.label.name == 'full-gate'" <<< "$job"; then
-        fail "${FUNCNAME[0]}" "$ci's gate job does not run on the full-gate label alone: $job"
     elif ! grep -qF "|| github.event.action == 'labeled' && github.event.label.name != 'full-gate' && github.run_id ||" <<< "$conc"; then
         fail "${FUNCNAME[0]}" "$ci's concurrency group does not give another label's run its own group: $conc"
-    elif ! grep -q 'contains(github.event.pull_request.labels.\*.name,' "$ci"; then
-        fail "${FUNCNAME[0]}" "$ci does not read the pull request's labels"
-    elif ! grep -A1 -- '- name: make gate-full' "$ci" | grep -q "if: steps.plan.outputs.full == '1'"; then
-        fail "${FUNCNAME[0]}" "$ci has no make gate-full step run when the plan says full"
-    elif ! grep -A1 -- '- name: make gate-quick' "$ci" | grep -q "if: steps.plan.outputs.full != '1'"; then
-        fail "${FUNCNAME[0]}" "$ci's make gate-quick step still runs on a full-gate pull request"
-    elif ! grep -qE '^[[:space:]]*run: make gate-full$' "$ci"; then
-        fail "${FUNCNAME[0]}" "$ci does not run make gate-full"
+    elif [[ "$quick" != *" if: >- $when && !$labelled runs-on:"* ]]; then
+        fail "${FUNCNAME[0]}" "$ci's gate job is not the one of an unlabelled pull request"
+    elif [[ "$checks" != *" if: >- $labelled && $when runs-on:"* ]]; then
+        fail "${FUNCNAME[0]}" "$ci's full-checks job does not run on the full-gate label alone"
+    elif [[ "$verdict" != *" if: >- always() && $labelled && $when runs-on:"* ]]; then
+        fail "${FUNCNAME[0]}" "$ci's full-verdict job does not run whenever full-checks was asked for"
     else
         pass "${FUNCNAME[0]}"
     fi
@@ -214,7 +221,7 @@ test_ci_parts_cover_every_slice() {
     local ci=.github/workflows/ci.yml parts n want bad out rc expr
     # shellcheck disable=SC2016  # the workflow's own expression, matched as text
     expr='CHORUS_TEST_PART: ${{ matrix.part }}/${{ strategy.job-total }}'
-    parts="$(sed -n 's/^ *part: \[\(.*\)\]$/\1/p' "$ci" | tr -d ' ')"
+    parts="$(job "$ci" gate | sed -n 's/^ *part: \[\(.*\)\]$/\1/p' | tr -d ' ')"
     n="$(tr ',' '\n' <<< "$parts" | wc -l)"
     want="$(seq -s, 1 "$n")"
     if [ -z "$parts" ] || [ "$parts" != "$want" ]; then
@@ -223,7 +230,7 @@ test_ci_parts_cover_every_slice() {
     elif ! grep -qF "$expr" "$ci"; then
         fail "${FUNCNAME[0]}" "$ci does not give each part its own K/N"
         return
-    elif ! grep -qE '^ *fail-fast: false$' "$ci"; then
+    elif ! job "$ci" gate | grep -xF '      fail-fast: false' > /dev/null; then
         fail "${FUNCNAME[0]}" "$ci ends the other parts when one fails"
         return
     fi
@@ -309,6 +316,217 @@ test_changed_follows_dev_dependencies_once() {
     fi
 }
 
+# 13. The two workflows run the full gate in tools/gate.sh's parts: `checks`, then one matrix job
+# with every other part, then `verdict`, which runs whatever became of them and is red unless both
+# succeeded. The jobs are the same in both, but that nightly.yml alone saves the build cache. No
+# job or step of the parts may fail without its run failing.
+test_workflows_run_every_part() {
+    local ci=.github/workflows/ci.yml nightly=.github/workflows/nightly.yml w pre want got a b bad=0
+    want="$(bash tools/gate.sh parts | grep -vx -e checks -e verdict | paste -sd, - | sed 's/,/, /g')"
+    for w in "$ci" "$nightly"; do
+        pre=''
+        [ "$w" = "$nightly" ] || pre=full-
+        got="$(job "$w" "${pre}parts")"
+        if ! grep -qxF "        part: [$want]" <<< "$got"; then
+            fail "${FUNCNAME[0]}" "$w's parts are not tools/gate.sh's: $want"
+            bad=1
+        fi
+        if ! grep -qxF '      fail-fast: false' <<< "$got" || ! grep -qxF "    needs: ${pre}checks" <<< "$got" ||
+            grep -qE '^    if:' <<< "$got"; then
+            fail "${FUNCNAME[0]}" "$w's parts do not each run to their end once the checks passed"
+            bad=1
+        fi
+        # shellcheck disable=SC2016 # the workflow's own text
+        if ! grep -qxF '          CHORUS_GATE_PART: ${{ matrix.part }}' <<< "$got" ||
+            ! grep -qxF '          CHORUS_GATE_PART: checks' <<< "$(job "$w" "${pre}checks")" ||
+            ! grep -qxF '          CHORUS_GATE_PART: verdict' <<< "$(job "$w" "${pre}verdict")"; then
+            fail "${FUNCNAME[0]}" "a job of $w does not run its own part"
+            bad=1
+        fi
+        got="$(job "$w" "${pre}verdict")"
+        # shellcheck disable=SC2016 # the workflow's own text
+        if ! grep -qxF "    needs: [${pre}checks, ${pre}parts]" <<< "$got" || ! sed '/^    steps:$/,$d' <<< "$got" | grep 'always()' > /dev/null ||
+            ! grep -A8 -- '- name: Every part succeeded' <<< "$got" |
+            grep -qxF '          test "$CHECKS $PARTS" = "success success"'; then
+            fail "${FUNCNAME[0]}" "$w's verdict is not red unless every part succeeded"
+            bad=1
+        fi
+        if grep -q 'continue-on-error' "$w"; then
+            fail "${FUNCNAME[0]}" "$w lets a step or a job fail quietly"
+            bad=1
+        fi
+    done
+    for w in checks parts verdict; do
+        # From the steps on (a part's `needs` and `if` are held above), nightly's cache lines out.
+        a="$(job "$nightly" "$w" | sed -n '/^    steps:$/,$p' | sed -e '/^          save-if: >-$/{N;s/.*/          save-if: false/}' \
+            -e "/^      - name: clippy's dependencies/,/^        run:/d")"
+        b="$(job "$ci" "full-$w" | sed -n '/^    steps:$/,$p' | sed 's/needs\.full-/needs./')"
+        if [ -z "$a" ] || [ "$a" != "$b" ]; then
+            fail "${FUNCNAME[0]}" "nightly.yml's $w and ci.yml's full-$w differ: $(diff <(echo "$a") <(echo "$b"))"
+            bad=1
+        fi
+    done
+    got="$(grep -A1 'save-if: >-' "$nightly" | tr -s ' \n-' ' ')"
+    # shellcheck disable=SC2016 # the workflow's own text
+    if [ "$got" != ' save if: > ${{ github.ref == '"'refs/heads/main' && matrix.part == 'app'"' }} ' ] ||
+        grep 'save-if:' "$ci" "$nightly" | grep -vq -e 'save-if: false$' -e 'nightly.yml: *save-if: >-$'; then
+        fail "${FUNCNAME[0]}" "the build cache is not saved by nightly.yml's app part on main alone: $got"
+        bad=1
+    fi
+    [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
+}
+
+# stub_gate: a directory whose tools/gate.sh is this one and whose every tool is a stub that
+# writes the command it was run with to $CALLS: cargo, make, mise and ccache on PATH, the
+# conventions checks (by their real names) and the scripts the gate runs itself. $STUB_FAIL is a
+# pattern of commands that exit 1.
+stub_gate() {
+    local d f
+    d="$(mktemp -d)"
+    mkdir -p "$d/bin" "$d/tools/conventions" "$d/firmware"
+    cp tools/gate.sh tools/failure-lines.sh "$d/tools/"
+    cp mise.toml "$d/"
+    cp -r firmware/boards "$d/firmware/"
+    cat > "$d/stub" <<'STUB'
+#!/usr/bin/env bash
+call="$(basename "$0") $*${CHORUS_BOARD_PROFILE:+ profile=$CHORUS_BOARD_PROFILE}${CHORUS_SERVER_BIN:+ server}"
+case "$call" in "cargo --version" | ccache* | "mise where"*) echo stub; exit 0 ;; esac
+echo "$call" >> "$CALLS"
+if [ -n "${STUB_FAIL:-}" ] && grep -qE -- "$STUB_FAIL" <<< "$call"; then exit 1; fi
+if [ -n "${STUB_SKIP:-}" ] && grep -qE -- "$STUB_SKIP" <<< "$call"; then echo "  SKIPPED: no library"; fi
+case "$(basename "$0")" in
+    make) for a in "$@"; do echo "$a: PASS"; done ;;
+    firmware-image.sh)
+        echo "safety scan: $CHORUS_BOARD_PROFILE: no eFuse write, no Secure Boot, no Flash Encryption, no anti-rollback: pass" ;;
+esac
+exit 0
+STUB
+    chmod +x "$d/stub"
+    for f in bin/cargo bin/make bin/mise bin/ccache tools/firmware-image.sh tools/qemu-boot-run.sh \
+        tools/ota-qemu-run.sh; do cp "$d/stub" "$d/$f"; done
+    for f in tools/conventions/check-*.sh; do cp "$d/stub" "$d/$f"; done
+    echo "$d"
+}
+# gate_in <dir> <log directory> [VAR=value]...: that tools/gate.sh, in mode full, on the stubs.
+gate_in() {
+    local d="$1" log="$2"
+    shift 2
+    env -u CHORUS_GATE_PART -u CHORUS_GATE_LOG -u CARGO_TARGET_DIR -u IDF_PATH CHORUS_IDF_ENV= \
+        PATH="$d/bin:$PATH" CALLS="$d/calls" CHORUS_CCACHE_DIR="$d/ccache" CHORUS_GATE_LOG="$log" \
+        CHORUS_GATE_PARTS_LOG="$d/parts" "$@" bash "$d/tools/gate.sh" full
+}
+# steps_of <summary>...: the names of the steps those runs ran, in order.
+steps_of() { sed -n 's/^gate: \([a-z0-9-]*\) *rc=.*/\1/p' "$@"; }
+
+# 14. Between them the parts run what one run runs: the same steps, and the same commands under
+# them, each as often; and one run still has the list's order. Then what must not pass does not:
+# a cheap step that fails stops one run and its own part; the verdict refuses a part that is
+# missing, failed or ran a step of another; and a step that printed SKIPPED is red.
+test_parts_run_what_one_run_runs() {
+    local d p want one_calls one_steps out bad=0
+    d="$(stub_gate)"
+    miss() { fail "test_parts_run_what_one_run_runs" "$1"; bad=1; }
+    out="$(gate_in "$d" "$d/one" 2>&1)" || miss "one run of the stubs is red: $(tail -n 20 <<< "$out")"
+    one_calls="$(sort "$d/calls")"
+    one_steps="$(steps_of "$d/one/summary.txt")"
+    want="$(bash tools/gate.sh steps | awk '{ print $1 }' | while read -r p; do
+        if [ "$p" = conventions ]; then
+            for f in tools/conventions/check-*.sh; do f="${f##*/check-}"; echo "${f%.sh}"; done
+        else echo "$p"; fi
+    done)"
+    [ "$one_steps" = "$want" ] || miss "one run's steps are not the list's, in order: $(diff <(echo "$want") <(echo "$one_steps"))"
+
+    : > "$d/calls"
+    for p in $(bash tools/gate.sh parts); do
+        out="$(gate_in "$d" "$d/parts/gate-logs-$p" CHORUS_GATE_PART="$p" 2>&1)" || miss "part $p is red: $(tail -n 20 <<< "$out")"
+    done
+    diff <(echo "$one_calls") <(sort "$d/calls") > "$d/diff" || miss "the parts do not run one run's commands: $(cat "$d/diff")"
+    diff <(sort <<< "$one_steps") <(steps_of "$d"/parts/*/summary.txt | grep -vx parts | sort) > "$d/diff" ||
+        miss "the parts do not run one run's steps, each once: $(cat "$d/diff")"
+    rm -rf "$d/parts/gate-logs-verdict"
+
+    # refused <what> <text>: the verdict on $d/parts as it stands exits 1 and says why.
+    refused() {
+        local rc=0
+        out="$(gate_in "$d" "$d/verdict" CHORUS_GATE_PART=verdict 2>&1)" || rc=$?
+        if [ "$rc" != 1 ] || ! grep -qF -- "$2" <<< "$out"; then miss "the verdict took $1 (exit $rc): $out"; fi
+    }
+    cp -r "$d/parts" "$d/kept"
+    again() { rm -rf "$d/parts"; cp -r "$d/kept" "$d/parts"; }
+    rm -r "$d/parts/gate-logs-test"
+    refused "a missing part" "part test left no summary"
+    again
+    gate_in "$d" "$d/parts/gate-logs-test" CHORUS_GATE_PART=test STUB_FAIL='^cargo test' > /dev/null 2>&1 && miss "part test passed with a failing test"
+    refused "a failed part" "part test did not pass"
+    again
+    sed -i '/^gate: alsa-null /d' "$d/parts/gate-logs-determinism/summary.txt"
+    refused "a step no part ran" "did not pass in any part: alsa-null"
+    again
+    grep '^gate: test ' "$d/parts/gate-logs-test/summary.txt" >> "$d/parts/gate-logs-app/summary.txt"
+    refused "a step two parts ran" "passed in more than one part: test"
+    again
+    rm "$d/parts/gate-logs-firmware/firmware-esp32s3-sub.log"
+    refused "a profile no part built" "firmware-profiles"
+    again
+
+    for p in '' checks; do
+        : > "$d/calls"
+        out="$(gate_in "$d" "$d/red" CHORUS_GATE_PART="$p" STUB_FAIL='^cargo fmt' 2>&1)" && miss "a failed fmt passed (part '$p')"
+        grep -q '^cargo clippy' "$d/calls" || miss "a failed fmt kept clippy from running (part '$p')"
+        grep -qE '^(make|cargo build)' "$d/calls" && miss "a failed fmt did not stop the run (part '$p')"
+        grep -q 'gate: FAIL (fmt)' <<< "$out" || miss "a failed fmt is not named (part '$p')"
+    done
+    for p in alsa-null:determinism endpoint-packages:app; do
+        out="$(gate_in "$d" "$d/red" CHORUS_GATE_PART="${p#*:}" STUB_SKIP="${p%:*}" 2>&1)" && miss "${p%:*} printed SKIPPED and passed"
+        grep -qF "gate: FAIL (${p%:*})" <<< "$out" || miss "a skipped ${p%:*} is not named: $out"
+    done
+    for p in tests app,test 1/3; do
+        out="$(gate_in "$d" "$d/red" CHORUS_GATE_PART="$p" 2>&1)" && miss "CHORUS_GATE_PART=$p was taken"
+        grep -q 'rc=' <<< "$out" && miss "CHORUS_GATE_PART=$p ran a step"
+    done
+    rm -rf "$d"
+    [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
+}
+
+# 15. A step list that is not whole stops tools/gate.sh in every mode, before it runs a step: a step
+# claimed twice, by no part, by no list line, by no case, before what it needs or apart from it.
+test_gate_refuses_a_broken_step_list() {
+    local d what expr want out rc bad=0 s
+    d="$(mktemp -d)"
+    mkdir "$d/tools"
+    cp mise.toml "$d/"
+    while IFS='|' read -r what expr want; do
+        sed "$expr" tools/gate.sh > "$d/tools/gate.sh"
+        for s in full fast parts; do
+            rc=0
+            out="$(CHORUS_GATE_LOG="$d/log" bash "$d/tools/gate.sh" "$s" 2>&1)" || rc=$?
+            if [ "$rc" != 2 ] || ! grep -qF -- "$want" <<< "$out" || grep -q 'rc=' <<< "$out"; then
+                fail "${FUNCNAME[0]}" "$what, mode $s: exit $rc, not a refusal saying '$want': $out"
+                bad=1
+            fi
+        done
+    done <<'TABLE'
+a step listed twice|s/^verify  .*/&\ntest test -/|test is listed twice (test, test)
+a step claimed by two parts|s/^verify  .*/&\nimage firmware -/|image is listed twice (firmware, app)
+a step with no part|s/^alsa-null .*/alsa-null - -/|alsa-null is in no part (-)
+a step with its part left out|s/^alsa-null .*/alsa-null -/|is not a step, one part and its needs
+a step gone from the list|/^alsa-null .*/d|alsa-null is a case of script_step and in no part
+a step with no case|s/^verify  .*/&\nnew-step app -/|new-step is no case of script_step
+a need in another part|s/^qemu-boot .*/qemu-boot app firmware-esp32s3-qemu/|qemu-boot needs firmware-esp32s3-qemu, which is in another part (emulator)
+a need after its step|s/^build  .*/build app web-smoke/|build needs web-smoke, which is not listed before it
+a cheap step late|s/^clippy  .*//;s/^verify  .*/&\nclippy checks -/|clippy is a cheap step listed after
+TABLE
+    rm -rf "$d"
+    # Nor may a step run beside the list: every `step <name>` of the file is in it.
+    while read -r s; do
+        [ "$s" = parts ] || bash tools/gate.sh steps | grep -q "^$s " || {
+            fail "${FUNCNAME[0]}" "tools/gate.sh runs step $s, which is not in its list"
+            bad=1
+        }
+    done < <(sed -nE 's/^( *|.*(\|\||&&|;|then) )step ([a-z][a-z0-9-]*) .*/\3/p' tools/gate.sh | sort -u)
+    [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
+}
+
 test_gate_quick_keeps_ci_base
 test_gate_full_is_gate
 test_workflows_call_standard_targets
@@ -321,6 +539,9 @@ test_full_gate_label_runs_full_gate
 test_ci_parts_cover_every_slice
 test_changed_rust_agrees_with_the_plan
 test_changed_follows_dev_dependencies_once
+test_workflows_run_every_part
+test_parts_run_what_one_run_runs
+test_gate_refuses_a_broken_step_list
 
 if [ "$fails" -ne 0 ]; then
     echo "gate targets: $fails failed" >&2
