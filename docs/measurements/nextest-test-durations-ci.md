@@ -61,3 +61,6 @@ describe a limit in `.config/nextest.toml`; no time after the change is claimed 
 
 - `regress_0031_f1`: its reads end at the stream's end instead of at a 10 s timeout (ADR 0112,
   the note of 2026-12-21), so it has the 60 s default.
+- `latency_growth` and `lowlat_budget`: each file's simulations run once, in one test that calls
+  every check the table names (ADR 0259, the note of 2026-12-21). Until a nightly times them,
+  their limits are estimates from this table: 180 s from 55.838 s, and 120 s from 35.431 s.
