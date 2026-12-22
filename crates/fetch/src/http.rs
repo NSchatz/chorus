@@ -110,8 +110,12 @@ impl Ctx {
 /// `TimedOut`; a caller that cancelled knows it did and needs no more.
 pub(crate) const CANCELLED: &str = "the fetch was cancelled";
 
+/// The words of the error a read or write past [`Sock::hold_to`]'s deadline
+/// ends with, over a response head. The TLS handshake has its own.
+const HEAD_LATE: &str = "the response headers did not arrive within the read timeout";
+
 /// A connected socket whose reads and writes wait at most the policy's read
-/// timeout, and, when the fetch can be cancelled, look at the [`Cancel`]
+/// timeout, are held to a deadline while one is set, and, when the fetch can be cancelled, look at the [`Cancel`]
 /// every [`CANCEL_SLICE`] while they wait. It sits under TLS, so a wait that
 /// spans several slices is invisible to rustls: it sees bytes, or one final
 /// timeout.
@@ -119,6 +123,10 @@ pub(crate) struct Sock {
     inner: TcpStream,
     cancel: Option<Cancel>,
     patience: Duration,
+    /// The longest one wait in the kernel: the patience, or a cancel slice.
+    slice: Duration,
+    /// When every read and write must be over, whatever arrives meanwhile.
+    deadline: Option<Instant>,
 }
 
 impl Sock {
@@ -128,24 +136,46 @@ impl Sock {
         } else {
             patience
         };
-        inner.set_read_timeout(Some(slice))?;
-        inner.set_write_timeout(Some(slice))?;
         inner.set_nodelay(true)?;
-        Ok(Sock {
+        let sock = Sock {
             inner,
             cancel,
             patience,
-        })
+            slice,
+            deadline: None,
+        };
+        sock.arm(slice)?;
+        Ok(sock)
+    }
+
+    fn arm(&self, wait: Duration) -> io::Result<()> {
+        self.inner.set_read_timeout(Some(wait))?;
+        self.inner.set_write_timeout(Some(wait))
+    }
+
+    /// Holds every read and write from here on to `deadline`, or with `None`
+    /// to the read timeout alone. It is kept here, under TLS, because one
+    /// read of a TLS stream reads the socket until a whole record is in.
+    pub fn hold_to(&mut self, deadline: Option<Instant>) -> io::Result<()> {
+        self.deadline = deadline;
+        self.arm(self.slice)
     }
 
     /// Runs `op` until it does something other than time out, the policy's
-    /// patience runs out, or the fetch is cancelled.
+    /// patience runs out, the deadline passes, or the fetch is cancelled.
     fn patiently<T>(
         &mut self,
         mut op: impl FnMut(&mut TcpStream) -> io::Result<T>,
     ) -> io::Result<T> {
         let began = Instant::now();
         loop {
+            if let Some(due) = self.deadline {
+                let left = due.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, HEAD_LATE));
+                }
+                self.arm(self.slice.min(left))?;
+            }
             match op(&mut self.inner) {
                 Err(e)
                     if matches!(
@@ -156,7 +186,11 @@ impl Sock {
                     if self.cancel.as_ref().is_some_and(|asked| asked()) {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, CANCELLED));
                     }
-                    if self.cancel.is_none() || began.elapsed() >= self.patience {
+                    if self.deadline.is_some_and(|due| Instant::now() >= due) {
+                        continue;
+                    }
+                    let one_wait = self.cancel.is_none() && self.deadline.is_none();
+                    if one_wait || began.elapsed() >= self.patience {
                         return Err(e);
                     }
                 }
@@ -186,6 +220,16 @@ impl Write for Sock {
 pub(crate) enum Transport {
     Plain(Sock),
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, Sock>>),
+}
+
+impl Transport {
+    /// [`Sock::hold_to`] on the socket, under TLS or not.
+    fn hold_to(&mut self, deadline: Option<Instant>) -> io::Result<()> {
+        match self {
+            Transport::Plain(sock) => sock.hold_to(deadline),
+            Transport::Tls(tls) => tls.sock.hold_to(deadline),
+        }
+    }
 }
 
 impl Read for Transport {
@@ -225,7 +269,8 @@ impl Write for Transport {
 /// A socket timeout surfaces as `WouldBlock` on Linux; callers see `TimedOut`.
 fn timeout_named(e: io::Error) -> io::Error {
     if e.kind() == io::ErrorKind::TimedOut
-        && e.get_ref().is_some_and(|m| m.to_string() == CANCELLED)
+        && e.get_ref()
+            .is_some_and(|m| [CANCELLED, HEAD_LATE].contains(&m.to_string().as_str()))
     {
         return e;
     }
@@ -296,10 +341,7 @@ impl<R: Read> Buffered<R> {
                 return Err(None);
             }
             if self.start == self.end && deadline.is_some_and(|due| Instant::now() > due) {
-                return Err(Some(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the response headers did not arrive within the read timeout",
-                )));
+                return Err(Some(io::Error::new(io::ErrorKind::TimedOut, HEAD_LATE)));
             }
             match self.byte().map_err(Some)? {
                 None => return Ok(None),
@@ -739,10 +781,12 @@ fn connect(ctx: &mut Ctx, url: &Url) -> Result<Transport, FetchError> {
         }
         match TcpStream::connect_timeout(&addr, ctx.policy.connect_timeout) {
             Ok(sock) => {
-                let sock = Sock::new(sock, ctx.policy.read_timeout, ctx.cancel.clone())?;
+                let mut sock = Sock::new(sock, ctx.policy.read_timeout, ctx.cancel.clone())?;
                 return match tls_config {
                     None => Ok(Transport::Plain(sock)),
                     Some(config) => {
+                        // The handshake as a whole, then `get` holds the head.
+                        sock.hold_to(Some(Instant::now() + ctx.policy.read_timeout))?;
                         Ok(Transport::Tls(Box::new(tls::handshake(config, url, sock)?)))
                     }
                 };
@@ -786,6 +830,7 @@ pub(crate) fn get(
         let transport = connect(ctx, &url)?;
         let deadline = Instant::now() + ctx.policy.read_timeout;
         let mut conn = Buffered::new(transport);
+        conn.inner.hold_to(Some(deadline))?;
         conn.inner
             .write_all(request_bytes(&url, range_from, icy).as_bytes())
             .and_then(|()| conn.inner.flush())?;
@@ -798,16 +843,14 @@ pub(crate) fn get(
         };
         match head.status {
             200 | 206 => {
-                let coded = head
-                    .headers
-                    .all("content-encoding")
-                    .find(|c| !c.eq_ignore_ascii_case("identity") && !c.is_empty());
-                if let Some(coding) = coded {
+                if let Some(coding) = content_coding(&head.headers) {
                     return Err(FetchError::Unsupported(format!(
                         "http: content coding {coding}"
                     )));
                 }
                 let framing = framing_of(&head)?;
+                // The body comes at the reader's pace: no deadline from here.
+                conn.inner.hold_to(None)?;
                 return Ok(Response {
                     url,
                     head,
@@ -833,6 +876,18 @@ pub(crate) fn get(
             status => return Err(FetchError::Http(status)),
         }
     }
+}
+
+/// The content codings a response names other than `identity` (RFC 9110
+/// section 8.4), or `None` when its body is as it is.
+fn content_coding(headers: &Headers) -> Option<String> {
+    let codings: Vec<&str> = headers
+        .all("content-encoding")
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("identity"))
+        .collect();
+    (!codings.is_empty()).then(|| codings.join(", "))
 }
 
 /// The first byte position of a `Content-Range: bytes first-last/total`
@@ -1360,5 +1415,26 @@ mod tests {
             content_range("bytes 5-9/18446744073709551616"),
             Some((5, None))
         );
+    }
+
+    #[test]
+    fn only_a_coding_other_than_identity_is_a_content_coding() {
+        for (fields, want) in [
+            ("X: y", None),
+            ("Content-Encoding:", None),
+            ("Content-Encoding: identity, Identity", None),
+            (
+                "Content-Encoding: identity\r\nContent-Encoding: identity",
+                None,
+            ),
+            ("Content-Encoding: identity, gzip", Some("gzip")),
+            (
+                "Content-Encoding: br\r\nContent-Encoding: gzip",
+                Some("br, gzip"),
+            ),
+        ] {
+            let head = head_of(&format!("HTTP/1.1 200 OK\r\n{fields}\r\n\r\n")).unwrap();
+            assert_eq!(content_coding(&head.headers).as_deref(), want, "{fields}");
+        }
     }
 }

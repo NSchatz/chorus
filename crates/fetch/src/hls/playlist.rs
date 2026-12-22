@@ -20,6 +20,11 @@ use crate::error::FetchError;
 /// Playlist" of a version it does not support.
 pub const MAX_VERSION: u64 = 7;
 
+/// The longest `EXT-X-TARGETDURATION` accepted, in seconds. ASSUMED, not
+/// measured: far past any real target duration (they are seconds), and it
+/// bounds how long a live playlist's reload is waited for.
+pub const MAX_TARGET_DURATION: u64 = 3600;
+
 /// One `EXT-X-STREAM-INF` and its URI line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Variant {
@@ -235,7 +240,13 @@ pub fn parse(text: &str) -> Result<Playlist, FetchError> {
                 }
                 "-X-TARGETDURATION" => {
                     media_tags = true;
-                    target_duration = Some(integer(value, "EXT-X-TARGETDURATION")?);
+                    let seconds = integer(value, "EXT-X-TARGETDURATION")?;
+                    if seconds > MAX_TARGET_DURATION {
+                        return Err(unsupported(&format!(
+                            "a target duration of {seconds} s (EXT-X-TARGETDURATION above {MAX_TARGET_DURATION})"
+                        )));
+                    }
+                    target_duration = Some(seconds);
                 }
                 "-X-MEDIA-SEQUENCE" => {
                     media_tags = true;
@@ -822,12 +833,15 @@ mod tests {
 
     #[test]
     fn the_largest_numbers_are_read_and_do_not_overflow_the_start() {
-        let text = "#EXTM3U\n#EXT-X-TARGETDURATION:18446744073709551615\n\
+        let text = "#EXTM3U\n#EXT-X-TARGETDURATION:3600\n\
                     #EXT-X-MEDIA-SEQUENCE:18446744073709551615\n\
                     #EXTINF:18446744073709551.615,\na.mp3\n#EXTINF:18446744073709551.615,\nb.mp3\n";
         match parse(text) {
             Ok(Playlist::Media(m)) => {
-                assert_eq!(m.target_duration, u64::MAX);
+                let m = Media {
+                    target_duration: u64::MAX,
+                    ..m
+                };
                 assert_eq!(m.media_sequence, u64::MAX);
                 assert_eq!(m.segments[0].duration_ms, u64::MAX);
                 assert_eq!(start_index(&m), 1);
@@ -851,6 +865,26 @@ mod tests {
         assert_eq!(duration_ms("18446744073709551616"), None);
         for bad in [".", "1.2.3", "1.x", "+1", "\u{ff11}", "1.\u{ff11}"] {
             assert_eq!(duration_ms(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_target_duration_is_read_up_to_an_hour_and_refused_above() {
+        let text = |seconds: u64| format!("#EXTM3U\n#EXT-X-TARGETDURATION:{seconds}\n");
+        assert!(matches!(
+            parse(&text(3600)),
+            Ok(Playlist::Media(m)) if m.target_duration == 3600
+        ));
+        for seconds in [3601, u64::MAX] {
+            match parse(&text(seconds)) {
+                Err(FetchError::Unsupported(what)) => assert_eq!(
+                    what,
+                    format!(
+                        "hls: a target duration of {seconds} s (EXT-X-TARGETDURATION above 3600)"
+                    )
+                ),
+                other => panic!("{seconds}: {other:?}"),
+            }
         }
     }
 

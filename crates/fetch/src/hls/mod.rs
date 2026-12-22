@@ -222,7 +222,8 @@ impl HlsStream {
     /// media sequence number above the last one loaded (section 6.3.5).
     fn reload(&mut self) -> Result<(), FetchError> {
         let wait = reload_wait(self.target, self.last_changed);
-        // The playlist chooses the target duration, up to what a u64 holds.
+        // The parser bounds the target duration; the clock's range is not
+        // left to depend on that.
         let Some(due) = self.last_load.checked_add(wait) else {
             return Err(FetchError::Malformed(
                 "hls: a target duration too long to wait for".into(),
