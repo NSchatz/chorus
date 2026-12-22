@@ -208,6 +208,80 @@ test_full_gate_label_runs_full_gate() {
     fi
 }
 
+# 10. ci.yml's parts are 1 to N, each told its own K/N, so between them they run every slice of the
+# tests; and tools/gate.sh refuses a part that is not one, before it runs a step.
+test_ci_parts_cover_every_slice() {
+    local ci=.github/workflows/ci.yml parts n want bad out rc expr
+    # shellcheck disable=SC2016  # the workflow's own expression, matched as text
+    expr='CHORUS_TEST_PART: ${{ matrix.part }}/${{ strategy.job-total }}'
+    parts="$(sed -n 's/^ *part: \[\(.*\)\]$/\1/p' "$ci" | tr -d ' ')"
+    n="$(tr ',' '\n' <<< "$parts" | wc -l)"
+    want="$(seq -s, 1 "$n")"
+    if [ -z "$parts" ] || [ "$parts" != "$want" ]; then
+        fail "${FUNCNAME[0]}" "$ci's matrix parts are '$parts', not 1 to N in order"
+        return
+    elif ! grep -qF "$expr" "$ci"; then
+        fail "${FUNCNAME[0]}" "$ci does not give each part its own K/N"
+        return
+    elif ! grep -qE '^ *fail-fast: false$' "$ci"; then
+        fail "${FUNCNAME[0]}" "$ci ends the other parts when one fails"
+        return
+    fi
+    for bad in 0/3 4/3 3 a/b 1/3/3; do
+        rc=0
+        out="$(CHORUS_TEST_PART="$bad" CHORUS_GATE_LOG="$(mktemp -d)" bash tools/gate.sh changed 2>&1)" || rc=$?
+        if [ "$rc" -ne 2 ] || grep -q 'rc=' <<< "$out"; then
+            fail "${FUNCNAME[0]}" "tools/gate.sh took CHORUS_TEST_PART=$bad (exit $rc): $out"
+            return
+        fi
+    done
+    pass "${FUNCNAME[0]}"
+}
+
+# 11. `tools/changed.sh --rust`, by which ci.yml's parts 2 and 3 decide whether to run, says `rust`
+# exactly when the whole plan names a crate. A path it missed would leave part 1 running its slice
+# of the tests and nobody the rest, all green.
+test_changed_rust_agrees_with_the_plan() {
+    local dir path want short full bad=0
+    dir="$(mktemp -d)"
+    git clone -q --shared --no-tags . "$dir/repo" 2> /dev/null
+    cp tools/changed.sh "$dir/repo/tools/"
+    git -C "$dir/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -am base
+    while IFS='|' read -r path want; do
+        mkdir -p "$dir/repo/$(dirname "$path")"
+        printf '\n' >> "$dir/repo/$path"
+        short="$(bash "$dir/repo/tools/changed.sh" --rust HEAD)"
+        full="$(bash "$dir/repo/tools/changed.sh" HEAD | grep -m 1 -o '^crate' || true)"
+        git -C "$dir/repo" reset -q --hard
+        git -C "$dir/repo" clean -fdq
+        if [ "$short" != "$want" ] || [ "${full:+rust}" != "$want" ]; then
+            fail "${FUNCNAME[0]}" "$path: --rust says '$short', the plan '${full:+rust}', wanted '$want'"
+            bad=1
+        fi
+    done << 'TABLE'
+crates/server/src/main.rs|rust
+crates/hostprobe/src/lib.rs|rust
+web/src/main.js|rust
+Cargo.lock|rust
+.config/nextest.toml|rust
+deploy/endpoint/client.conf|rust
+deploy/endpoint/front-panel.conf|rust
+docs/measurements/free-run-baseline.conf|rust
+tools/bench/topics.conf|rust
+docs/app.md|
+tools/gate.sh|
+firmware/src/amp.c|
+.github/workflows/ci.yml|
+TABLE
+    # A base git cannot read is a failure, not a change that touches nothing.
+    if short="$(bash "$dir/repo/tools/changed.sh" --rust no-such-commit 2> /dev/null)"; then
+        fail "${FUNCNAME[0]}" "--rust passed on a base that does not exist, printing '$short'"
+        bad=1
+    fi
+    rm -rf "$dir"
+    [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
+}
+
 test_gate_quick_keeps_ci_base
 test_gate_full_is_gate
 test_workflows_call_standard_targets
@@ -217,6 +291,8 @@ test_bare_make_builds_nothing
 test_changed_maps_step_scripts
 test_gate_runs_every_mapped_step
 test_full_gate_label_runs_full_gate
+test_ci_parts_cover_every_slice
+test_changed_rust_agrees_with_the_plan
 
 if [ "$fails" -ne 0 ]; then
     echo "gate targets: $fails failed" >&2
