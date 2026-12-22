@@ -7,20 +7,17 @@
 //! `error-av-trim-*`, `error-sound-tv-upmix`, `state-rich`) and run in
 //! `tests/catalog_v2.rs`.
 
+mod common;
+
 use chorus_control::catalog::{decode_command, Command};
-use chorus_control::json::{self, Value};
+use chorus_control::json;
 use chorus_control::persist::{load, render, STATE_FORMAT};
 use chorus_control::theater::{tv_play_at_lead_ns, TvUpmix, AV_TRIM_MS};
 use chorus_control::zones::{Zone, Zones};
 
-const MS: u64 = 1_000_000;
+use common::{apply, zone_state};
 
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
-}
+const MS: u64 = 1_000_000;
 
 fn refused(zones: &mut Zones, text: &str, field: &str) {
     let before = zones.encode_state();
@@ -39,18 +36,6 @@ fn house() -> Zones {
     zones.add(Zone::new("living")).unwrap();
     zones.add(Zone::new("kitchen")).unwrap();
     zones
-}
-
-fn zone_state(zones: &Zones, id: &str) -> Value {
-    let state = json::parse(&zones.encode_state()).unwrap();
-    match state.get("zones") {
-        Some(Value::Arr(items)) => items
-            .iter()
-            .find(|z| z.get("id").and_then(Value::as_str) == Some(id))
-            .cloned()
-            .expect("the room is in the state"),
-        _ => panic!("no zones"),
-    }
 }
 
 #[test]

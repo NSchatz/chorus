@@ -6,10 +6,14 @@
 //! Nothing here carries audio. What the server does with microphone audio is
 //! `crates/server/tests/voice_intake.rs`.
 
+mod common;
+
 use chorus_control::catalog::{decode_command, Command, WakeWord, MAX_WAKE_WORDS};
 use chorus_control::json::{self, Value};
 use chorus_control::persist::{self, load, render, write_file, STATE_FORMAT};
 use chorus_control::zones::{Zone, Zones};
+
+use common::apply;
 
 fn house() -> Zones {
     let mut zones = Zones::new("127.0.0.1:4010");
@@ -17,13 +21,6 @@ fn house() -> Zones {
         zones.add(Zone::new(id)).unwrap();
     }
     zones
-}
-
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
 }
 
 /// A room's `voice_enabled` and `mic_muted`, off the state message.
