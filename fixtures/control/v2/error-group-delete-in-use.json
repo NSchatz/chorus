@@ -1,0 +1,1 @@
+{"v":2,"t":"error","field":"group","detail":"saved group 'upstairs' is the target of alarm 'weekday', the autoplay rule of 'endpoint-c/line-1'; give each another target first (an alarm can be deleted instead)"}
