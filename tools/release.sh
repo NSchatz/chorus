@@ -25,9 +25,9 @@
 #                                                    checked against Cargo.lock's checksum
 #   SHA256SUMS, NOTES.md                             digests; the release notes body
 #
-# Nothing is published, flashed or pushed here: `gh release create` is the separate
-# publish job of .github/workflows/release.yml (docs/release.md), flashing is the owner's
-# at the bench, and .github/workflows/publish-images.yml pushes the images.
+# Nothing is published, flashed or pushed here: .github/workflows/release.yml runs this in a
+# job that cannot write, then pushes the two images built here and creates the GitHub release,
+# each in a job of its own (docs/release.md). Flashing is the owner's at the bench.
 #
 # `tools/release.sh --list` prints the artifact names of the workspace's version and builds
 # nothing (`make soloist-lists` reads it); a release's directory is held to the same list
@@ -196,14 +196,15 @@ Artifacts:
 - \`chorus-server-v$VER-$TARGET\`: the static server binary.
 - \`chorus-server-v$VER-oci.tar\`: the server as an OCI image layout tarball (base
   \`gcr.io/distroless/static-debian12:nonroot\`, digest-pinned in tools/image.sh). Manifest
-  digest \`$MANIFEST_DIGEST\`. \`.github/workflows/publish-images.yml\` pushes it to ghcr.io
-  under the release's version (docs/release.md).
+  digest \`$MANIFEST_DIGEST\`. \`.github/workflows/release.yml\` pushes this tarball to
+  ghcr.io as \`chorus-server:$VER\` before it creates the release (docs/release.md).
 - \`chorus-soloist-v$VER-oci.tar\`: one Spotify Soloist receiver as an OCI image layout
   tarball: PipeWire, WirePlumber and \`chorus-soloistd\` on \`debian:trixie-slim\`
   (digest-pinned in tools/soloist-image.sh), with $SOLOIST_PACKAGES Debian packages pinned by
   sha256 in deploy/soloist/debian-packages.pins. Manifest digest \`$SOLOIST_DIGEST\`. It holds
   no Spotify software: Soloist is proprietary, and whoever runs the image mounts their own
-  binary and API key (docs/soloist.md). It is in no registry.
+  binary and API key (docs/soloist.md). \`.github/workflows/release.yml\` pushes this tarball
+  to ghcr.io as \`chorus-soloist:$VER\` before it creates the release.
 - \`chorus-soloist-v$VER-NOTICES.md\`: that image's notices: every Debian package in it, its
   version, and the Debian source package that is its source, at snapshot.debian.org.
 - \`chorus-soloist-v$VER-debian-sources.tar\`: the source of that image's Debian packages:
@@ -214,8 +215,9 @@ Artifacts:
 - \`chorus-endpoint-esp32s3-v$VER.bin\` and \`.tar.gz\`: the ESP32-S3 endpoint image built
   with ESP-IDF $IDF_VER, with the bootloader, partition table and flasher_args.json. The
   firmware safety scans (no eFuse writes, Secure Boot, Flash Encryption or anti-rollback)
-  passed on this build. It is not yet a working speaker (no I2S playout path; goals 8-9),
-  and flashing is the owner's act at the bench.
+  passed on this build. Its I2S playout path is compiled, and its core tested on a host
+  against a model; it has not run on a board (firmware/README.md). Flashing is the owner's
+  act at the bench.
 - \`chorus-endpoint_${VER}_arm64.deb\` and \`chorus-endpoint_${VER}_amd64.deb\`: the Linux
   endpoint package (chorus-client, its systemd unit \`chorus-client.service\`, the config
   \`/etc/chorus/client.conf\`, real-time limits, and \`chorus-verify-host\`), cross-built
@@ -240,6 +242,11 @@ on with it. The firmware links ESP-IDF components (ESP-IDF is Apache-2.0; its bu
 third-party components carry their own licences, listed in ESP-IDF's
 \`docs/en/COPYRIGHT.rst\`), whose source is ESP-IDF $IDF_VER at the commit pinned in
 \`firmware/config/endpoint.conf\`.
+
+Going back: pin the previous release's images by digest, or install its packages. A tag, a
+release or an image is never deleted, moved or replaced. Copy the server's state file before
+an update: an older server refuses to start on one with a section or field it does not know
+(docs/release.md, "Going back").
 
 SHA256SUMS:
 \`\`\`
