@@ -20,7 +20,7 @@
 #   chorus-endpoint-devkitc-s3-louderhat-wired-v<ver>.tar.gz
 #                                                    the same for the first bench prototype's
 #                                                    boards (docs/first-sound.md), with the
-#                                                    flash_args esptool reads and the profile
+#                                                    flash_args of its build and the profile
 #   chorus-endpoint_<ver>_arm64.deb, _amd64.deb      the Linux endpoint package, one per
 #                                                    architecture (tools/endpoint-package.sh,
 #                                                    checked there; docs/linux-endpoint.md)
@@ -51,7 +51,7 @@ ROOT="$(pwd)"
 
 TARGET=x86_64-unknown-linux-musl
 # The board profile of the first bench prototype (docs/first-sound.md): its image is released so
-# that the bench needs esptool and no ESP-IDF.
+# that the bench needs no ESP-IDF.
 PROTOTYPE=devkitc-s3-louderhat-wired
 
 # The MPL-2.0 crates of the shipped binaries (step 5), as "name version" lines.
@@ -261,7 +261,7 @@ Artifacts:
   act at the bench.
 - \`chorus-endpoint-$PROTOTYPE-v$VER.tar.gz\`: the same endpoint, built and scanned the same
   way for the first bench prototype (an ESP32-S3-DevKitC-1, a Louder Raspberry Hat Plus and a
-  W5500 module), with the \`flash_args\` esptool reads. docs/first-sound.md wires and starts it.
+  W5500 module), with its build's \`flash_args\`. docs/first-sound.md wires and starts it.
   It has not run on a board either.
 - \`chorus-endpoint_${VER}_arm64.deb\` and \`chorus-endpoint_${VER}_amd64.deb\`: the Linux
   endpoint package (chorus-client, its systemd unit \`chorus-client.service\`, the config
