@@ -403,7 +403,7 @@ pub(super) fn refuse_unread_with(connection: &mut TcpStream, status: &str, body:
     }
 }
 
-/// The error message every refusal in this file is written as.
+/// The error message every refusal of the control channel is written as.
 pub(super) fn error_body(detail: &str) -> String {
     format!(
         "{{\"v\":1,\"t\":\"error\",\"field\":\"\",\"detail\":\"{}\"}}",
