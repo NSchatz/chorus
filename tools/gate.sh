@@ -62,6 +62,11 @@
 #                             says each default; `bash tools/web.sh smoke-install` downloads
 #                             the build once, and a missing one fails the step)
 #   NEXTEST_TEST_THREADS     how many tests run at once (default: .config/nextest.toml)
+#   CHORUS_TEST_PART          `gate-changed` only: K/N, this run's part of N that run at once on
+#                             a runner each (.github/workflows/ci.yml). When the change selects
+#                             chorus-server, part K runs the K-th of N slices of the tests, and
+#                             part 1 every other step too; when it does not, part 1 runs
+#                             everything and the others nothing. Unset: everything, in one run
 #   CHORUS_FIRMWARE_JOBS      make's job count for the firmware host build (default 8)
 
 # Every step function is invoked by name through step(), which shellcheck
@@ -406,7 +411,18 @@ script_step() {
 
 echo "gate: $MODE, $(git rev-parse --short HEAD 2>/dev/null), $(cargo --version), IDF_PY_BUILD_JOBS=${IDF_PY_BUILD_JOBS:-2}" | tee -a "$LOG/summary.txt"
 
-conventions
+# Which part of a split changed-only gate this is (CHORUS_TEST_PART, above); 1 when it is not split.
+PART=1
+if [ -n "${CHORUS_TEST_PART:-}" ]; then
+    if [ "$MODE" != changed ] || ! [[ "$CHORUS_TEST_PART" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] ||
+        [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+        echo "gate: CHORUS_TEST_PART is '$CHORUS_TEST_PART' in mode $MODE; it is K/N, K from 1 to N, in mode changed only"
+        exit 2
+    fi
+    PART="${BASH_REMATCH[1]}"
+fi
+
+[ "$PART" -gt 1 ] || conventions
 
 if [ "$MODE" = tier-fast ]; then
     # The steps of the full gate that check the Rust code itself, without the long runs (the
@@ -449,7 +465,19 @@ if [ "$MODE" = changed ]; then
         "$(printf '%s\n' "$plan" | awk '{ print ($1 == "crate" || $1 == "step" ? $2 : $1) }' | paste -sd' ' -)" |
         tee -a "$LOG/summary.txt"
     [ -n "$plan" ] || echo "gate: nothing to build or test (no crate, web/, integrations/, firmware/ or gate step script change)" | tee -a "$LOG/summary.txt"
-    if [ "${#crates[@]}" -gt 0 ]; then
+    # CHORUS_TEST_PART (above). The tests are worth splitting only where chorus-server's are among
+    # them: its wall-clock group runs one test at a time and is most of the run.
+    partition=()
+    if [ -n "${CHORUS_TEST_PART:-}" ] && printf '%s\n' "${crates[@]}" | grep -qx chorus-server; then
+        partition=(--partition "slice:$CHORUS_TEST_PART")
+        echo "gate: tests: slice $CHORUS_TEST_PART" | tee -a "$LOG/summary.txt"
+    fi
+    if [ "$PART" -gt 1 ]; then
+        # The other parts' tests and nothing else: part 1 runs every other step.
+        [ "${#partition[@]}" -gt 0 ] || crates=()
+        libs=() docpkgs=() steps=() plan=""
+    fi
+    if [ "${#crates[@]}" -gt 0 ] && [ "$PART" -eq 1 ]; then
         step fmt          cargo fmt --all --check
         step clippy       cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
     fi
@@ -471,7 +499,7 @@ if [ "$MODE" = changed ]; then
             local rc=0
             MISE_TRUSTED_CONFIG_PATHS="$ROOT" \
                 mise exec "aqua:nextest-rs/nextest/cargo-nextest@$NEXTEST_VERSION" -- \
-                cargo nextest run "${pkgs[@]}" --locked --no-tests=pass || rc=1
+                cargo nextest run "${pkgs[@]}" "${partition[@]}" --locked --no-tests=pass || rc=1
             if [ "${#docpkgs[@]}" -gt 0 ]; then
                 cargo test --doc "${docpkgs[@]}" --locked || rc=1
             fi

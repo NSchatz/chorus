@@ -50,6 +50,16 @@ jobs:
     # No CARGO_*, CMAKE_* or RUST* variable at the job level: rust-cache folds
     # them into its key, and this job restores nightly.yml's cache.
     runs-on: ubuntu-24.04
+    # The tests of a change that reaches chorus-server are split over these
+    # parts, each its own runner, since most of their time is the real-time
+    # tests that run one at a time (ADR 0112's note of 2026-12-21). Part 1 runs
+    # every other step too; for any other change, and for the full gate, the
+    # other parts stop after the plan step. Every part runs to its end, so a
+    # red run names every failing test.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       # Full history: the conventions checks read it, and the change is the
       # diff from the base.
@@ -66,6 +76,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PART: ${{ matrix.part }}
           FULL_GATE: >-
             ${{ contains(github.event.pull_request.labels.*.name,
             'full-gate') }}
@@ -81,6 +92,19 @@ jobs:
             echo "CHORUS_GATE_PR=$PR_NUMBER" >> "$GITHUB_ENV"
           fi
           git diff --name-only "$base"...HEAD | sed 's/^/changed: /'
+          # What tools/changed.sh can map to a crate; the gate itself decides
+          # whether chorus-server is among them (CHORUS_TEST_PART).
+          rust='^(crates/|web/|fixtures/|third_party/|config/|[^/]*\.conf$)'
+          rust="$rust|^(Cargo\.(toml|lock)|rust-toolchain\.toml)$"
+          rust="$rust|^\.config/nextest\.toml$"
+          if [ "$PART" != 1 ]; then
+            if [ "$FULL_GATE" = true ] ||
+              ! git diff --name-only "$base"...HEAD | grep -q -E "$rust"; then
+              echo "part $PART: nothing to run; part 1 runs everything"
+              exit 0
+            fi
+          fi
+          echo "run=1" >> "$GITHUB_OUTPUT"
           # A pull request labelled full-gate runs the full gate, which needs
           # everything below.
           if [ "$FULL_GATE" = true ]; then
@@ -120,6 +144,7 @@ jobs:
       # https://github.com/jdx/mise-action/releases/tag/v5.0.0, read
       # 2026-09-30).
       - name: Pinned tools
+        if: steps.plan.outputs.run == '1'
         uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5  # v5.0.0
         with:
           version: 2026.7.5
@@ -143,6 +168,7 @@ jobs:
       # rust-toolchain.toml names the exact toolchain; rustup installs it on
       # first use.
       - name: Toolchain
+        if: steps.plan.outputs.run == '1'
         run: rustup show active-toolchain
 
       # The nightly full gate saves this cache from main; this job only
@@ -150,6 +176,7 @@ jobs:
       # https://github.com/Swatinem/rust-cache/releases/tag/v2.9.2 (read
       # 2026-10-06).
       - name: Rust build cache
+        if: steps.plan.outputs.run == '1'
         # Swatinem/rust-cache v2.9.2
         uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7
         with:
@@ -197,6 +224,7 @@ jobs:
       # the runner's temp directory, every term masked; a fork's pull request
       # has no secrets and the step prints SKIPPED there only.
       - name: Identity term list
+        if: matrix.part == 1
         env:
           TERMS: ${{ secrets.CHORUS_IDENTITY_TERMS_LIST }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -220,8 +248,9 @@ jobs:
           echo "CHORUS_IDENTITY_TERMS=$f" >> "$GITHUB_ENV"
 
       - name: make gate-quick
-        if: steps.plan.outputs.full != '1'
+        if: steps.plan.outputs.full != '1' && steps.plan.outputs.run == '1'
         env:
+          CHORUS_TEST_PART: ${{ matrix.part }}/${{ strategy.job-total }}
           IDF_PY_BUILD_JOBS: "2"
           CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: make gate-quick
@@ -241,7 +270,7 @@ jobs:
         # actions/upload-artifact v4.6.2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: gate-logs
+          name: gate-logs-${{ matrix.part }}
           # The emulator runs keep their consoles, the server's log and the
           # emulator's own output in a directory each.
           path: |
