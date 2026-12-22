@@ -283,12 +283,23 @@ impl<R: Read> Buffered<R> {
 
     /// One line without its terminator (CRLF or a bare LF), or `None` when
     /// the stream ends before a line does. `budget` is decremented by the
-    /// bytes consumed; running out is `Err(None)`.
-    fn line(&mut self, budget: &mut usize) -> Result<Option<Vec<u8>>, Option<io::Error>> {
+    /// bytes consumed; running out is `Err(None)`. A `deadline` is looked at
+    /// before every read of the stream, so a line that drips in is held to it.
+    fn line(
+        &mut self,
+        budget: &mut usize,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Vec<u8>>, Option<io::Error>> {
         let mut line = Vec::new();
         loop {
             if *budget == 0 {
                 return Err(None);
+            }
+            if self.start == self.end && deadline.is_some_and(|due| Instant::now() > due) {
+                return Err(Some(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the response headers did not arrive within the read timeout",
+                )));
             }
             match self.byte().map_err(Some)? {
                 None => return Ok(None),
@@ -348,13 +359,7 @@ pub(crate) fn read_head<R: Read>(
 ) -> Result<Head, FetchError> {
     let mut budget = max_header_bytes;
     let mut next_line = |conn: &mut Buffered<R>| -> Result<Vec<u8>, FetchError> {
-        if Instant::now() > deadline {
-            return Err(FetchError::Io(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the response headers did not arrive within the read timeout",
-            )));
-        }
-        match conn.line(&mut budget) {
+        match conn.line(&mut budget, Some(deadline)) {
             Ok(Some(line)) => Ok(line),
             Ok(None) => Err(FetchError::Io(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -554,7 +559,7 @@ impl<R: Read> Body<R> {
     }
 
     fn chunk_line(&mut self, budget: &mut usize) -> io::Result<Vec<u8>> {
-        match self.conn.line(budget) {
+        match self.conn.line(budget, None) {
             Ok(Some(line)) => Ok(line),
             Ok(None) => Err(cut_short("the connection closed inside a chunked body")),
             Err(Some(e)) => Err(e),
@@ -793,12 +798,14 @@ pub(crate) fn get(
         };
         match head.status {
             200 | 206 => {
-                if let Some(coding) = head.headers.get("content-encoding") {
-                    if !coding.eq_ignore_ascii_case("identity") && !coding.is_empty() {
-                        return Err(FetchError::Unsupported(format!(
-                            "http: content coding {coding}"
-                        )));
-                    }
+                let coded = head
+                    .headers
+                    .all("content-encoding")
+                    .find(|c| !c.eq_ignore_ascii_case("identity") && !c.is_empty());
+                if let Some(coding) = coded {
+                    return Err(FetchError::Unsupported(format!(
+                        "http: content coding {coding}"
+                    )));
                 }
                 let framing = framing_of(&head)?;
                 return Ok(Response {
@@ -1125,5 +1132,233 @@ mod tests {
         assert_eq!(content_range("bytes 0-0/*"), Some((0, None)));
         assert_eq!(content_range("bytes */1000"), None);
         assert_eq!(content_range("items 1-2/3"), None);
+    }
+
+    const LENGTH_WIRE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nA: b\r\n\r\nhello";
+    const CHUNKED_WIRE: &[u8] =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nT: x\r\n\r\n";
+
+    /// A whole response as `get` reads one: head, framing, then the body.
+    fn response_of(wire: &[u8]) -> Result<Vec<u8>, FetchError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut conn = conn(wire, 64);
+        let head = read_head(&mut conn, 1024, deadline)?;
+        let mut body = Body::new(conn, framing_of(&head)?);
+        let mut out = Vec::new();
+        body.read_to_end(&mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn a_response_cut_at_any_byte_is_an_early_end() {
+        for wire in [LENGTH_WIRE, CHUNKED_WIRE] {
+            assert_eq!(response_of(wire).unwrap(), b"hello");
+            for cut in 0..wire.len() {
+                match response_of(&wire[..cut]) {
+                    Err(FetchError::Io(e)) => {
+                        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof, "cut at {cut}")
+                    }
+                    other => panic!("cut at {cut}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_response_with_any_one_byte_changed_is_read_or_refused() {
+        for good in [LENGTH_WIRE, CHUNKED_WIRE] {
+            for at in 0..good.len() {
+                for value in 0..=u8::MAX {
+                    let mut wire = good.to_vec();
+                    wire[at] = value;
+                    match response_of(&wire) {
+                        Ok(body) => assert!(body.len() < wire.len()),
+                        Err(FetchError::Malformed(_) | FetchError::Unsupported(_)) => {}
+                        Err(FetchError::Io(e))
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+                            ) => {}
+                        Err(e) => panic!("byte {at} as {value}: {e}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_head_that_never_ends_is_refused_at_the_bound() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // One line without an end, then short fields without an end.
+        let endless = io::repeat(b'a');
+        let fields = b"HTTP/1.1 200 OK\r\n".chain(io::Cursor::new(b"a:\n".repeat(1000)));
+        for head in [
+            read_head(&mut Buffered::new(endless), 1024, deadline),
+            read_head(&mut Buffered::new(fields), 1024, deadline),
+        ] {
+            assert!(
+                matches!(&head, Err(FetchError::Refused(rule))
+                    if rule == "response headers larger than 1024 bytes"),
+                "{head:?}"
+            );
+        }
+    }
+
+    /// A reader that sends one byte a read, the second and later ones only
+    /// once `until` has passed, and never a line end.
+    struct Drip {
+        until: Instant,
+        reads: usize,
+    }
+
+    impl Read for Drip {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            while self.reads > 1 && Instant::now() <= self.until {
+                std::hint::spin_loop();
+            }
+            out[0] = b'H';
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn the_head_deadline_holds_inside_a_line() {
+        let until = Instant::now() + Duration::from_millis(20);
+        let mut conn = Buffered::new(Drip { until, reads: 0 });
+        match read_head(&mut conn, 1024, until) {
+            Err(FetchError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::TimedOut),
+            other => panic!("{other:?}"),
+        }
+        assert!(conn.inner.reads <= 2, "{} reads", conn.inner.reads);
+    }
+
+    #[test]
+    fn odd_header_lines_do_not_become_other_fields() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let wire = b"HTTP/1.1 200 OK\r\n folded onto nothing\r\n: no name\r\n\
+                     X-Bytes: a\xffb\r\nX-Twice: 1\r\nX-Twice: 2\r\n\r\n";
+        let head = read_head(&mut conn(wire, 64), 1024, deadline).unwrap();
+        assert_eq!(head.headers.get("x-bytes"), Some("a\u{fffd}b"));
+        assert_eq!(head.headers.get("x-twice"), Some("1"));
+        assert_eq!(head.headers.0.len(), 4);
+    }
+
+    #[test]
+    fn a_content_length_is_digits_that_fit_and_agree() {
+        for bad in [
+            "",
+            "+5",
+            "0x5",
+            "5 5",
+            "5,",
+            "5, 6",
+            "0, 5",
+            "\u{ff15}",
+            "18446744073709551616",
+        ] {
+            let got = framing(&format!("HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\n"));
+            assert!(
+                matches!(got, Err(FetchError::Malformed(_))),
+                "{bad:?}: {got:?}"
+            );
+        }
+        for (good, want) in [("5, 5", 5), ("0005", 5), ("18446744073709551615", u64::MAX)] {
+            let got = framing(&format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {good}\r\n\r\n"
+            ));
+            assert_eq!(got.unwrap(), Framing::Length(want));
+        }
+        // The largest length is a claim, not an allocation.
+        let err = body_of(b"hello", Framing::Length(u64::MAX), 64, 8).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn only_a_single_chunked_coding_is_read() {
+        for (fields, want) in [
+            (
+                "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
+                "chunked, chunked",
+            ),
+            (
+                "Transfer-Encoding: chunked\r\nTransfer-Encoding: gzip",
+                "chunked, gzip",
+            ),
+            ("Transfer-Encoding: xchunked", "xchunked"),
+            ("Transfer-Encoding: chunked;q=1", "chunked;q=1"),
+        ] {
+            match framing(&format!("HTTP/1.1 200 OK\r\n{fields}\r\n\r\n")) {
+                Err(FetchError::Unsupported(what)) => {
+                    assert_eq!(what, format!("http: transfer coding {want}"))
+                }
+                other => panic!("{fields}: {other:?}"),
+            }
+        }
+        // No coding named: the length still counts.
+        assert_eq!(
+            framing("HTTP/1.1 200 OK\r\nTransfer-Encoding: ,\r\nContent-Length: 5\r\n\r\n")
+                .unwrap(),
+            Framing::Length(5)
+        );
+    }
+
+    #[test]
+    fn chunk_sizes_at_their_limits() {
+        let chunked = Framing::Chunked(Chunk::Size);
+        for (wire, kind) in [
+            // The largest size is a claim: the data that is there, then the cut.
+            (&b"ffffffffffffffff\r\nhi"[..], io::ErrorKind::UnexpectedEof),
+            (b"10000000000000000\r\nhi", io::ErrorKind::InvalidData),
+            (b"0x5\r\nhello\r\n", io::ErrorKind::InvalidData),
+            (b"+5\r\nhello\r\n", io::ErrorKind::InvalidData),
+            (b"5 5\r\nhello\r\n", io::ErrorKind::InvalidData),
+            (b";ext=5\r\nhello\r\n", io::ErrorKind::InvalidData),
+            (b"5\xff\r\nhello\r\n", io::ErrorKind::InvalidData),
+            // Shorter and longer data than the size says.
+            (b"7\r\nhello\r\n0\r\n\r\n", io::ErrorKind::InvalidData),
+            (b"4\r\nhello\r\n0\r\n\r\n", io::ErrorKind::InvalidData),
+        ] {
+            let err = body_of(wire, chunked, 3, 8).unwrap_err();
+            assert_eq!(err.kind(), kind, "{:?}", String::from_utf8_lossy(wire));
+        }
+    }
+
+    #[test]
+    fn trailers_are_read_to_their_bound_and_no_further() {
+        // Trailer lines of 32 bytes, then the empty line that ends them.
+        let wire = |lines: usize| {
+            let mut wire = b"0\r\n".to_vec();
+            for _ in 0..lines {
+                wire.extend_from_slice(b"X-Trailer: 0123456789abcdefghi\r\n");
+            }
+            wire.extend_from_slice(b"\r\n");
+            wire
+        };
+        let chunked = Framing::Chunked(Chunk::Size);
+        let fits = MAX_TRAILER_BYTES / 32 - 1;
+        assert_eq!(body_of(&wire(fits), chunked, 64, 8).unwrap(), b"");
+        let err = body_of(&wire(fits + 1), chunked, 64, 8).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_content_range_that_does_not_parse_is_none() {
+        for bad in [
+            "",
+            "bytes",
+            "bytes 5/10",
+            "bytes 0-4",
+            "bytes -5/10",
+            "bytes x-5/10",
+            "bytes 18446744073709551616-5/10",
+        ] {
+            assert_eq!(content_range(bad), None, "{bad:?}");
+        }
+        // A total that does not fit is a total not given.
+        assert_eq!(
+            content_range("bytes 5-9/18446744073709551616"),
+            Some((5, None))
+        );
     }
 }

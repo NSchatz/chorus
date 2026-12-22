@@ -588,3 +588,17 @@ fn what_is_not_http_is_malformed() {
         Err(FetchError::Malformed(_))
     ));
 }
+
+#[test]
+fn a_content_coding_in_a_repeated_header_is_refused_by_name() {
+    let server = Server::start(|_, out| {
+        let _ = out.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\nContent-Encoding: gzip\r\n\
+              Content-Length: 3\r\n\r\nabc",
+        );
+    });
+    assert_eq!(
+        unsupported(open(&server.url("/z"), &policy())),
+        "http: content coding gzip"
+    );
+}

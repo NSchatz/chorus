@@ -222,7 +222,12 @@ impl HlsStream {
     /// media sequence number above the last one loaded (section 6.3.5).
     fn reload(&mut self) -> Result<(), FetchError> {
         let wait = reload_wait(self.target, self.last_changed);
-        let due = self.last_load + wait;
+        // The playlist chooses the target duration, up to what a u64 holds.
+        let Some(due) = self.last_load.checked_add(wait) else {
+            return Err(FetchError::Malformed(
+                "hls: a target duration too long to wait for".into(),
+            ));
+        };
         if !self.ctx.sleep_until(due) {
             return Err(FetchError::Io(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -259,9 +264,7 @@ impl HlsStream {
         self.last_changed = changed;
         if changed {
             self.changed_at = began;
-        } else if began.duration_since(self.changed_at)
-            > reload_wait(self.target, true) * STALL_TARGET_DURATIONS
-        {
+        } else if began.duration_since(self.changed_at) > stall_after(self.target) {
             return Err(FetchError::Io(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!(
@@ -283,6 +286,11 @@ pub fn reload_wait(target: Duration, last_load_changed: bool) -> Duration {
         target / 2
     };
     wait.max(MIN_RELOAD_WAIT)
+}
+
+/// How long the playlist may stay unchanged before the stream is given up.
+fn stall_after(target: Duration) -> Duration {
+    reload_wait(target, true).saturating_mul(STALL_TARGET_DURATIONS)
 }
 
 /// The index of the first segment in a reloaded playlist that has not been
@@ -436,6 +444,12 @@ mod tests {
             reload_wait(Duration::from_secs(1), false),
             Duration::from_millis(500)
         );
+    }
+
+    #[test]
+    fn the_stall_bound_is_six_target_durations_and_does_not_overflow() {
+        assert_eq!(stall_after(Duration::from_secs(6)), Duration::from_secs(36));
+        assert_eq!(stall_after(Duration::from_secs(u64::MAX)), Duration::MAX);
     }
 
     #[test]

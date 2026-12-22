@@ -11,6 +11,8 @@
 //! `EXT-X-I-FRAMES-ONLY` (4.3.3.6) and a protocol version above 7. Every
 //! other tag is ignored, as section 6.3.1 requires of unrecognised tags.
 
+use std::collections::HashSet;
+
 use crate::error::FetchError;
 
 /// The highest `EXT-X-VERSION` this parser reads: the highest RFC 8216
@@ -95,6 +97,7 @@ pub fn is_playlist_type(content_type: &str) -> bool {
 /// where a quoted value may itself hold commas. Quotes are removed.
 fn attributes(list: &str) -> Result<Vec<(&str, &str)>, FetchError> {
     let mut out: Vec<(&str, &str)> = Vec::new();
+    let mut seen = HashSet::new();
     let mut rest = list.trim();
     while !rest.is_empty() {
         let Some((name, after)) = rest.split_once('=') else {
@@ -116,7 +119,7 @@ fn attributes(list: &str) -> Result<Vec<(&str, &str)>, FetchError> {
         rest = tail.strip_prefix(',').unwrap_or(tail);
         // "A given AttributeName MUST NOT appear more than once ... Clients
         // SHOULD refuse to parse such Playlists" (section 4.2).
-        if out.iter().any(|(seen, _)| *seen == name) {
+        if !seen.insert(name) {
             return Err(malformed("an attribute appears twice in one tag"));
         }
         out.push((name, value.trim()));
@@ -722,5 +725,179 @@ mod tests {
         assert_eq!(attribute(&attrs, "CODECS"), Some("avc1.4d401e,mp4a.40.2"));
         assert_eq!(attribute(&attrs, "RESOLUTION"), Some("640x360"));
         assert_eq!(attribute(&attrs, "AUDIO"), None);
+    }
+
+    #[test]
+    fn a_playlist_cut_at_any_byte_only_loses_its_end() {
+        let text = fixture("vod.m3u8");
+        let full = media("vod.m3u8").segments;
+        for cut in 0..text.len() {
+            match parse(&text[..cut]) {
+                Ok(Playlist::Media(m)) => {
+                    let Some((last, before)) = m.segments.split_last() else {
+                        continue;
+                    };
+                    assert_eq!(before, &full[..before.len()], "cut at {cut}");
+                    let whole = &full[before.len()];
+                    assert!(whole.uri.starts_with(&last.uri), "cut at {cut}");
+                    assert_eq!(last.duration_ms, whole.duration_ms, "cut at {cut}");
+                }
+                Err(FetchError::Malformed(_) | FetchError::Unsupported(_)) => {}
+                other => panic!("cut at {cut}: {other:?}"),
+            }
+        }
+        let text = fixture("master-mp3.m3u8");
+        let full = master("master-mp3.m3u8");
+        for cut in 0..text.len() {
+            match parse(&text[..cut]) {
+                Ok(Playlist::Master(variants)) => {
+                    let before = variants.len() - 1;
+                    assert_eq!(variants[..before], full[..before], "cut at {cut}");
+                }
+                Err(FetchError::Malformed(_) | FetchError::Unsupported(_)) => {}
+                other => panic!("cut at {cut}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_playlist_with_any_one_character_changed_is_read_or_refused() {
+        for good in [
+            "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:5.5,\na.mp3\n",
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"mp3,ac-3\"\nv.m3u8\n",
+        ] {
+            for at in 0..good.len() {
+                // Every ASCII character, and some of two bytes.
+                for value in 0..=u8::MAX {
+                    let text = format!("{}{}{}", &good[..at], value as char, &good[at + 1..]);
+                    match parse(&text) {
+                        // A changed character can split a line, not add two.
+                        Ok(Playlist::Media(m)) => assert!(m.segments.len() <= 2, "{text:?}"),
+                        Ok(Playlist::Master(v)) => assert_eq!(v.len(), 1, "{text:?}"),
+                        Err(FetchError::Malformed(_) | FetchError::Unsupported(_)) => {}
+                        Err(e) => panic!("{text:?}: {e}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_first_line_that_is_not_the_tag_is_refused() {
+        for text in ["", "\n", "\n#EXTM3U\n", "#EXTM3U8\n", "#extm3u\n", "\0"] {
+            assert!(
+                matches!(parse(text), Err(FetchError::Malformed(what))
+                    if what == "hls: the playlist does not start with #EXTM3U"),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn integers_that_are_not_digits_or_do_not_fit_are_refused_by_tag() {
+        for (tag, name) in [
+            ("#EXT-X-VERSION:", "EXT-X-VERSION"),
+            ("#EXT-X-TARGETDURATION:", "EXT-X-TARGETDURATION"),
+            ("#EXT-X-MEDIA-SEQUENCE:", "EXT-X-MEDIA-SEQUENCE"),
+            ("#EXT-X-STREAM-INF:BANDWIDTH=", "BANDWIDTH"),
+        ] {
+            for bad in [
+                "",
+                "+5",
+                "-1",
+                "5 5",
+                "5.0",
+                "\u{ff15}",
+                "18446744073709551616",
+            ] {
+                match parse(&format!("#EXTM3U\n{tag}{bad}\n")) {
+                    Err(FetchError::Malformed(what)) => {
+                        assert_eq!(what, format!("hls: {name} is not a decimal integer"))
+                    }
+                    other => panic!("{tag}{bad}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_largest_numbers_are_read_and_do_not_overflow_the_start() {
+        let text = "#EXTM3U\n#EXT-X-TARGETDURATION:18446744073709551615\n\
+                    #EXT-X-MEDIA-SEQUENCE:18446744073709551615\n\
+                    #EXTINF:18446744073709551.615,\na.mp3\n#EXTINF:18446744073709551.615,\nb.mp3\n";
+        match parse(text) {
+            Ok(Playlist::Media(m)) => {
+                assert_eq!(m.target_duration, u64::MAX);
+                assert_eq!(m.media_sequence, u64::MAX);
+                assert_eq!(m.segments[0].duration_ms, u64::MAX);
+                assert_eq!(start_index(&m), 1);
+                // The sum of the two durations does not fit either.
+                let short_last = Media {
+                    segments: vec![
+                        m.segments[0].clone(),
+                        Segment {
+                            duration_ms: 1,
+                            ..m.segments[1].clone()
+                        },
+                    ],
+                    ..m
+                };
+                assert_eq!(start_index(&short_last), 0);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(duration_ms("18446744073709551.616"), None);
+        assert_eq!(duration_ms("18446744073709552"), None);
+        assert_eq!(duration_ms("18446744073709551616"), None);
+        for bad in [".", "1.2.3", "1.x", "+1", "\u{ff11}", "1.\u{ff11}"] {
+            assert_eq!(duration_ms(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn broken_attribute_lists_are_refused() {
+        for (tag, why) in [
+            // A second METHOD must not hide behind the first.
+            (
+                "#EXT-X-KEY:METHOD=NONE,METHOD=AES-128",
+                "an attribute appears twice in one tag",
+            ),
+            ("#EXT-X-KEY:METHOD", "an attribute without a value"),
+            ("#EXT-X-KEY:METHOD=NONE,URI", "an attribute without a value"),
+            ("#EXT-X-KEY:METHOD=\"NONE", "an unclosed quoted attribute"),
+            ("#EXT-X-KEY", "EXT-X-KEY without METHOD"),
+            ("#EXT-X-STREAM-INF:", "EXT-X-STREAM-INF without BANDWIDTH"),
+            (
+                "#EXT-X-STREAM-INF:BANDWIDTH=1",
+                "a master playlist with no variant",
+            ),
+        ] {
+            match parse(&format!("#EXTM3U\n{tag}\n")) {
+                Err(FetchError::Malformed(what)) => {
+                    assert_eq!(what, format!("hls: {why}"), "{tag}")
+                }
+                other => panic!("{tag}: {other:?}"),
+            }
+        }
+    }
+
+    /// The largest playlist a fetch hands over, all of it one attribute list:
+    /// looking for a repeated name must not compare each with every other.
+    #[test]
+    fn a_tag_with_as_many_attributes_as_fit_is_read_in_linear_time() {
+        let mut text = String::from("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1");
+        let mut n = 0;
+        while text.len() < crate::hls::MAX_PLAYLIST_BYTES - 32 {
+            text.push_str(&format!(",{n:x}="));
+            n += 1;
+        }
+        text.push_str("\nv.m3u8\n");
+        let began = std::time::Instant::now();
+        assert!(matches!(parse(&text), Ok(Playlist::Master(v)) if v[0].bandwidth == 1));
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(5),
+            "{n} attributes took {:?}",
+            began.elapsed()
+        );
     }
 }
