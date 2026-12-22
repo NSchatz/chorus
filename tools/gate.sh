@@ -506,6 +506,9 @@ if [ "$MODE" = changed ]; then
             return "$rc"
         }
         step test         changed_tests
+        # How many tests ran: a green step prints nothing else, and the parts' counts have to add up.
+        sed 's/\x1b\[[0-9;]*m//g' "$LOG/test.log" | grep -E '^ *Summary \[' | sed 's/^ */gate: tests: /' |
+            tee -a "$LOG/summary.txt"
     fi
     # A changed gate step script: that step, and the steps it needs before it (tools/changed.sh).
     # Over the two-minute target as most are, it warns like any other slow run.
