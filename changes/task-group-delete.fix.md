@@ -1,0 +1,1 @@
+- Deleting a saved group that an alarm or an autoplay rule still uses is refused, and the answer names what uses it. Before, the server stopped saving its settings to disk.
