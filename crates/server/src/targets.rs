@@ -34,8 +34,12 @@ pub(crate) struct Spec {
     pub(crate) kind: Kind,
     /// The friendlyName.
     pub(crate) name: String,
-    /// The member rooms.
+    /// The member rooms: a saved group's are the saved ones.
     pub(crate) rooms: Vec<String>,
+    /// The rooms `volume`, `mute` and `limit` are of: those in the group now
+    /// when it is formed, which a room may have left or joined since it was
+    /// saved, else `rooms`.
+    pub(crate) rooms_now: Vec<String>,
     /// What a `take` names to make this target's rooms play together.
     pub(crate) take: String,
     /// The formed group to set the group volume of, when the target's rooms
@@ -247,6 +251,7 @@ pub(crate) fn specs_of(state: &str) -> Option<(i64, Vec<Spec>)> {
             kind: Kind::Room,
             name: room.name.clone(),
             inputs: inputs_for(&members),
+            rooms_now: members.clone(),
             rooms: members,
             take: id.clone(),
             group: None,
@@ -262,8 +267,6 @@ pub(crate) fn specs_of(state: &str) -> Option<(i64, Vec<Spec>)> {
         let id = text(saved, "id")?;
         let members = strings(saved.get("zones"));
         let (group, volume, playing_now) = match formed.get(&id) {
-            // Formed: the rooms in it now, which a room may have left or
-            // joined since it was saved.
             Some(g) => (Some(id.clone()), g.volume, &g.members),
             // Not formed: the average of its rooms, as the group volume
             // would be.
@@ -278,6 +281,7 @@ pub(crate) fn specs_of(state: &str) -> Option<(i64, Vec<Spec>)> {
             name: text(saved, "name").unwrap_or_else(|| id.clone()),
             limit,
             inputs: inputs_for(&members),
+            rooms_now: playing_now.clone(),
             rooms: members,
             take: id,
             group,
@@ -309,6 +313,7 @@ pub(crate) fn specs_of(state: &str) -> Option<(i64, Vec<Spec>)> {
             limit: average(&g.members, &|r| r.limit),
             inputs: inputs_for(&g.members),
             rooms: g.members.clone(),
+            rooms_now: g.members.clone(),
             take: id.clone(),
             group: Some(id.clone()),
             volume: g.volume,
@@ -374,6 +379,8 @@ mod tests {
         let (_, specs) = specs_of(state).unwrap();
         let saved = specs.iter().find(|s| s.kind == Kind::Saved).unwrap();
         assert_eq!((saved.volume, saved.limit), (500, 500));
+        assert_eq!(saved.rooms_now, ["den", "kitchen"], "what a mute reaches");
+        assert_eq!(saved.rooms, ["den", "study"]);
     }
 
     #[test]

@@ -1020,10 +1020,10 @@ impl Renderers {
     }
 
     /// Mute or unmute the target: the catalog has no group mute, so a group
-    /// target mutes every one of its rooms.
+    /// target mutes every one of the rooms in it now.
     fn set_mute(&self, spec: &Spec, mute: bool) -> Result<String, UpnpError> {
         let mut state = Err(error::ACTION_FAILED);
-        for room in &spec.rooms {
+        for room in &spec.rooms_now {
             state = Ok(self.apply_command(&format!(
                 r#"{{"v":1,"t":"mute","zone":"{}","muted":{}}}"#,
                 room, mute
@@ -3035,6 +3035,7 @@ mod tests {
             kind: Kind::Room,
             name: "Kitchen".into(),
             rooms: vec!["kitchen".into()],
+            rooms_now: vec!["kitchen".into()],
             take: "kitchen".into(),
             group: None,
             volume: 400,

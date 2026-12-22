@@ -313,8 +313,7 @@ fn serve_events(mut connection: TcpStream, state: &Arc<ControlState>, version: i
         );
         return;
     };
-    let inbox = state.fanout.subscribe();
-    let opening = state.encoded_state_at(version);
+    let (opening, inbox) = state.follow(version);
     if write!(
         connection,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\
