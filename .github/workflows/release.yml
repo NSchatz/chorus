@@ -1,20 +1,31 @@
 ---
 name: release
 
-# Cuts a chorus release (docs/release.md, ADR 0235). A pushed tag `v<x.y.z>`
-# on a commit of main runs `make release VERSION=<x.y.z>` with the pinned
-# toolchains, as nightly.yml provisions them, and creates the GitHub release
-# from dist/v<x.y.z>/: NOTES.md is its body and every other file it holds
-# is attached. tools/release.sh refuses a commit not on main, a version that
-# differs from Cargo.toml, a dirty tree or an ESP-IDF that is not the pinned
-# one, and holds the directory to `tools/release.sh --list`.
+# Cuts a chorus release (docs/release.md, ADR 0235 and its note of 2026-12-21).
+# A pushed tag `v<x.y.z>` on a commit of main starts this workflow and no other,
+# and each job runs only when every job before it succeeded:
+#
+#   gate     refuses unless the full gate (nightly.yml) is green on this very
+#            commit (tools/full-gate-green.sh); a dry run only warns
+#   build    `make release VERSION=<x.y.z>` with the pinned toolchains, as
+#            nightly.yml provisions them, and a read-only token.
+#            tools/release.sh refuses a commit not on main, a version that
+#            differs from Cargo.toml, a dirty tree or an ESP-IDF that is not
+#            the pinned one, and holds the directory to its `--list`
+#   images   pushes the two image tarballs that build made and tested to
+#            ghcr.io (tools/push-images.sh; `packages: write`)
+#   release  creates the GitHub release, last (tools/publish-release.sh;
+#            `contents: write`): NOTES.md and the image digests are its body,
+#            every other file of dist/v<x.y.z>/ is attached
+#
+# The two jobs that can write run no build script. A failed run is finished
+# with "Re-run failed jobs" (`gh run rerun <id> --failed`), which keeps the
+# build's files: what is already public is checked and left alone.
 #
 # By hand, `dry-run` (the default) builds the release of a commit on main,
 # with Cargo.toml's version (a tag's own, run on a tag), and uploads dist/
 # as a workflow artifact, publishing nothing. `dry-run: false` on a v<x.y.z>
-# tag publishes, which retries a tag whose run failed. The build runs with a
-# read-only token; only the publish job, which runs no build script, can
-# write.
+# tag runs the whole path for that tag.
 #
 # `sources-for: v<x.y.z>`, by hand on main, builds only the Debian source
 # packages of that release's Soloist image (tools/soloist-sources.sh, ADR
@@ -46,12 +57,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    name: the full gate is green on this commit
+    if: github.event_name == 'push' || inputs.sources-for == ''
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      # Which run counts: docs/release.md. No run, one in progress, a red one
+      # or an API error refuses here, before anything is built.
+      - name: Full gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: >-
+            ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+        run: |
+          if bash tools/full-gate-green.sh "$(git rev-parse HEAD)"; then
+            exit 0
+          fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::the full gate is not green on this commit (the" \
+              "line above says why); a release of it would be refused"
+            exit 0
+          fi
+          echo "::error::the full gate is not green on this commit (the line" \
+            "above says why); nothing is built or published"
+          exit 1
+
   build:
     name: make release
+    needs: gate
     if: github.event_name == 'push' || inputs.sources-for == ''
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
     steps:
       # Full history: release.sh checks the commit against main and takes
       # the artifacts' timestamps from it. No credential is left in
@@ -88,6 +135,7 @@ jobs:
           fi
           echo "release v$ver from $(git rev-parse HEAD)"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # The pinned tools from mise.toml, checked against mise.lock's digests
       # (zig and cargo-zigbuild among them), as in nightly.yml.
@@ -132,8 +180,9 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # The release as built: what the publish job attaches, and what a
-      # dry run is checked against (`tools/release.sh --list`).
+      # The release as built: what the images and release jobs publish, and
+      # what a dry run is checked against (`tools/release.sh --list`). Kept
+      # as long as GitHub lets a run's failed jobs be re-run.
       - name: Upload dist
         # actions/upload-artifact v4.6.2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -141,44 +190,98 @@ jobs:
           name: chorus-v${{ steps.version.outputs.version }}
           path: dist/v${{ steps.version.outputs.version }}/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
 
-  publish:
-    name: create the GitHub release
+  images:
+    name: push the images
     needs: build
     if: github.event_name == 'push' || !inputs.dry-run
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
+      packages: write
+    outputs:
+      images: ${{ steps.push.outputs.images }}
     steps:
+      # tools/push-images.sh alone is used from it; nothing is built.
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
       - name: Download dist
         # actions/download-artifact v4.3.0
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: chorus-v${{ needs.build.outputs.version }}
-          path: dist
+          path: ${{ runner.temp }}/dist
 
-      # --verify-tag: the tag exists already, pushed by whoever cut the
-      # release; nothing here creates or moves one. NOTES.md is the body,
-      # everything else is attached.
+      # mise alone; the script has it fetch the one tool it runs, crane.
+      - name: mise
+        uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5  # v5.0.0
+        with:
+          version: 2026.7.5
+          install: false
+          cache: false
+
+      # A version the registry has already is never pushed again: the same
+      # digest is done, another one refuses. So does a tag that no longer
+      # names the commit that was built.
+      - name: Push
+        id: push
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          DIST: ${{ runner.temp }}/dist
+          IMAGES_OUT: ${{ runner.temp }}/images.md
+          RELEASE_COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          bash tools/push-images.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" \
+            "$VERSION" \
+            "chorus-server=$DIST/chorus-server-v$VERSION-oci.tar" \
+            "chorus-soloist=$DIST/chorus-soloist-v$VERSION-oci.tar"
+          {
+            echo 'images<<END'
+            cat "$IMAGES_OUT"
+            echo END
+          } >> "$GITHUB_OUTPUT"
+
+  release:
+    name: create the GitHub release
+    needs: [build, images]
+    if: github.event_name == 'push' || !inputs.dry-run
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      # tools/publish-release.sh alone is used from it; nothing is built.
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      - name: Download dist
+        # actions/download-artifact v4.3.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: chorus-v${{ needs.build.outputs.version }}
+          path: ${{ runner.temp }}/dist
+
+      # The tag exists already, pushed by whoever cut the release; nothing
+      # here creates or moves one, and it must still name the built commit.
       - name: Create the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build.outputs.version }}
+          DIST: ${{ runner.temp }}/dist
+          IMAGES: ${{ needs.images.outputs.images }}
+          COMMIT: ${{ needs.build.outputs.commit }}
         run: |
-          cd dist
-          find . -maxdepth 1 -type f ! -name NOTES.md -printf '%f\n' |
-            LC_ALL=C sort > "$RUNNER_TEMP/assets.txt"
-          mapfile -t assets < "$RUNNER_TEMP/assets.txt"
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "chorus v$VERSION" \
-            --notes-file NOTES.md "${assets[@]}"
-          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" \
-            --json assets --jq '.assets[].name' |
-            LC_ALL=C sort > "$RUNNER_TEMP/published.txt"
-          diff "$RUNNER_TEMP/assets.txt" "$RUNNER_TEMP/published.txt"
-          n="$(wc -l < "$RUNNER_TEMP/published.txt")"
-          echo "published v$VERSION: $n assets" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$IMAGES" > "$RUNNER_TEMP/images.md"
+          bash tools/publish-release.sh "v$VERSION" "$DIST" \
+            "$RUNNER_TEMP/images.md" "$COMMIT"
 
   sources:
     name: the Debian sources of a released Soloist image

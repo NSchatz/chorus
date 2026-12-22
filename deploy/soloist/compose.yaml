@@ -18,8 +18,8 @@
 #      chorus images), places the Soloist binary as soloist/bin/soloist and
 #      the API key as soloist/secrets/api_key (mode 0400, owner 65532).
 #   3. sets CHORUS_SOLOIST_IMAGE to the image by digest: the manifest digest
-#      `make soloist-image` prints, which is the digest a registry serves
-#      once the owner has pushed the release's tarball (docs/release.md).
+#      `make soloist-image` prints, which is the digest ghcr.io serves once
+#      CI has pushed the release's tarball (docs/release.md).
 #
 #   CHORUS_SOLOIST_IMAGE=<registry>/chorus-soloist@sha256:<digest> \
 #     docker compose -f deploy/soloist/compose.yaml up -d

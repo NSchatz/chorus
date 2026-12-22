@@ -180,6 +180,9 @@ endpoint-packages: tools-executable
 
 # The artifacts of one release into dist/v$(VERSION)/ (tools/release.sh;
 # docs/release.md says how a release is cut). Publishes nothing.
+# A release takes no ESP-IDF path from this file: CHORUS_IDF_ENV's default above is one
+# machine's, so it is dropped here and tools/release.sh refuses by name when nobody set it.
+release: CHORUS_IDF_ENV := $(if $(filter file,$(origin CHORUS_IDF_ENV)),,$(CHORUS_IDF_ENV))
 release: tools-executable
 	$(RELEASE_RUNNER) bash tools/release.sh $(VERSION)
 
@@ -214,6 +217,8 @@ verify: tools-executable
 	bash tools/wireless-expectations-check.sh
 	bash tools/bench/e2e-test.sh
 	bash tools/gate-targets-test.sh
+	bash tools/release-path-test.sh
+	bash tools/full-gate-green-test.sh
 	bash tools/nextest-timeout-test.sh
 	bash tools/test-goals-retired.sh
 
