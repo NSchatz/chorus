@@ -26,7 +26,7 @@
 // link is in the screen's region and not the header, which a wide kiosk does
 // not show. The navigation's two buttons leave a further screen for the
 // region they name. A room's screens are linked from the room's card; a
-// screen of the whole house (autoplay.js, alarms.js, speakers.js) is linked
+// screen of the whole house (autoplay.js, inputs.js, alarms.js, speakers.js) is linked
 // from the home, under the rooms.
 //
 // It lays itself out twice over (the ADR of the layouts and the kiosk):
@@ -54,9 +54,11 @@ import "./limits.js";
 import { MODES } from "./mode.js";
 import "./room-correction.js";
 import "./rooms.js";
+import { INPUTS_SCREEN } from "./inputs.js";
 import { HOME, HOME_ADDRESS, addressOf, createNavigation, screenOf } from "./routes.js";
 import "./sound.js";
 import { SPEAKERS_SCREEN } from "./speakers.js";
+import { takenGroupIds, usesOf } from "./state.js";
 import "./theater.js";
 
 export class ChorusApp extends LitElement {
@@ -205,11 +207,11 @@ export class ChorusApp extends LitElement {
       padding-bottom: var(--reset-margin);
     }
     /* The home's links to the house-wide screens, under the rooms. */
-    a.more {
+    .more {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--surface-gap);
       margin-top: var(--surface-gap);
-    }
-    a.more + a.more {
-      margin-left: var(--surface-gap);
     }
     p {
       margin: var(--reset-margin);
@@ -350,23 +352,25 @@ export class ChorusApp extends LitElement {
   }
 
   // Send one command; `subject` is the room or the group whose card shows
-  // the server's words if it is refused.
+  // the server's words if it is refused. Resolves to whether the server
+  // accepted it.
   async _send(subject, body) {
-    if (!this.store) return;
+    if (!this.store) return false;
     this._refusals = { ...this._refusals, [subject]: "" };
     this._refusalFields = { ...this._refusalFields, [subject]: "" };
     const result = await this.store.command(body);
-    if (result.ok) return;
+    if (result.ok) return true;
     this._refusals = { ...this._refusals, [subject]: result.refusal };
     this._refusalFields = { ...this._refusalFields, [subject]: result.field ?? "" };
+    return false;
   }
 
   // A screen that has to know when its command was answered (limits.js) says
   // so with a `done` in the event's detail: it is called once the server has
-  // answered, accepted or refused, and what it answered is held.
+  // answered, with whether it accepted, and what it answered is held.
   _onCommand(event) {
     const { subject, room, body, done } = event.detail;
-    this._send(subject ?? room, body).then(() => done?.());
+    this._send(subject ?? room, body).then((accepted) => done?.(accepted));
   }
 
   // A move: the room goes to the destination, if that is somewhere else.
@@ -471,6 +475,8 @@ export class ChorusApp extends LitElement {
           .groups=${this._view.state === null ? null : this._groups}
           .inputs=${this._view.inputs ?? []}
           .refusals=${this._refusals}
+          .taken=${takenGroupIds(this._view.state)}
+          .uses=${usesOf(this._view.state)}
           .moving=${this._moving}
           .over=${this._over}
         ></chorus-groups>
@@ -494,9 +500,12 @@ export class ChorusApp extends LitElement {
           .moving=${this._moving}
           .over=${this._over}
         ></chorus-rooms>
-        <a class="more" href=${addressOf(AUTOPLAY_SCREEN)} data-route aria-label="Autoplay rules">Autoplay</a>
-        <a class="more" href=${addressOf(ALARMS_SCREEN)} data-route aria-label="Alarms and sleep timers">Alarms</a>
-        <a class="more" href=${addressOf(SPEAKERS_SCREEN)} data-route aria-label="Speakers and their setup">Speakers</a>
+        <div class="more">
+          <a href=${addressOf(AUTOPLAY_SCREEN)} data-route aria-label="Autoplay rules">Autoplay</a>
+          <a href=${addressOf(INPUTS_SCREEN)} data-route aria-label="Inputs and their names">Inputs</a>
+          <a href=${addressOf(ALARMS_SCREEN)} data-route aria-label="Alarms and sleep timers">Alarms</a>
+          <a href=${addressOf(SPEAKERS_SCREEN)} data-route aria-label="Speakers and their setup">Speakers</a>
+        </div>
         <slot></slot>
       </main>
     `;

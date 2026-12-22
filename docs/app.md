@@ -51,8 +51,8 @@ further screen has an address of its own (below).
 
 | Region | What it shows | What it does |
 |---|---|---|
-| Groups | every saved group, then every live group, each with its rooms, what it plays and what is playing | group volume (the server scales every room and keeps their ratio, K77); "Remove" a room; "Group these rooms" for a saved group that is not formed; choose an input |
-| Rooms | every room with its bonded set, its volume and its mute; a room alone also says what it plays and what is playing | volume, mute; move the room by dragging its handle onto a room or a group, or with the "Plays with" list on its card; choose an input; open the room's sound screen ("Sound"), its limits screen ("Limits"), its room correction ("Correction") and, for a room with a TV input or a theater set, its theater screen ("Theater"). Under the rooms, "Autoplay" opens the house's autoplay rules, "Alarms" its alarms, stored sources and sleep timers, and "Speakers" the adopted speakers and their setup |
+| Groups | every saved group, then every live group, each with its rooms, what it plays and what is playing | group volume (the server scales every room and keeps their ratio, K77); "Remove" a room; "Group these rooms" for a saved group that is not formed; "Save group" on a live group and "Delete group" on a saved one (below); choose an input |
+| Rooms | every room with its bonded set, its volume and its mute; a room alone also says what it plays and what is playing | volume, mute; "Rename" (below); move the room by dragging its handle onto a room or a group, or with the "Plays with" list on its card; choose an input; open the room's sound screen ("Sound"), its limits screen ("Limits"), its room correction ("Correction") and, for a room with a TV input or a theater set, its theater screen ("Theater"). Under the rooms, "Autoplay" opens the house's autoplay rules, "Inputs" the inputs and their labels, "Alarms" its alarms, stored sources and sleep timers, and "Speakers" the adopted speakers and their setup |
 
 **Further screens and their addresses** (`docs/decisions/0197-further-screens-have-an-address-in-the-fragment.md`).
 A screen beyond the home has an address in the fragment, `#/` and a path, and is painted alone
@@ -66,12 +66,13 @@ in the main region, across both columns on a desktop, under a "Back" link:
 | `/app/#/rooms/<room id>/theater` | the theater settings of that room: A/V trim, TV autoplay, TV upmix, bass management |
 | `/app/#/rooms/<room id>/correction` | the room correction of that room: measure it with this device's microphone, apply, switch, undo |
 | `/app/#/autoplay` | the house's autoplay rules, one for each input |
+| `/app/#/inputs` | the house's inputs: what each is called and what is wired to it |
 | `/app/#/alarms` | the house's alarms, its stored sources and its sleep timers |
 | `/app/#/speakers` | the adopted speakers: names, rooms, presence, and any refused changed key |
 | `/app/#/speakers/setup` | the walk-through for a compact Wi-Fi speaker |
 
 - Opening a screen from the app (the "Sound", "Limits" or "Correction" link on a room's card, "Autoplay",
-  "Alarms" or "Speakers" under the rooms, "Set up a Wi-Fi speaker" on the speakers screen) is a new entry of the
+  "Inputs", "Alarms" or "Speakers" under the rooms, "Set up a Wi-Fi speaker" on the speakers screen) is a new entry of the
   browser's history, so the browser's back button, a phone's back gesture and the forward
   button work as on any site, and an address can be bookmarked, reloaded or sent to another
   person of the household.
@@ -85,6 +86,43 @@ in the main region, across both columns on a desktop, under a "Back" link:
 - A later screen registers itself with `registerScreen` in `web/src/routes.js` (an id, a path
   such as `rooms/:room/limits` or `alarms`, a title and what it renders) and is linked with
   `<a href=${addressOf(id, params)} data-route>`; nothing else of the shell changes.
+
+**Names on the home** (`web/src/name-form.js`, `web/src/names.js`; the catalog's `name`,
+`group_save` and `group_delete`, `docs/control-plane.md`). Each field opens in its card when its
+button is pressed and closes when the server has taken the name, on "Cancel" and on Escape;
+Enter saves.
+
+| Control | What it is | What it sends |
+|---|---|---|
+| Rename (a room's card) | a field that starts from the room's name | `name` with the room's id. The id, which groups, alarms and addresses use, stays |
+| Save group (a live group's card) | a field that starts from what the group is called now ("Kitchen + Den"), under the rooms it will save | `group_save` with the rooms in the group when it is pressed and an id made from the name: lower-case letters, digits and hyphens, at most 32, with a number after it when a room, a saved group or a formed group has it. The live group goes on as it was; the saved one is listed beside it, and "Group these rooms" on it moves the rooms into it |
+| Delete group (a saved group's card) | asks first: "Yes, delete it" or "Keep it" | `group_delete`, on "Yes" alone. The rooms stay as they are; a group that was playing goes on as a live group |
+
+- A name is 1 to 64 characters, without the spaces around it. One that is too long says so
+  beside the field and is not sent. Everything else is the server's to refuse, and its words are
+  shown at the field, which stays open with what was typed.
+- A state that arrives while a person is typing changes nothing in the field. A live group that
+  goes while its name is typed takes its card with it, and a line under the groups says that it
+  was not saved.
+- A saved group that an alarm or an autoplay rule plays in is not deleted from the app: the
+  question names them and has no "Yes". The server would take the command, and would then hold a
+  target that its own state file refuses (`crates/control/src/persist.rs`), so no change
+  would be written to disk until that target is moved. The app goes by the state it has, and
+  `chorusctl groups delete` has no such check.
+
+**Inputs** (`web/src/inputs.js`; the catalog's `input_label` and the state's `inputs` and
+`input_labels`; `docs/inputs.md`): one entry for each input offered now and each that has a label,
+sorted by id. A label is kept while its speaker is away, so such an input is listed too ("Not
+offered now") and its label can be changed and removed.
+
+| Control | What it is | What it sends |
+|---|---|---|
+| Name, Wired to it | a field, and a list with "Line-in" and "Network streamer" (role `streamer`; the row then says that it plays in its speaker's room by itself) | nothing until "Save label" |
+| Save label | sends the two together; waits while the name is empty or too long, or nothing has changed | `input_label` with the name and the role |
+| Remove label | asks first: "Yes, remove it" or "Keep it" | `input_label` with an empty name and the role `line-in` |
+
+What is typed is kept until the server has taken it, through any state that arrives, and an input
+that goes meanwhile stays listed with it. A refusal is shown on the input it was for.
 
 **A room's sound** (`web/src/sound.js`; the catalog's `sound` command, `docs/control-plane.md`,
 "Per-room sound"):
@@ -554,7 +592,7 @@ The one breakpoint is `DESKTOP_MIN_EM` in `web/src/layout.js` and is written now
 `chorus-app` reflects the layout as an attribute and the styles select on it, so no element holds
 a media query. A touch target is at least 44 by 44 CSS pixels outside the kiosk.
 
-A further screen (a room's sound, its limits, its theater settings, its correction, the autoplay rules, the alarms, the speakers and the walk-through) is the same in all three: one column as wide as the page, with
+A further screen (a room's sound, its limits, its theater settings, its correction, the autoplay rules, the inputs, the alarms, the speakers and the walk-through) is the same in all three: one column as wide as the page, with
 its "Back" link inside the screen's own region, because a wide kiosk paints no header. On a
 phone the navigation bar stays at the bottom edge and leads back to the groups or the rooms.
 
@@ -580,7 +618,7 @@ of its own.
 
 | Command | What it is | It ends with |
 |---|---|---|
-| `make web-test` | the unit tests: `node --test` over happy-dom, no browser, no server. The elements by their labels, the store, the worker's rules against a scripted network and cache, the signed-out state, the layouts and the kiosk's switch, the navigation over happy-dom's own address and history, and the sound, limits, autoplay, alarms, theater, room-correction, speakers, firmware and walk-through screens over a scripted server | node's own summary, `fail 0` |
+| `make web-test` | the unit tests: `node --test` over happy-dom, no browser, no server. The elements by their labels, the store, the worker's rules against a scripted network and cache, the signed-out state, the layouts and the kiosk's switch, the navigation over happy-dom's own address and history, and the sound, limits, autoplay, inputs, alarms, theater, room-correction, speakers, firmware and walk-through screens over a scripted server | node's own summary, `fail 0` |
 | `CHORUS_SERVER_BIN=<a built chorus-server> make web-live` | the live tests (`web/live/*.live.js`): the same elements and store in node, no browser, against a real `chorus-server`. Each screen's controls are driven by their labels and what the page shows is compared with the server's `/api/state`, in both directions. `alarms.live.js` also needs the two test programs built beside the server (below) | `web-live: PASS` |
 | `CHORUS_SERVER_BIN=<a built chorus-server> make web-smoke` | the one browser test (`web/smoke/app.spec.js`, `docs/decisions/0183-the-one-browser-smoke-test.md`): Playwright's headless Chromium loads `/app/` from a real `chorus-server` through a fake login, and walks the further screens | `web-smoke: PASS` |
 
@@ -643,7 +681,7 @@ Its second test is part 2 in a browser, on a server with a scripted session
 (`web/live/endpoint.js`) that is a speaker of one room and offers a TV's optical input:
 
 - every further screen is opened by the app's own links (the room's card for its sound, limits,
-  theater and correction; "Autoplay", "Alarms" and "Speakers" under the rooms; the walk-through
+  theater and correction; "Autoplay", "Inputs", "Alarms" and "Speakers" under the rooms; the walk-through
   from the speakers screen), has the address of the table above, and "Back" returns;
 - the "Theater" link is on that room's card only once the TV input is there, with no reload;
 - on the sound screen "Loudness" is pressed and "Bass" is set to +3 dB, and each is read back

@@ -8,7 +8,7 @@
 // (docs/decisions/0190-the-app-installs-behind-the-login.md).
 //
 // The second test is the screens beyond the home (a room's sound, limits,
-// theater and correction, the autoplay rules, the alarms, the speakers and
+// theater and correction, the autoplay rules, the inputs, the alarms, the speakers and
 // the Wi-Fi walk-through): each is opened by the app's own links, one sound
 // setting is changed and read back from the server's /api/state, and the
 // correction screen asks for the microphone and is given Chromium's fake
@@ -462,9 +462,12 @@ test("the further screens open by the app's own links, a sound setting set on on
   await expect(theater.getByRole("list", { name: "TV inputs" })).toContainText("Optical");
   await back();
 
-  // The house's screens, under the rooms: autoplay, alarms, speakers.
+  // The house's screens, under the rooms: autoplay, inputs, alarms, speakers.
   const autoplay = await openScreen(page.getByRole("link", { name: "Autoplay rules", exact: true }), "#/autoplay", "Autoplay");
   await expect(autoplay.getByRole("list", { name: "Inputs" })).toContainText(`${HUB}/tv`);
+  await back();
+  const inputs = await openScreen(page.getByRole("link", { name: "Inputs and their names", exact: true }), "#/inputs", "Inputs");
+  await expect(inputs.getByRole("list", { name: "Inputs" })).toContainText(`${HUB}/tv`);
   await back();
   const alarms = await openScreen(page.getByRole("link", { name: "Alarms and sleep timers", exact: true }), "#/alarms", "Alarms and sleep timers");
   await expect(alarms.getByRole("heading", { level: 2 })).toHaveText(["Alarms", "Stored sources", "Sleep timers"]);

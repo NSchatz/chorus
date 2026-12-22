@@ -68,6 +68,28 @@ export function inputsOf(state) {
     .map((id) => ({ id, source: `line-in:${id}`, label: labels.get(id) ?? id }));
 }
 
+// Every input a person can name: the ones offered now and the ones that have
+// a label and are not (a label is kept while its speaker is away), sorted by
+// id, so an input keeps its place when it comes and goes. Each is
+// { id, name, role, offered, kind }: `name` and `role` are its label's, or
+// null when it has none; `kind` is a TV input's (tvInputsOf), else null.
+export function namedInputsOf(state) {
+  const offered = new Set(inputsOf(state).map((input) => input.id));
+  const labels = new Map(
+    (state && Array.isArray(state.input_labels) ? state.input_labels : [])
+      .filter((label) => label && textOrNull(label.input) && textOrNull(label.name))
+      .map((label) => [label.input, label]),
+  );
+  const kinds = new Map(tvInputsOf(state).map(({ input, kind }) => [input, kind]));
+  return [...new Set([...offered, ...labels.keys()])].sort().map((id) => ({
+    id,
+    name: labels.get(id)?.name ?? null,
+    role: textOrNull(labels.get(id)?.role),
+    offered: offered.has(id),
+    kind: kinds.get(id) ?? null,
+  }));
+}
+
 // A room's sound as the screens read it: { bass, treble, loudness, night,
 // speech }. `bass` and `treble` are whole dB and the other three booleans, as
 // the server holds them; a member the state does not carry, or carries as
@@ -548,6 +570,29 @@ export function groupsOf(state, artwork) {
         };
       }),
   ];
+}
+
+// The identifiers a new saved group may not take, whichever group it is made
+// from: the rooms' (the server refuses those) and the saved groups' (it would
+// replace one). Nor may it take another live group's, which groups.js adds.
+export function takenGroupIds(state) {
+  const ids = (value) => (Array.isArray(value) ? value : []).map((entry) => entry?.id).filter((id) => typeof id === "string");
+  return [...new Set([...ids(state?.zones), ...ids(state?.saved_groups)])];
+}
+
+// What plays in each saved group or room by itself, by target id:
+// { alarms, inputs }, the alarms' ids and the names of the inputs with an
+// autoplay rule, switched on or not.
+export function usesOf(state) {
+  const uses = new Map();
+  const of = (target) => {
+    if (!uses.has(target)) uses.set(target, { alarms: [], inputs: [] });
+    return uses.get(target);
+  };
+  const names = new Map(namedInputsOf(state).map((input) => [input.id, input.name]));
+  for (const alarm of alarmsOf(state)) of(alarm.target).alarms.push(alarm.id);
+  for (const rule of autoplayOf(state)) of(rule.target).inputs.push(names.get(rule.input) ?? rule.input);
+  return uses;
 }
 
 const isState = (message) => Boolean(message) && typeof message === "object" && Array.isArray(message.zones);
