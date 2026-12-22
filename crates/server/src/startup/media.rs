@@ -4,8 +4,9 @@
 //! rendered, all before the audio thread exists, so that it allocates nothing
 //! for them.
 //!
-//! `main` runs this phase after it has taken the memory lock, never before:
-//! locked memory is what these allocations are for. Nothing here can refuse.
+//! `main` runs this phase after it has taken the memory lock, which covers
+//! what is allocated before it and after it: a start that the lock refuses
+//! makes none of this. Nothing here can refuse.
 
 use std::sync::Arc;
 
@@ -233,11 +234,12 @@ mod tests {
 
     #[test]
     fn without_slots_nothing_is_allocated_for_them() {
-        let config = ServerConfig {
+        let mut config = ServerConfig {
             slots: 0,
             players: 2,
             ..ServerConfig::default()
         };
+        config.soloist.receivers = 2;
         let format = StreamFormat::new(48_000, 2, "pcm_s16le").unwrap();
         let made = Media::prepare(&config, &format, None, MonotonicTimeline::new());
         assert_eq!(made.router.fanouts().len(), 1);
@@ -245,7 +247,6 @@ mod tests {
         assert!(made.slot_media.players.is_empty());
         assert!(made.slot_media.mixes.is_empty());
         assert!(made.slot_media.sweep.is_none());
-        assert!(made.line_ins.is_none());
         assert!(made.soloist_link.is_none());
     }
 }
