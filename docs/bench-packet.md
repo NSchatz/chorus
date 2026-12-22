@@ -932,7 +932,8 @@ random `chorus-<12 hex>` id, not a hardware address; delete any LAN address, K27
 `chorusctl endpoints list`'s output from S11.1.
 
 What changes: `docs/telemetry.md`'s table of what the firmware fills is confirmed or corrected;
-the ASSUMED heap floor and Wi-Fi level of the proposed alert rules get measured replacements; a report under `docs/measurements/` (Source: hardware) records the four scrapes.
+the ASSUMED heap floor and Wi-Fi level of the proposed alert rules get measured replacements; a
+report under `docs/measurements/` (Source: hardware) records the four scrapes.
 
 ### S12. A real control point casts to a room and a group (goal 16; after S1, or S7.1 for a board)
 

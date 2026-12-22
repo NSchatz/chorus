@@ -41,7 +41,7 @@ None of them is a dependency.
 
 chorus is one server and many speakers on a home network:
 
-- **chorus-server** runs in a Docker Compose container with host networking on a bare-metal
+- **chorus-server** is built to run in a Docker Compose container with host networking on a bare-metal
   Debian 13 homelab host. It is the timeline authority, the time-sync master, the room model and
   the control plane.
 - **Speakers run chorus's own code.** ESP32-S3 smart speakers drive a TAS5825M class-D amplifier
