@@ -1,6 +1,7 @@
 # 0235: CI cuts the release from a version tag on main, building with a read-only token and publishing from a separate job
 
-- Status: decided, 2026-10-06 (harness task 259, project 37; the plan the owner approved that day)
+- Status: decided, 2026-10-06 (harness task 259, project 37; the plan the owner approved that day);
+  decisions 2 to 4 amended by the note of 2026-12-21 below
 - Recorded by: the owner's agent harness, in the pull request that adds this record
 - Implemented in: `.github/workflows/release.yml`; `docs/release.md` ("Cutting one") says the same
 
@@ -33,6 +34,54 @@ hand was also one nobody else could see being built.
    left behind is deleted first.
 4. **Tagging stays a deliberate act.** Pushing the tag is what publishes, as before; the same push
    has `publish-images.yml` push the images.
+
+## Note, 2026-12-21: one workflow, the release last
+
+A tag used to start this workflow and `publish-images.yml` side by side, so the images could be
+public while the release build failed, and the images pushed were a second build of the ones the
+release attached. Amended:
+
+1. **The tag starts `release.yml` alone.** `gate` (item 7) and `build` (read-only tokens), then `images`
+   (`packages: write`), then `release` (`contents: write`), each only when all before it
+   succeeded. The GitHub release is created last, so it exists only when everything before it
+   worked. `publish-images.yml` runs by hand only (amends decision 4 here and decision 2 of 0222).
+2. **The images pushed are the ones the build tested**, taken from its artifact, not built again:
+   umoci is not always reproducible (0222), so two builds may differ.
+3. **Nothing published is published again.** `tools/push-images.sh` asks the registry about every
+   image before pushing any: the same digest is done, another refuses, an unclear answer refuses.
+   `tools/publish-release.sh` fills a draft and publishes it once it holds exactly the build's
+   files by sha256; it completes a draft a failed run left (amends decision 3, which had it
+   deleted), and never changes a published release.
+4. **A failed run is finished by re-running its failed jobs**, which keeps the build's files. A
+   new run on the tag builds again and refuses if an image already public differs.
+5. **`publish-images.yml` is split the same way**: its build no longer holds `packages: write`.
+   It refuses a release's version as its tag, so no version is public before its gate.
+6. **Going back** is pinning the previous version, never deleting, moving or replacing a tag, a
+   release or an image (`docs/release.md`).
+7. **Only a commit whose full gate is green is released.** What counts is the newest run of
+   `nightly.yml` (schedule or by hand, not a soak) on exactly that commit: it is the one workflow
+   that runs `make gate-full` on a commit of main. A push runs the changed-only gate, and a
+   `full-gate` pull request runs on a test merge, not on the squash commit. No run, one in
+   progress, a red one and an API error each refuse by name (`tools/full-gate-green.sh`). A dry
+   run asks and only warns, so it stays possible without one.
+8. **`tools/release.sh` names no machine's ESP-IDF.** It fell back to a path that exists on one
+   host; it now refuses first of all when neither `CHORUS_IDF_ENV` nor `IDF_PATH` is set.
+9. **The tag must still name the built commit** just before the images are pushed and again just
+   before the release is published (`tools/release-tag-check.sh`); a tag moved, gone or
+   unreadable refuses.
+
+`tools/release-path-test.sh` (`make verify`) holds the two scripts, on a stub registry and a stub
+`gh`, and the order and permissions of the jobs; `tools/full-gate-green-test.sh` holds item 7.
+
+Not chosen: `publish-images.yml` called from here as a reusable workflow (it would build the
+images a second time); the images pushed after the release (the release would name images that
+may not exist); accepting a green ancestor, or a pull request's run whose tree equals the
+commit's (more to prove for a run by hand saved); the release starting the gate itself (it would
+need `actions: write`).
+
+Read for this note, on 2026-12-21: `action.yml` of jdx/mise-action at the pinned commit (its
+`install` and `cache` inputs); `gh release create`, `edit` and `upload` help of gh 2.105.0; what
+crane 0.22.1 prints for a tag ghcr.io does not have.
 
 ## Not chosen
 
