@@ -22,9 +22,9 @@
 
 mod common;
 
+use std::cell::OnceCell;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -87,11 +87,6 @@ fn endpoint_binary() -> &'static PathBuf {
         assert!(binary.is_file(), "{}", how);
         binary
     })
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    listener.local_addr().unwrap().port()
 }
 
 /// An id shaped like the firmware's own: `chorus-` and twelve hex digits.
@@ -245,7 +240,8 @@ impl Speaker {
 /// A scratch directory, a firmware directory, and a server's files in it.
 struct Rig {
     dir: PathBuf,
-    listen: String,
+    /// Where the first server landed: a restart takes the same address.
+    listen: OnceCell<String>,
     test: u64,
 }
 
@@ -260,7 +256,7 @@ impl Rig {
         fs::create_dir_all(dir.join("firmware")).expect("a scratch directory");
         Rig {
             dir,
-            listen: format!("127.0.0.1:{}", free_port()),
+            listen: OnceCell::new(),
             test,
         }
     }
@@ -269,14 +265,20 @@ impl Rig {
         self.dir.join("firmware")
     }
 
-    /// The server, on this rig's address, identity, state file and firmware
-    /// directory: starting it again is a restart.
+    /// Where this rig's server listens, once one has been started.
+    fn listen(&self) -> &str {
+        self.listen.get().expect("the rig's server was started")
+    }
+
+    /// The server, on this rig's address (the one the kernel gave the first),
+    /// identity, state file and firmware directory: starting it again is a
+    /// restart.
     fn server(&self) -> RunningServer {
         let identity = self.dir.join("identity");
         let state_file = self.dir.join("zones.state");
         let firmware = self.firmware_dir();
         let mut server = RunningServer::start_on(
-            &self.listen,
+            self.listen.get().map_or("127.0.0.1:0", String::as_str),
             &["--identity-dir", identity.to_str().unwrap()],
             &[
                 "--source",
@@ -290,6 +292,7 @@ impl Rig {
                 firmware.to_str().unwrap(),
             ],
         );
+        self.listen.get_or_init(|| server.audio.clone());
         said(&mut server, &["firmware dir=", "images="]);
         server
     }
@@ -519,7 +522,7 @@ fn nothing_installs_until_the_explicit_install_action() {
     );
 
     // --- 1. staged, verified, newer; the speaker adopted and connected -------
-    let boot = speaker.boot(&rig.listen, &[]);
+    let boot = speaker.boot(rig.listen(), &[]);
     boot.wait_for("ota boot slot=0 image=valid version=1.0.0");
     let fw = reported(&server, &speaker.id);
     assert_eq!(text(&fw, "version"), "1.0.0");
@@ -650,7 +653,7 @@ fn nothing_installs_until_the_explicit_install_action() {
     );
 
     // Rebooted on the same flash file: the new slot on trial, then confirmed.
-    let boot = speaker.boot(&rig.listen, &[]);
+    let boot = speaker.boot(rig.listen(), &[]);
     boot.wait_for("ota boot slot=1 image=pending-verify version=2.0.0");
     boot.wait_for("ota state=confirmed ");
     let done = until(&server, "the state shows the new version, confirmed", |s| {
@@ -703,7 +706,7 @@ fn a_bad_digest_is_refused_before_activation_and_never_offered() {
             "reason=digest-mismatch",
         ],
     );
-    let boot = speaker.boot(&rig.listen, &[]);
+    let boot = speaker.boot(rig.listen(), &[]);
     reported(&server, &speaker.id);
     let now = state(&server);
     let tampered = image_of(&now, "tampered").unwrap();
@@ -767,7 +770,7 @@ fn an_image_that_never_confirms_is_rolled_back_and_the_state_says_so() {
     rig.stage("bad", "3.0.0", BOARD, 90_000);
     let speaker = rig.speaker(1, BOARD);
     let mut server = rig.server();
-    let boot = speaker.boot(&rig.listen, &[]);
+    let boot = speaker.boot(rig.listen(), &[]);
     reported(&server, &speaker.id);
 
     server.applied(&install(&speaker.id, "bad"));
@@ -778,7 +781,7 @@ fn an_image_that_never_confirms_is_rolled_back_and_the_state_says_so() {
     // The bad image's boot: on trial, it never confirms; at its deadline it
     // marks itself invalid and reboots.
     let trial = speaker.boot(
-        &rig.listen,
+        rig.listen(),
         &["--ota-never-confirm", "--ota-confirm-seconds", "3"],
     );
     trial.wait_for("ota boot slot=1 image=pending-verify version=3.0.0");
@@ -798,7 +801,7 @@ fn an_image_that_never_confirms_is_rolled_back_and_the_state_says_so() {
     );
 
     // The bootloader went back, and the first session says so.
-    let back = speaker.boot(&rig.listen, &[]);
+    let back = speaker.boot(rig.listen(), &[]);
     back.wait_for("ota boot slot=0 image=valid version=1.0.0");
     back.wait_for("ota state=rolled_back ");
     let done = until(&server, "the state says rolled_back", |s| {
@@ -834,9 +837,9 @@ fn firmware_install_with_all_reaches_every_speaker_of_the_board_and_no_other() {
     let second = rig.speaker(2, BOARD);
     let other = rig.speaker(3, OTHER_BOARD);
     let mut server = rig.server();
-    let first_boot = first.boot(&rig.listen, &[]);
-    let second_boot = second.boot(&rig.listen, &[]);
-    let other_boot = other.boot(&rig.listen, &[]);
+    let first_boot = first.boot(rig.listen(), &[]);
+    let second_boot = second.boot(rig.listen(), &[]);
+    let other_boot = other.boot(rig.listen(), &[]);
     for speaker in [&first, &second, &other] {
         reported(&server, &speaker.id);
     }
@@ -873,7 +876,7 @@ fn firmware_install_with_all_reaches_every_speaker_of_the_board_and_no_other() {
     }
     let boots: Vec<Boot> = [&first, &second]
         .iter()
-        .map(|s| s.boot(&rig.listen, &[]))
+        .map(|s| s.boot(rig.listen(), &[]))
         .collect();
     let done = until(&server, "both speakers of the board confirmed", |s| {
         [&first, &second].iter().all(|speaker| {
@@ -910,10 +913,10 @@ fn a_wrong_board_image_and_every_other_refusal_is_named_and_offers_nothing() {
     let speaker = rig.speaker(1, BOARD);
     let gone = rig.speaker(2, BOARD);
     let mut server = rig.server();
-    let boot = speaker.boot(&rig.listen, &[]);
+    let boot = speaker.boot(rig.listen(), &[]);
     reported(&server, &speaker.id);
     // A second speaker that was here and left.
-    let gone_boot = gone.boot(&rig.listen, &[]);
+    let gone_boot = gone.boot(rig.listen(), &[]);
     reported(&server, &gone.id);
     drop(gone_boot);
     until(&server, "the speaker that left is absent", |s| {
@@ -1010,7 +1013,7 @@ fn an_install_in_progress_when_the_server_stops_is_not_resumed_after_restart() {
     rig.stage("good", "2.0.0", BOARD, 600_000);
     let speaker = rig.speaker(1, BOARD);
     let mut server = rig.server();
-    let boot = speaker.boot(&rig.listen, &[]);
+    let boot = speaker.boot(rig.listen(), &[]);
     reported(&server, &speaker.id);
 
     boot.signal("STOP");
@@ -1097,12 +1100,12 @@ fn an_install_in_progress_when_the_server_stops_is_not_resumed_after_restart() {
     );
     // The flash still boots what it booted.
     drop(boot);
-    let again = speaker.boot(&rig.listen, &[]);
+    let again = speaker.boot(rig.listen(), &[]);
     again.wait_for("ota boot slot=0 image=valid version=1.0.0");
     drop(again);
 
     // And the install the owner asks for now is a new one, and completes.
-    let boot = speaker.boot(&rig.listen, &[]);
+    let boot = speaker.boot(rig.listen(), &[]);
     until(&server, "the speaker is back", |s| {
         listed(s, "speakers", "id", &speaker.id).is_some_and(|v| flag(&v, "present"))
     });

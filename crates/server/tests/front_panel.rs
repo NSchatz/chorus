@@ -11,12 +11,13 @@
 //! server's own log of what each controller command did. Nothing about a
 //! button bypasses the server: every change is the control plane's.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+mod common;
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,7 @@ use chorus_client_linux::front_panel::{
 };
 use chorus_client_linux::session::{self, EndpointIdentity};
 use chorus_protocol::v2::roles;
+use common::RunningServer;
 
 // Key codes as the `evdev` crate 0.13.2 (Apache-2.0 OR MIT) lists them,
 // https://docs.rs/evdev/0.13.2/src/evdev/scancodes.rs.html, read 2026-09-30.
@@ -47,95 +49,17 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("a loopback port")
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-struct Server {
-    child: Child,
-    lines: mpsc::Receiver<String>,
-    seen: Vec<String>,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if thread::panicking() {
-            while let Ok(line) = self.lines.recv_timeout(Duration::from_millis(200)) {
-                self.seen.push(line);
-            }
-            eprintln!("the server said:\n{}", self.seen.join("\n"));
-        }
-    }
-}
-
-impl Server {
-    fn start(audio: u16, control: u16, state: &Path) -> Server {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_chorus-server"))
-            .args([
-                "--listen",
-                &format!("127.0.0.1:{}", audio),
-                "--source",
-                "tone",
-                "--serve-forever",
-                "--allow-non-realtime",
-                "--allow-unlocked-memory",
-                "--ephemeral-identity",
-                "--control-listen",
-                &format!("127.0.0.1:{}", control),
-                "--zone",
-                "rack",
-                "--state-file",
-                state.to_str().unwrap(),
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the server binary runs");
-        let (tx, lines) = mpsc::channel();
-        for pipe in [
-            Box::new(child.stdout.take().unwrap()) as Box<dyn Read + Send>,
-            Box::new(child.stderr.take().unwrap()),
-        ] {
-            let tx = tx.clone();
-            thread::spawn(move || {
-                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                    if tx.send(line).is_err() {
-                        return;
-                    }
-                }
-            });
-        }
-        let mut server = Server {
-            child,
-            lines,
-            seen: Vec::new(),
-        };
-        server.wait_for("control listening on=");
-        server.wait_for("chorus-server: listening on=");
-        server
-    }
-
-    fn wait_for(&mut self, what: &str) -> String {
-        if let Some(line) = self.seen.iter().find(|l| l.contains(what)) {
-            return line.clone();
-        }
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < deadline {
-            if let Ok(line) = self.lines.recv_timeout(Duration::from_millis(100)) {
-                self.seen.push(line.clone());
-                if line.contains(what) {
-                    return line;
-                }
-            }
-        }
-        panic!("the server never said {:?}", what);
-    }
+/// The server these tests drive: a tone, one zone, its state in `state`.
+fn start(state: &Path) -> RunningServer {
+    RunningServer::start(&[
+        "--source",
+        "tone",
+        "--serve-forever",
+        "--zone",
+        "rack",
+        "--state-file",
+        state.to_str().unwrap(),
+    ])
 }
 
 /// A fake evdev device: records written to a pipe, in real time.
@@ -203,12 +127,11 @@ fn rack(link: &ControlLink) -> (String, u32) {
 #[test]
 fn rack_amp_buttons_change_the_room_on_a_real_server_through_the_client_session() {
     let dir = scratch("e2e");
-    let (audio, control) = (free_port(), free_port());
-    let mut server = Server::start(audio, control, &dir.join("zones.state"));
+    let mut server = start(&dir.join("zones.state"));
 
     // The endpoint is attached to the rack zone, as its control link does.
     let link = ControlLink {
-        address: format!("127.0.0.1:{}", control),
+        address: server.control.clone(),
         zone: "rack".to_string(),
         endpoint: "rack-amp".to_string(),
     };
@@ -261,7 +184,7 @@ fn rack_amp_buttons_change_the_room_on_a_real_server_through_the_client_session(
         extra_roles: panel_config.roles(),
         ..ClientConfig::default()
     };
-    let stream = TcpStream::connect(("127.0.0.1", audio)).expect("the server listens");
+    let stream = TcpStream::connect(&server.audio).expect("the server listens");
     stream
         .set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
@@ -389,10 +312,9 @@ fn rack_amp_buttons_change_the_room_on_a_real_server_through_the_client_session(
 #[test]
 fn a_controller_command_from_an_endpoint_that_did_not_declare_the_role_changes_nothing() {
     let dir = scratch("no-role");
-    let (audio, control) = (free_port(), free_port());
-    let mut server = Server::start(audio, control, &dir.join("zones.state"));
+    let mut server = start(&dir.join("zones.state"));
     let link = ControlLink {
-        address: format!("127.0.0.1:{}", control),
+        address: server.control.clone(),
         zone: "rack".to_string(),
         endpoint: "plain".to_string(),
     };
@@ -402,7 +324,7 @@ fn a_controller_command_from_an_endpoint_that_did_not_declare_the_role_changes_n
         zone: "rack".to_string(),
         ..ClientConfig::default()
     };
-    let stream = TcpStream::connect(("127.0.0.1", audio)).unwrap();
+    let stream = TcpStream::connect(&server.audio).unwrap();
     let mut me = EndpointIdentity::ephemeral("plain").unwrap();
     let mut s = session::open(stream, &mut me, &config).expect("the session opens");
     s.writer
