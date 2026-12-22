@@ -241,3 +241,14 @@ that is not graded on time only makes the chain longer.
   the room playing inside a 3 s track); and both OpenHome tests without audio (each counts, once,
   the search answers that arrive within 1.1 s).
 - A moved test that fails once because the host was busy goes back into the group.
+
+## Note, 2026-12-22: the firmware check is a part of its own
+
+`app` was the longest part of the full gate: 694 s in its first run, where the next two are 583 s.
+`firmware-check`, 148 s of it, needs nothing the steps before it leave, so it is now the part
+`endpoint`, the eighth job. The images and the packages stayed: `app` saves the build cache, and
+they are half of what is in it.
+
+Three of its scripts run the real server and built every test program of the workspace first; they
+now build the programs alone (`build_once --bins`), here and in a pull request that touches
+`firmware/`.

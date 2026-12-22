@@ -364,7 +364,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [app, test, determinism, firmware, emulator]
+        part: [app, test, determinism, endpoint, firmware, emulator]
     env:
       IDF_PY_BUILD_JOBS: "2"
       CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -434,7 +434,7 @@ jobs:
       # which refuses any other: the workspace tests and firmware-check. The
       # source of that one submodule; no toolchain.
       - name: ESP-IDF v6.1 crypto sources
-        if: matrix.part == 'app' || matrix.part == 'test'
+        if: matrix.part == 'endpoint' || matrix.part == 'test'
         run: |
           git clone --branch v6.1 --depth 1 --filter=blob:none --sparse \
             https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
