@@ -57,5 +57,5 @@ correct the brief in the same change.
 - `docs/working-agreement.md`: the full working agreement and plan of record ("CLAUDE.md rule N").
 - `docs/conventions.md`: every rule and the check that holds it.
 - `docs/clean-room.md`: what may be read, and how sources are cited.
-- `docs/release.md`: what a release carries.
+- `docs/release.md`: releases; `changes/README.md`: a PR's fragment.
 - `deploy/README.md`: the server container.

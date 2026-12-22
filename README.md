@@ -631,8 +631,8 @@ on a real device.
   ([`deploy/soloist/`](deploy/soloist/), [`docs/soloist.md`](docs/soloist.md)).
 - **Releases** are cut by CI from a `v<x.y.z>` tag on main
   ([`.github/workflows/release.yml`](.github/workflows/release.yml), which runs
-  `make release`), which also pushes the images to ghcr.io, before it creates the release
-  ([`docs/release.md`](docs/release.md)). The releases so far are v0.1.0 and v0.2.0.
+  `make release-dry`), which also pushes the images to ghcr.io, before it creates the release
+  ([`docs/release.md`](docs/release.md)). [`CHANGELOG.md`](CHANGELOG.md) lists them.
 
 ## Contributing
 
