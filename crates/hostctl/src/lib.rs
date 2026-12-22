@@ -59,6 +59,12 @@ const RLIMIT_RTPRIO: c_int = 14;
 /// `RLIMIT_RTTIME`.
 const RLIMIT_RTTIME: c_int = 15;
 
+/// The largest CPU-time bound that is one, in microseconds: the next value is
+/// `RLIM_INFINITY`, which the kernel reads as no bound at all. The kernel's
+/// own limits are an `unsigned long`, so on a 32-bit machine everything from
+/// `u32::MAX` up means that (`getrlimit(2)`, BUGS).
+pub const LARGEST_CPU_TIME_BOUND_US: u64 = usize::MAX as u64 - 1;
+
 /// `SCHED_OTHER`.
 pub const SCHED_OTHER: c_int = 0;
 /// `SCHED_FIFO`.
@@ -147,7 +153,8 @@ pub enum HostError {
         wanted: u64,
         /// The hard limit that was in the way, if that is what it was.
         hard: u64,
-        /// The errno the kernel returned.
+        /// The errno the kernel returned, or 0 when the value alone decided it
+        /// and no call was made.
         errno: i32,
         /// That errno rendered.
         detail: String,
@@ -311,10 +318,22 @@ pub fn rttime_limit() -> Result<Rlimit, HostError> {
 /// the hard limit brings `SIGKILL`. Setting them equal means the bound fires
 /// once, promptly, and a handler that swallowed `SIGXCPU` could not turn the
 /// bound into a suggestion.
+///
+/// A value past [`LARGEST_CPU_TIME_BOUND_US`] would lift the bound instead of
+/// setting one, so it is refused here, whoever asks.
 // Unsafe allowed on this item: it is a libc FFI wrapper (the crate lint policy denies unsafe elsewhere).
 #[allow(unsafe_code)]
 pub fn bound_real_time_cpu_time(micros: u64) -> Result<Rlimit, HostError> {
     let current = rttime_limit()?;
+    if micros > LARGEST_CPU_TIME_BOUND_US {
+        return Err(HostError::LimitNotSettable {
+            limit: "RLIMIT_RTTIME",
+            wanted: micros,
+            hard: current.hard,
+            errno: 0,
+            detail: "a value that large is no bound at all".to_string(),
+        });
+    }
     let raw = RawRlimit {
         rlim_cur: micros,
         rlim_max: micros,
@@ -1085,6 +1104,18 @@ mod tests {
         assert!(rtprio_ceiling().is_ok());
         assert!(memlock_limit().is_ok());
         assert!(rttime_limit().is_ok());
+    }
+
+    #[test]
+    fn a_cpu_time_bound_that_is_none_is_refused_without_asking_the_kernel() {
+        // An errno of 0: no call was made. Without the check the kernel takes
+        // the value, or refuses it with EPERM where a hard limit is set.
+        match bound_real_time_cpu_time(Rlimit::INFINITY) {
+            Err(HostError::LimitNotSettable { wanted, errno, .. }) => {
+                assert_eq!((wanted, errno), (Rlimit::INFINITY, 0));
+            }
+            other => panic!("expected LimitNotSettable, got {:?}", other),
+        }
     }
 
     #[test]

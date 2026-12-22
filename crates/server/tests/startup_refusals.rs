@@ -257,6 +257,12 @@ const REFUSALS: &[Refusal] = &[
         ..ARGUMENT
     },
     Refusal {
+        name: "CPU time without a bound",
+        args: "--rttime-us 18446744073709551615",
+        phrase: "configuration refused: a CPU-time bound of 18446744073709551615 us is no bound",
+        ..ARGUMENT
+    },
+    Refusal {
         name: "no clients",
         args: "--max-clients 0",
         phrase: "configuration refused: a ceiling of 0 clients",
@@ -697,6 +703,11 @@ const ORDER: &[Order] = &[
     // All of them are read before any two are held against each other.
     order("unknown argument", "no CPU time", "--rttime-us 0 --pretend"),
     order("no CPU time", "no clients", "--max-clients 0 --rttime-us 0"),
+    order(
+        "CPU time without a bound",
+        "no clients",
+        "--max-clients 0 --rttime-us 18446744073709551615",
+    ),
     order(
         "no clients",
         "no control workers",
