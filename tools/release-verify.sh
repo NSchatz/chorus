@@ -70,7 +70,7 @@ gh release download "$tag" --dir "$work/files" || stop "the files could not be f
 [ -f "$work/files/SHA256SUMS" ] || stop "files: no SHA256SUMS"
 cp "$work/files/SHA256SUMS" "$work/sums"
 if grep -v -E '^[0-9a-f]{64}  [^/]+$' "$work/sums" || [ ! -s "$work/sums" ]; then stop "files: SHA256SUMS does not read"; fi
-if [ -z "$(grep -v -x -F -f "$work/notes" "$work/sums")" ]; then
+if ! grep -q -v -x -F -f "$work/notes" "$work/sums"; then
     ok "notes: they repeat SHA256SUMS"
 else
     no "notes: they do not repeat SHA256SUMS"

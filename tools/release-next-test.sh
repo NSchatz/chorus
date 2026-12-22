@@ -94,7 +94,9 @@ world() {
     mkdir -p "$R/tools" "$R/changes" "$R/firmware/src"
     cp tools/changes.sh tools/release-next.sh "$R/tools/"
     # The stubs answer from $GH/gate (green unless it holds another exit code) and $GH/no-verify.
+    # shellcheck disable=SC2016 # the stub's own text
     printf '#!/usr/bin/env bash\necho "gate? $1" >> "$GH/asked"\nexit "$(cat "$GH/gate" 2> /dev/null || echo 0)"\n' > "$R/tools/full-gate-green.sh"
+    # shellcheck disable=SC2016 # the stub's own text
     printf '#!/usr/bin/env bash\necho "verify $1" >> "$GH/log"\n[ ! -e "$GH/no-verify" ]\n' > "$R/tools/release-verify.sh"
     echo "the rules" > "$R/changes/README.md"
     printf '# Changelog\n\n## v0.2.0 (2026-10-06)\n\n- Two.\n' > "$R/CHANGELOG.md"
@@ -125,10 +127,12 @@ merge_release() {
 to_merged() {
     world
     frag a.feature.md "A feature."
+    # shellcheck disable=SC2119
     next > /dev/null || true
     merge_release
     rm -f "$GH/log"
 }
+# shellcheck disable=SC2120 # most calls pass no argument
 next() { (cd "$R" && bash tools/release-next.sh "$@"); }
 ok=1
 # step <code> <text> <command...>: one step of case $n.

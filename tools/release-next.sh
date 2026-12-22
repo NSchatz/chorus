@@ -53,6 +53,7 @@ if [ "$status" = 0 ]; then
 fi
 
 work="$(mktemp -d)"
+# shellcheck disable=SC2329 # the trap calls it
 cleanup() {
     [ ! -e "$work/tree" ] || git worktree remove --force "$work/tree"
     rm -rf "$work"
@@ -135,10 +136,10 @@ if [ "$status" = 1 ]; then
         exit 3
     }
     echo "release-status: the newest version is v$ver"
-    line done "release pull request merged: CHANGELOG.md on main"
+    line "done" "release pull request merged: CHANGELOG.md on main"
     if [ "$state" = published ]; then
-        line done "tag v$ver"
-        line done "GitHub release v$ver (its images were pushed before it; make release-verify VERSION=$ver checks both)"
+        line "done" "tag v$ver"
+        line "done" "GitHub release v$ver (its images were pushed before it; make release-verify VERSION=$ver checks both)"
         n="$(fragments)"
         pr="$(open_pr)" || failed "could not list the open pull requests"
         if [ -n "$pr" ]; then
@@ -154,7 +155,7 @@ if [ "$status" = 1 ]; then
         rc=0
         bash tools/full-gate-green.sh "$commit" > "$work/gate" 2>&1 || rc=$?
         if [ "$rc" = 0 ]; then
-            line done "full gate green on ${commit:0:12}"
+            line "done" "full gate green on ${commit:0:12}"
             what="the tag v$ver (make release)"
         else
             line missing "full gate green on ${commit:0:12}: $(tail -n 1 "$work/gate")"
@@ -166,7 +167,7 @@ if [ "$status" = 1 ]; then
         unfinished "$what"
     fi
     check_tag
-    line done "tag v$ver on ${commit:0:12}"
+    line "done" "tag v$ver on ${commit:0:12}"
     run="$(latest_run)" || failed "could not read release.yml's runs"
     read -r id now conclusion _ <<< "$run" || true
     line missing "release.yml's run on the tag: ${id:-none}${now:+ $now $conclusion}"
