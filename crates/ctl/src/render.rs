@@ -276,8 +276,8 @@ fn sound(zone: &Value) -> String {
     let tone = zone.get("sound").unwrap_or(&none);
     let sub = zone.get("bass_management").unwrap_or(&none);
     let used = match sub.get("active").and_then(Value::as_bool) {
-        Some(true) => "",
-        _ => " (no sub in the room's bonded set)",
+        Some(false) => " (no sub in the room's bonded set)",
+        _ => "",
     };
     format!(
         "bass: {} dB\ntreble: {} dB\nloudness: {}\nnight: {}\nspeech: {}\ntv-upmix: {}\n\

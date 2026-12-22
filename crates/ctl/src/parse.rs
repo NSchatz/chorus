@@ -266,7 +266,7 @@ fn step(text: &str, line: &str) -> Result<i32, Usage> {
 }
 
 /// Whole `what`, `min` to `max`.
-fn whole<T: FromStr + PartialOrd + Display>(
+fn whole<T: Copy + FromStr + PartialOrd + Display>(
     what: &str,
     text: &str,
     min: T,
