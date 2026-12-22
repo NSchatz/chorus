@@ -946,6 +946,11 @@ Clarified in goal 11 (ADR 0079, the server accepting a line-in):
   session move between slots with no timestamp jump. Upstream frames past what
   the server holds (one second, ASSUMED) are dropped whole and counted.
 - The input's session ending is the input going: whatever plays it stops.
+- One started input per session: neither `stream_format` nor a chunk names its
+  `source_id`, so a server cannot tell two inputs' streams apart on one
+  session. The server does not check for a second start; the Linux client
+  offers one input (ADR 0066, source id 1). Playing two at once needs a
+  `source_id` on the upstream stream first.
 
 ## The voice role
 
