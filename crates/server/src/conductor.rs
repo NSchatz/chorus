@@ -17,7 +17,7 @@
 //!    that ended by itself (an alarm's stored stream URL that failed or ran
 //!    out, `PlayerSessions::take_ended`) is handed to the schedule runtime
 //!    here (`on_alarm_source_failed`), which rings the fallback chime.
-//! 1. **The schedule runtime** (`crate::schedule_runtime`, ADR 0076), when
+//! 1. **The schedule runtime** (`chorus_schedule_runtime`, ADR 0076), when
 //!    this server has a control plane: every line-in event
 //!    (`on_input_signal`, `on_input_gone`, and `on_input_failed` for a start
 //!    refused or not answered within `linein::START_BOUND`), every person's
@@ -96,13 +96,13 @@ use chorus_protocol::v2::{
     features, roles, Codec, Message, RoomVolume, SourceAction, SourceControl, VoiceControl,
 };
 use chorus_schedule::chime::CHIMES;
+use chorus_schedule_runtime::{Effect, InputAction, Runtime};
 
 use crate::control::{ControlState, Snapshot};
 use crate::linein::{InputEvent, LineIns, START_BOUND};
 use crate::mediaplayer::PlayerReport;
 use crate::playersessions::{Metadata, PlayRefused, PlayRequest, PlayerSessions};
 use crate::router::Router;
-use crate::schedule_runtime::{Effect, InputAction, Runtime};
 use crate::slots::{SlotCommand, SlotInput, LOCAL_LATENCY_NS};
 use crate::tvrelay::{TvPlay, TvRelay};
 
@@ -1009,7 +1009,7 @@ impl Conductor {
                             if let (true, Some(kind)) = (signal, kind) {
                                 zones.set_input_kind(
                                     &input,
-                                    crate::schedule_runtime::input_kind(kind),
+                                    chorus_schedule_runtime::input_kind(kind),
                                 );
                             }
                             runtime.on_input_signal(&input, signal, mono, zones)

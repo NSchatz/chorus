@@ -64,7 +64,7 @@ fn the_state_lists_the_chime_names_the_schedule_library_defines() {
     // What chorus-server tells its model at start is the schedule library's
     // own list, in its order: there is no second one to keep.
     let serial = zones.serial();
-    zones.set_chimes(chorus_server::schedule_runtime::chime_names());
+    zones.set_chimes(chorus_schedule_runtime::chime_names());
     assert_eq!(
         zones.serial(),
         serial,

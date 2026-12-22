@@ -1,6 +1,6 @@
 //! The schedule runtime against a modelled house, on modelled time.
 //!
-//! Every test here drives `chorus_server::schedule_runtime::Runtime` with a
+//! Every test here drives `chorus_schedule_runtime::Runtime` with a
 //! monotonic instant and a civil one it is handed, never a clock, so each is
 //! deterministic and runs in milliseconds whatever instant of whatever year it
 //! models. The time zones are the committed TZif fixtures under
@@ -24,7 +24,7 @@ use chorus_control::zones::Zone as Room;
 use chorus_control::{Command, Volume, Zones};
 use chorus_schedule::civil::days_from_civil;
 use chorus_schedule::Zone;
-use chorus_server::schedule_runtime::{Effect, InputAction, Runtime, AUTOPLAY_HOLD_MS, STEP_MS};
+use chorus_schedule_runtime::{Effect, InputAction, Runtime, AUTOPLAY_HOLD_MS, STEP_MS};
 
 const MS: u64 = 1_000_000;
 const S: u64 = 1_000_000_000;
@@ -1802,7 +1802,7 @@ fn the_schedule_runtime_reads_no_clock_and_opens_nothing() {
     // Pure by construction: time is passed in. The settable spellings are
     // the audio-path check's own; the rest are the monotonic clock, threads
     // and sockets, none of which this module may touch.
-    let path = format!("{}/src/schedule_runtime.rs", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/src/lib.rs", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(path).unwrap();
     for (n, line) in text.lines().enumerate() {
         let code = line.split("//").next().unwrap_or("");
