@@ -302,3 +302,9 @@ SEARCHPORT route with a real control point.
 - A renderer that is STOPPED holds a player for up to 30 s; with `--players 1` a second
   renderer gets 501 in that time.
 - IPv4 only; one interface.
+
+## The test, in two binaries (2026-12-21)
+
+The tests that listen to no audio and assert no time are now in
+`crates/server/tests/upnp_protocol.rs`, outside the `wall-clock` group (ADR 0112, its note of the
+same day). The header of `upnp_control_point.rs` still maps every step of the plan to its test.

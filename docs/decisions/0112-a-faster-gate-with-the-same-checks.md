@@ -220,3 +220,24 @@ setup included, are the first run of the parts, 50976098140 of 2026-12-22: green
 
 One run is one sample: a nightly's times vary by some minutes. `tools/gate-targets-test.sh` runs
 every part and one run on stubs of their tools and compares the commands.
+
+## Shortening the wall-clock chain (2026-12-21)
+
+The chain is as long as the whole test step: 432.3 s of 432.308 s in run 50853838295, 422.4 s of
+422.428 s in run 50882153405. Decision 2's group is for tests graded on time, so a test in it
+that is not graded on time only makes the chain longer.
+
+- `regress_0031_f1` leaves the group. Its 20.9 s was two reads that each ended at their 10 s
+  read timeout, because the server keeps a connection open after `stream_end`. Each read now
+  ends at `stream_end`, and a stream without one fails the test. The second client connects at
+  once; its arrival, sent after its handshake, may land where the server used to discard it
+  (ADR 0014, note of 2026-12-21), which `stream.rs`'s unit tests hold in every order. The
+  timeouts left in it only bound a hang.
+- Nine tests of `upnp_control_point` that listen to no audio and assert no time moved, with their
+  helpers, to `upnp_protocol`, outside the group. Three single readings in two of them became
+  waits for the same condition, with the same assertions after. These stayed in the group: the
+  tests that capture a room's audio; the search and sixteen-renderer tests (answers inside MX, a
+  burst inside one second); eventing and pause/seek (intervals); the metadata test (it must see
+  the room playing inside a 3 s track); and both OpenHome tests without audio (each counts, once,
+  the search answers that arrive within 1.1 s).
+- A moved test that fails once because the host was busy goes back into the group.
