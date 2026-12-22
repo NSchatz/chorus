@@ -1,0 +1,1 @@
+- `--rttime-us 18446744073709551615` is refused at start, by the server and by a Linux speaker that asks for real-time priority. The kernel reads that number as "no limit", so it removed the guard that stops a runaway real-time thread.
