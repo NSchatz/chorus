@@ -1,1 +1,2 @@
 - When two things change at the same moment, every app and page ends up showing the house as it is. Before, one could keep showing the older state until the next change.
+- The volume limit an OpenHome app is given for a saved group follows the rooms that are playing in it now, also after a room has left or joined. Before, the app could be refused a volume that was allowed.

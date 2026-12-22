@@ -261,18 +261,22 @@ pub(crate) fn specs_of(state: &str) -> Option<(i64, Vec<Spec>)> {
     for saved in items(&state, "saved_groups") {
         let id = text(saved, "id")?;
         let members = strings(saved.get("zones"));
-        let (group, volume, mute) = match formed.get(&id) {
-            Some(g) => (Some(id.clone()), g.volume, all_muted(&g.members)),
+        let (group, volume, playing_now) = match formed.get(&id) {
+            // Formed: the rooms in it now, which a room may have left or
+            // joined since it was saved.
+            Some(g) => (Some(id.clone()), g.volume, &g.members),
             // Not formed: the average of its rooms, as the group volume
             // would be.
-            None => (None, average(&members, &|r| r.volume), all_muted(&members)),
+            None => (None, average(&members, &|r| r.volume), &members),
         };
+        let mute = all_muted(playing_now);
+        let limit = average(playing_now, &|r| r.limit);
         let (source, playing) = playing_in(&id).unwrap_or_default();
         specs.push(Spec {
             key: Target::Group(&id).name(),
             kind: Kind::Saved,
             name: text(saved, "name").unwrap_or_else(|| id.clone()),
-            limit: average(&members, &|r| r.limit),
+            limit,
             inputs: inputs_for(&members),
             rooms: members,
             take: id,
@@ -353,6 +357,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(inputs_of(&state), [("amp/line-1".to_string(), None)]);
+    }
+
+    /// The study has left the group and the kitchen has joined it: the
+    /// group's volume is at its ceiling, and the limit says so.
+    #[test]
+    fn a_formed_saved_groups_limit_is_that_of_the_rooms_in_it_now() {
+        let state = concat!(
+            r#"{"serial":1,"zones":["#,
+            r#"{"id":"den","volume":0.400,"effective_limit":0.400,"group":"up"},"#,
+            r#"{"id":"kitchen","volume":0.600,"effective_limit":0.600,"group":"up"},"#,
+            r#"{"id":"study","volume":0.100,"effective_limit":1.000,"group":"study"}],"#,
+            r#""groups":[{"id":"up","kind":"saved","zones":["den","kitchen"],"volume":0.500}],"#,
+            r#""saved_groups":[{"id":"up","name":"Upstairs","zones":["den","study"]}]}"#
+        );
+        let (_, specs) = specs_of(state).unwrap();
+        let saved = specs.iter().find(|s| s.kind == Kind::Saved).unwrap();
+        assert_eq!((saved.volume, saved.limit), (500, 500));
     }
 
     #[test]
