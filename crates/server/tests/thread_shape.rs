@@ -34,31 +34,13 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::net::TcpStream;
-use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chorus_client_linux::session::Session;
-
-/// A port nothing is listening on, by binding one and letting it go.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
-
-struct Server(Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+use common::RunningServer;
 
 /// One row of the scheduling report.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,68 +49,13 @@ struct ReportedThread {
     tid: u32,
 }
 
-/// Start the server, and read its output until it says it is listening.
-fn start(port: u16, extra: &[&str]) -> (Server, u32, mpsc::Receiver<String>, Vec<String>) {
-    let mut args = vec![
-        "--listen".to_string(),
-        format!("127.0.0.1:{}", port),
-        "--source".to_string(),
-        "tone".to_string(),
-        "--tone-ms".to_string(),
-        "30000".to_string(),
-        // Neither of these is what is under test: this container grants no
-        // real-time priority and less locked memory than the server wants.
-        "--allow-non-realtime".to_string(),
-        "--allow-unlocked-memory".to_string(),
-        "--ephemeral-identity".to_string(),
-    ];
-    args.extend(extra.iter().map(|a| a.to_string()));
-
-    let mut child = Command::new(env!("CARGO_BIN_EXE_chorus-server"))
-        .args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the server binary runs");
-    let pid = child.id();
-    let stdout = child.stdout.take().expect("stdout was piped");
-    let server = Server(child);
-    let (lines, rest) = pump(stdout);
-
-    let mut startup = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        match rest.recv_timeout(Duration::from_millis(500)) {
-            Ok(line) => {
-                let listening = line.contains("listening on=");
-                startup.push(line);
-                if listening {
-                    return (server, pid, rest, startup);
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    drop(lines);
-    panic!(
-        "the server never reported a bound socket; it said: {:?}",
-        startup
-    );
-}
-
-/// Read a child's stdout on its own thread, because the report goes by before
-/// anything connects.
-fn pump(stdout: ChildStdout) -> (thread::JoinHandle<()>, mpsc::Receiver<String>) {
-    let (tx, rx) = mpsc::channel::<String>();
-    let handle = thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                return;
-            }
-        }
-    });
-    (handle, rx)
+/// Start the server with no control plane, whose threads would be in the
+/// population too. What it has `printed` when this returns is everything up to
+/// the line that says it is listening.
+fn start(extra: &[&str]) -> RunningServer {
+    let mut args = vec!["--source", "tone", "--tone-ms", "30000"];
+    args.extend(extra);
+    RunningServer::start_without_control(&["--ephemeral-identity"], &args)
 }
 
 /// The rows of the scheduling report, in the order the server printed them.
@@ -159,8 +86,8 @@ fn kernel_threads(pid: u32) -> BTreeSet<u32> {
 
 /// Attach a client (a protocol v2 session, as every audio client is) and
 /// read enough to know it is being served.
-fn served(port: u16) -> Session {
-    let mut client = common::v2_client(("127.0.0.1", port), Duration::from_secs(5));
+fn served(address: &str) -> Session {
+    let mut client = common::v2_client(address, Duration::from_secs(5));
     let mut scratch = vec![0u8; 65_536];
     let read = client
         .reader
@@ -175,13 +102,13 @@ fn served(port: u16) -> Session {
 
 #[test]
 fn every_thread_the_server_runs_has_a_row_in_its_scheduling_report() {
-    let port = free_port();
-    let (server, pid, _rest, startup) = start(port, &["--max-clients", "2"]);
-    let rows = reported(&startup);
+    let server = start(&["--max-clients", "2"]);
+    let pid = server.pid();
+    let rows = reported(&server.printed);
     assert!(
         !rows.is_empty(),
         "the server printed no thread rows at all: {:?}",
-        startup
+        server.printed
     );
     assert!(
         !rows.iter().any(|r| r.role == "unregistered"),
@@ -189,7 +116,7 @@ fn every_thread_the_server_runs_has_a_row_in_its_scheduling_report() {
         rows
     );
 
-    let client = served(port);
+    let client = served(&server.audio);
     // Long enough that a thread created for this client would exist.
     thread::sleep(Duration::from_millis(200));
 
@@ -215,9 +142,9 @@ fn every_thread_the_server_runs_has_a_row_in_its_scheduling_report() {
 
 #[test]
 fn the_thread_that_asks_for_a_real_time_policy_is_not_the_thread_that_creates_the_others() {
-    let port = free_port();
-    let (server, pid, _rest, startup) = start(port, &["--max-clients", "1"]);
-    let rows = reported(&startup);
+    let server = start(&["--max-clients", "1"]);
+    let pid = server.pid();
+    let rows = reported(&server.printed);
 
     let audio = rows
         .iter()
@@ -251,12 +178,13 @@ fn the_thread_that_asks_for_a_real_time_policy_is_not_the_thread_that_creates_th
 
 #[test]
 fn a_client_past_the_ceiling_is_refused_by_name_rather_than_served_by_a_new_thread() {
-    let port = free_port();
-    let (server, pid, rest, startup) = start(port, &["--max-clients", "1"]);
+    let mut server = start(&["--max-clients", "1"]);
+    let pid = server.pid();
+    let startup = server.printed.len();
     let before = kernel_threads(pid);
 
-    let first = served(port);
-    let mut second = TcpStream::connect(("127.0.0.1", port)).expect("the server is listening");
+    let first = served(&server.audio);
+    let mut second = TcpStream::connect(&server.audio).expect("the server is listening");
     second
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -268,20 +196,13 @@ fn a_client_past_the_ceiling_is_refused_by_name_rather_than_served_by_a_new_thre
          for audio that never comes"
     );
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut refusal = None;
-    while Instant::now() < deadline && refusal.is_none() {
-        match rest.recv_timeout(Duration::from_millis(500)) {
-            Ok(line) => {
-                if line.contains("client refused") {
-                    refusal = Some(line);
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    let refusal = refusal.expect("a refused client is said out loud, not dropped silently");
+    // A refused client is said out loud, not dropped silently.
+    let refusal = server.wait_for_all_within(&["client refused"], Duration::from_secs(5));
+    assert!(
+        server.printed.contains(&refusal),
+        "and it is said on standard output: {}",
+        refusal
+    );
     assert!(
         refusal.contains("reason=no-free-client-slot") && refusal.contains("max_clients=1"),
         "the refusal has to name the reason and the ceiling: {}",
@@ -293,7 +214,7 @@ fn a_client_past_the_ceiling_is_refused_by_name_rather_than_served_by_a_new_thre
         kernel_threads(pid),
         "neither serving a client nor refusing one creates a thread; the report taken at startup \
          still describes the process: {:?}",
-        startup.len()
+        startup
     );
     drop(first);
     drop(server);

@@ -16,32 +16,18 @@
 mod common;
 
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chorus_client_linux::session::Session;
 use chorus_protocol::{decode_frame, FrameOutcome, Message};
+use common::RunningServer;
 
 const FRAME_LEN: usize = 4; // stereo pcm_s16le
 const CHUNK_BYTES: usize = 960 * FRAME_LEN; // 20 ms at 48 kHz
 const PLAYER_CHUNKS: usize = 8;
-
-struct Server(Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    listener.local_addr().unwrap().port()
-}
 
 fn a_real_fifo() -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("chorus-fifo-e2e-{}", std::process::id()));
@@ -138,35 +124,11 @@ fn play(path: &PathBuf, pcm: &[u8]) {
 #[test]
 fn a_fifo_whose_player_closes_and_returns_keeps_every_endpoint_on_one_stream() {
     let (dir, path) = a_real_fifo();
-    let port = free_port();
-    let child = Command::new(env!("CARGO_BIN_EXE_chorus-server"))
-        .args([
-            "--listen",
-            &format!("127.0.0.1:{}", port),
-            "--allow-non-realtime",
-            "--allow-unlocked-memory",
-            "--ephemeral-identity",
-            "--source",
-            &format!("fifo:{}", path.display()),
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the server binary runs");
-    let mut server = Server(child);
-    let stdout = server.0.stdout.take().expect("the server's stdout");
-    let mut lines = BufReader::new(stdout).lines();
-    loop {
-        match lines.next() {
-            Some(Ok(line)) if line.contains("listening on=") => break,
-            Some(Ok(_)) => {}
-            _ => panic!("the server stopped before it listened"),
-        }
-    }
-    // Keep reading, so the server never blocks on a full stdout pipe.
-    std::thread::spawn(move || for _ in lines.map_while(Result::ok) {});
+    let source = format!("fifo:{}", path.display());
+    let server =
+        RunningServer::start_without_control(&["--ephemeral-identity"], &["--source", &source]);
 
-    let mut session = common::v2_client(("127.0.0.1", port), Duration::from_secs(5));
+    let mut session = common::v2_client(&server.audio, Duration::from_secs(5));
     let mut heard = Heard::default();
 
     // Nobody has opened the pipe for writing: the stream runs anyway, on

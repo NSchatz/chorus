@@ -24,31 +24,16 @@
 //! zones for which no tier line is ever printed. Every one of those zones has an
 //! implicit tier, which is the exact thing AC-6's closing clause forbids.
 
-use std::io::{BufRead, BufReader};
+mod common;
+
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use chorus_control::catalog::decode_command;
 use chorus_control::persist;
 use chorus_control::zones::{Zone, Zones};
-
-struct Server(Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
+use common::RunningServer;
 
 fn scratch(name: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
@@ -61,53 +46,20 @@ fn scratch(name: &str) -> PathBuf {
     path
 }
 
-fn start(zone_args: &[&str], state: Option<&PathBuf>) -> (Server, BufReader<ChildStdout>, String) {
-    let audio = free_port();
-    let control = free_port();
-    let mut args = vec![
-        "--listen".to_string(),
-        format!("127.0.0.1:{}", audio),
-        "--source".to_string(),
-        "tone".to_string(),
-        "--serve-forever".to_string(),
-        "--allow-non-realtime".to_string(),
-        "--allow-unlocked-memory".to_string(),
-        "--ephemeral-identity".to_string(),
-        "--control-listen".to_string(),
-        format!("127.0.0.1:{}", control),
-    ];
+/// Start the real server with the given zone declarations, and hand it back
+/// with what it printed up to and including the line that says the control
+/// channel is listening.
+fn start(zone_args: &[&str], state: Option<&PathBuf>) -> (RunningServer, Vec<String>) {
+    let mut args = vec!["--source", "tone", "--serve-forever"];
     if let Some(path) = state {
-        args.push("--state-file".to_string());
-        args.push(path.to_str().unwrap().to_string());
+        args.extend(["--state-file", path.to_str().unwrap()]);
     }
     for word in zone_args {
-        args.push("--zone".to_string());
-        args.push(word.to_string());
+        args.extend(["--zone", word]);
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_chorus-server"))
-        .args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the server binary runs");
-    let out = BufReader::new(child.stdout.take().expect("stdout is piped"));
-    (Server(child), out, format!("127.0.0.1:{}", control))
-}
-
-fn lines_until_listening(out: &mut BufReader<ChildStdout>) -> Vec<String> {
-    let mut lines = Vec::new();
-    for line in out.lines() {
-        let line = line.expect("the server's stdout is readable");
-        let done = line.contains("control listening on=");
-        lines.push(line);
-        if done {
-            break;
-        }
-        if lines.len() > 200 {
-            break;
-        }
-    }
-    lines
+    let server = RunningServer::start(&args);
+    let lines = server.printed_until("control listening on=");
+    (server, lines)
 }
 
 fn wait_for_control(address: &str) -> bool {
@@ -151,9 +103,11 @@ fn every_zone_the_server_serves_is_reported_with_its_tier_after_a_restart() {
 
     // The documented restart: the persisted state is the authority, so the
     // operator does not repeat the zone list on the command line.
-    let (_server, mut out, address) = start(&[], Some(&state));
-    let lines = lines_until_listening(&mut out);
-    assert!(wait_for_control(&address), "the server never came up");
+    let (server, lines) = start(&[], Some(&state));
+    assert!(
+        wait_for_control(&server.control),
+        "the server never came up"
+    );
     let said = lines.join("\n");
 
     assert!(
@@ -183,9 +137,11 @@ fn a_partial_zone_declaration_does_not_leave_two_thirds_of_the_house_untiered() 
     let state = scratch("partial");
     a_persisted_house(&state);
 
-    let (_server, mut out, address) = start(&["bedroom=wireless"], Some(&state));
-    let lines = lines_until_listening(&mut out);
-    assert!(wait_for_control(&address), "the server never came up");
+    let (server, lines) = start(&["bedroom=wireless"], Some(&state));
+    assert!(
+        wait_for_control(&server.control),
+        "the server never came up"
+    );
     let said = lines.join("\n");
 
     assert!(

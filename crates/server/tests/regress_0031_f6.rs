@@ -40,12 +40,12 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::os::raw::c_int;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use common::RunningServer;
 
 #[repr(C)]
 struct SchedParam {
@@ -93,23 +93,6 @@ fn a_spawned_thread_inherits_the_policy_of_the_thread_that_spawned_it() {
     );
 }
 
-/// A port nothing is listening on, by binding one and letting it go.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
-
-struct Server(Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// Threads the kernel says this pid runs, right now.
 fn kernel_threads(pid: u32) -> usize {
     std::fs::read_dir(format!("/proc/{}/task", pid))
@@ -120,66 +103,25 @@ fn kernel_threads(pid: u32) -> usize {
 
 #[test]
 fn every_thread_the_server_runs_is_one_its_scheduling_report_counted() {
-    let port = free_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_chorus-server"))
-        .args([
-            "--listen",
-            &format!("127.0.0.1:{}", port),
-            "--source",
-            "tone",
-            "--tone-ms",
-            "30000",
-            // This container grants no real-time priority and less locked
-            // memory than the server wants. Neither is what is under test: what
-            // is under test is whether the report saw the threads at all.
-            "--allow-non-realtime",
-            "--allow-unlocked-memory",
-            "--ephemeral-identity",
-            "--serve-forever",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the server binary runs");
-    let pid = child.id();
-    let stdout = child.stdout.take().expect("stdout was piped");
-    let server = Server(child);
+    // No control plane: its threads are not what this finding counted.
+    let server = RunningServer::start_without_control(
+        &["--ephemeral-identity"],
+        &["--source", "tone", "--tone-ms", "30000", "--serve-forever"],
+    );
+    let pid = server.pid();
 
-    // The report line goes by before the socket is bound, so it is read on its
-    // own thread and handed over.
-    let (tx, rx) = mpsc::channel::<String>();
-    thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                return;
-            }
-        }
+    // The start returns at the line that names the bound socket, so a report
+    // found here was printed before it.
+    let declared: Option<usize> = server.printed.iter().find_map(|line| {
+        let (_, rest) = line.split_once("scheduling-report threads=")?;
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse().ok()
     });
-
-    let mut declared: Option<usize> = None;
-    let mut listening = false;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline && !(declared.is_some() && listening) {
-        match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok(line) => {
-                if let Some(at) = line.find("scheduling-report threads=") {
-                    let rest = &line[at + "scheduling-report threads=".len()..];
-                    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-                    declared = digits.parse().ok();
-                }
-                if line.contains("listening on=") {
-                    listening = true;
-                }
-            }
-            Err(_) => continue,
-        }
-    }
     let declared = declared.expect("the server prints its scheduling report before it listens");
-    assert!(listening, "the server never reported a bound socket");
 
     // One client, which is what `deploy/run-server.sh` exists to serve. Two is
     // what AC-8 asks for, and each one costs another pair.
-    let mut client = common::v2_client(("127.0.0.1", port), Duration::from_secs(5));
+    let mut client = common::v2_client(&server.audio, Duration::from_secs(5));
     let mut scratch = vec![0u8; 65_536];
     let read = client
         .reader

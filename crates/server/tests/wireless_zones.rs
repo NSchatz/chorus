@@ -19,10 +19,12 @@
 //! built: a rule that holds in a library and not in the process is not a rule
 //! the system has.
 
-use std::io::{BufRead, BufReader, Read, Write};
+mod common;
+
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chorus_control::catalog::{decode_command, TRANSPORT_IS_CONFIGURED};
@@ -31,22 +33,7 @@ use chorus_control::transport::{
     Transport, ZoneTransports, WIRED_BOUND_US, WIRELESS_BOUND_US, WIRELESS_POLICY,
 };
 use chorus_control::zones::{Zone, Zones};
-
-struct Server(Child);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
+use common::RunningServer;
 
 fn scratch(name: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
@@ -59,57 +46,20 @@ fn scratch(name: &str) -> PathBuf {
     path
 }
 
-/// Start the real server with the given zone declarations, and hand back its
-/// stdout so the tier lines can be read off it.
-fn start(zone_args: &[&str], state: Option<&PathBuf>) -> (Server, BufReader<ChildStdout>, String) {
-    let audio = free_port();
-    let control = free_port();
-    let mut args = vec![
-        "--listen".to_string(),
-        format!("127.0.0.1:{}", audio),
-        "--source".to_string(),
-        "tone".to_string(),
-        "--serve-forever".to_string(),
-        "--allow-non-realtime".to_string(),
-        "--allow-unlocked-memory".to_string(),
-        "--ephemeral-identity".to_string(),
-        "--control-listen".to_string(),
-        format!("127.0.0.1:{}", control),
-    ];
+/// Start the real server with the given zone declarations, and hand it back
+/// with what it printed up to and including the line that says the control
+/// channel is listening.
+fn start(zone_args: &[&str], state: Option<&PathBuf>) -> (RunningServer, Vec<String>) {
+    let mut args = vec!["--source", "tone", "--serve-forever"];
     if let Some(path) = state {
-        args.push("--state-file".to_string());
-        args.push(path.to_str().unwrap().to_string());
+        args.extend(["--state-file", path.to_str().unwrap()]);
     }
     for word in zone_args {
-        args.push("--zone".to_string());
-        args.push(word.to_string());
+        args.extend(["--zone", word]);
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_chorus-server"))
-        .args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the server binary runs");
-    let out = BufReader::new(child.stdout.take().expect("stdout is piped"));
-    (Server(child), out, format!("127.0.0.1:{}", control))
-}
-
-/// Read the server's stdout until it says the control channel is listening, and
-/// hand back everything it said up to and including that line.
-fn lines_until_listening(out: &mut BufReader<ChildStdout>) -> Vec<String> {
-    let mut lines = Vec::new();
-    for line in out.lines() {
-        let line = line.expect("the server's stdout is readable");
-        let done = line.contains("control listening on=");
-        lines.push(line);
-        if done {
-            break;
-        }
-        if lines.len() > 200 {
-            break;
-        }
-    }
-    lines
+    let server = RunningServer::start(&args);
+    let lines = server.printed_until("control listening on=");
+    (server, lines)
 }
 
 fn wait_for_control(address: &str) -> bool {
@@ -160,9 +110,11 @@ fn state_of(address: &str) -> String {
 /// bound, and a zone that declared no transport is wired.
 #[test]
 fn every_zone_is_reported_with_its_transport_and_its_bound() {
-    let (_server, mut out, address) = start(&["kitchen", "bedroom=wireless", "study=wired"], None);
-    let lines = lines_until_listening(&mut out);
-    assert!(wait_for_control(&address), "the server never came up");
+    let (server, lines) = start(&["kitchen", "bedroom=wireless", "study=wired"], None);
+    assert!(
+        wait_for_control(&server.control),
+        "the server never came up"
+    );
     let said = lines.join("\n");
 
     assert!(
@@ -261,9 +213,11 @@ fn every_zone_a_restart_serves_is_reported_with_its_tier() {
     let state = scratch("restart");
     a_persisted_house(&state);
 
-    let (_server, mut out, address) = start(&[], Some(&state));
-    let lines = lines_until_listening(&mut out);
-    assert!(wait_for_control(&address), "the server never came up");
+    let (server, lines) = start(&[], Some(&state));
+    assert!(
+        wait_for_control(&server.control),
+        "the server never came up"
+    );
     let said = lines.join("\n");
 
     assert!(
@@ -301,9 +255,11 @@ fn a_partial_zone_declaration_still_reports_every_served_zone() {
     let state = scratch("partial");
     a_persisted_house(&state);
 
-    let (_server, mut out, address) = start(&["bedroom=wireless"], Some(&state));
-    let lines = lines_until_listening(&mut out);
-    assert!(wait_for_control(&address), "the server never came up");
+    let (server, lines) = start(&["bedroom=wireless"], Some(&state));
+    assert!(
+        wait_for_control(&server.control),
+        "the server never came up"
+    );
     let said = lines.join("\n");
 
     assert_eq!(
@@ -345,9 +301,11 @@ fn a_declaration_that_reaches_no_served_zone_is_reported_as_reaching_nothing() {
     let state = scratch("unserved");
     a_persisted_house(&state);
 
-    let (_server, mut out, address) = start(&["livingroom=wireless"], Some(&state));
-    let lines = lines_until_listening(&mut out);
-    assert!(wait_for_control(&address), "the server never came up");
+    let (server, lines) = start(&["livingroom=wireless"], Some(&state));
+    assert!(
+        wait_for_control(&server.control),
+        "the server never came up"
+    );
     let said = lines.join("\n");
 
     assert_eq!(
@@ -377,37 +335,19 @@ fn a_declaration_that_reaches_no_served_zone_is_reported_as_reaching_nothing() {
 /// tier line is printed about a zone this process does not serve.
 #[test]
 fn a_server_with_no_control_channel_serves_no_zone_and_claims_no_tier() {
-    let audio = free_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_chorus-server"))
-        .args([
-            "--listen",
-            &format!("127.0.0.1:{}", audio),
+    // Its output as far as the audio socket, which is past everything printed
+    // at start.
+    let server = RunningServer::start_without_control(
+        &["--ephemeral-identity"],
+        &[
             "--source",
             "tone",
             "--serve-forever",
-            "--allow-non-realtime",
-            "--allow-unlocked-memory",
-            "--ephemeral-identity",
             "--zone",
             "kitchen=wireless",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the server binary runs");
-    let mut out = BufReader::new(child.stdout.take().expect("stdout is piped"));
-    let _server = Server(child);
-
-    // As far as the audio socket, which is past everything printed at start.
-    let mut lines = Vec::new();
-    for line in out.by_ref().lines() {
-        let line = line.expect("the server's stdout is readable");
-        let done = line.contains("listening on=");
-        lines.push(line);
-        if done || lines.len() > 200 {
-            break;
-        }
-    }
+        ],
+    );
+    let lines = server.printed_until("listening on=");
     let said = lines.join("\n");
 
     assert!(
@@ -454,10 +394,11 @@ fn a_group_holding_a_wireless_zone_is_held_to_the_wireless_policy() {
     }
     std::fs::write(&state, persist::render(&zones)).expect("the state file is written");
 
-    let (_server, mut out, address) =
-        start(&["kitchen", "bedroom=wireless", "study"], Some(&state));
-    let lines = lines_until_listening(&mut out);
-    assert!(wait_for_control(&address), "the server never came up");
+    let (server, lines) = start(&["kitchen", "bedroom=wireless", "study"], Some(&state));
+    assert!(
+        wait_for_control(&server.control),
+        "the server never came up"
+    );
     let said = lines.join("\n");
 
     let downstairs = lines
@@ -520,11 +461,14 @@ fn a_group_holding_a_wireless_zone_is_held_to_the_wireless_policy() {
 /// why, and leaves every subscriber's state byte-identical.
 #[test]
 fn a_message_that_tries_to_change_a_transport_is_refused_and_changes_nothing() {
-    let (_server, mut out, address) = start(&["kitchen", "bedroom=wireless"], None);
-    let _ = lines_until_listening(&mut out);
-    assert!(wait_for_control(&address), "the server never came up");
+    let (server, _) = start(&["kitchen", "bedroom=wireless"], None);
+    let address = server.control.as_str();
+    assert!(
+        wait_for_control(&server.control),
+        "the server never came up"
+    );
 
-    let before = state_of(&address);
+    let before = state_of(address);
     assert!(
         before.contains("\"zones\""),
         "the state reads back: {}",
@@ -539,7 +483,7 @@ fn a_message_that_tries_to_change_a_transport_is_refused_and_changes_nothing() {
         r#"{"v":1,"t":"transport","zone":"kitchen","transport":"wireless"}"#,
     ];
     for attempt in attempts {
-        let answer = post(&address, attempt);
+        let answer = post(address, attempt);
         assert!(
             answer.contains("400 Bad Request"),
             "'{}' was not refused: {}",
@@ -558,7 +502,7 @@ fn a_message_that_tries_to_change_a_transport_is_refused_and_changes_nothing() {
         );
     }
 
-    let after = state_of(&address);
+    let after = state_of(address);
     assert_eq!(
         before, after,
         "a refused message leaves every subscriber's state byte-identical"
