@@ -176,6 +176,7 @@ in exactly one.
   `deploy/endpoint/client.conf`: part 1 would have run its slice and nobody the other two.
 - The run prints each part's test count (`gate: tests: Summary`). `tools/gate-targets-test.sh`,
   which the nightly runs in `make verify`, holds the parts to 1 to N.
+
 ## Shortening the wall-clock chain (2026-12-21)
 
 The chain is as long as the whole test step: 432.3 s of 432.308 s in run 50853838295, 422.4 s of
@@ -185,7 +186,8 @@ that is not graded on time only makes the chain longer.
 - `regress_0031_f1` leaves the group. Its 20.9 s was two reads that each ended at their 10 s
   read timeout, because the server keeps a connection open after `stream_end`. Each read now
   ends at `stream_end`, and a stream without one fails the test. The second client connects at
-  once, in the moment where the server used to discard its arrival (ADR 0014, note of 2026-12-21). The
+  once; its arrival, sent after its handshake, may land where the server used to discard it
+  (ADR 0014, note of 2026-12-21), which `stream.rs`'s unit tests hold in every order. The
   timeouts left in it only bound a hang.
 - Nine tests of `upnp_control_point` that listen to no audio and assert no time moved, with their
   helpers, to `upnp_protocol`, outside the group. Three single readings in two of them became

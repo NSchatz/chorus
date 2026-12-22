@@ -131,8 +131,8 @@ fn serve_forever_still_serves_a_second_client_after_the_first_stream_ends() {
     // The stream ended. `--serve-forever` says the server serves one client
     // after another, so a second client gets a second stream. It connects as
     // soon as the first has read `stream_end`, with no wait for the server to be
-    // ready for it: an arrival in that moment was once discarded with the ended
-    // stream's own, and its client left in silence.
+    // ready for it. Its arrival may land just as the ended stream's are discarded,
+    // which once left such a client in silence (stream.rs tests every order).
     let second = connect_within(port, Duration::from_secs(10));
     let second = match second {
         Some(s) => s,
