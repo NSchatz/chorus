@@ -73,7 +73,7 @@ soak() {
         {jobs: [("checks", "${{ matrix.part }}", "verdict" | {name: "make gate-full: \(.)", conclusion: c($g), steps: []}),
         {name: "Emulator soak", conclusion: c($s), steps: [{name: "Emulator soak", conclusion: c($s)}]}]}' > "$API/jobs-$1.json"
 }
-# expect <case> <0|1> <text> [<commit>]
+# expect <case> <0|1|2|3> <text> [<commit>]
 expect() {
     local got=0
     PATH="$T/bin:$PATH" GH_REPO=o/r bash tools/full-gate-green.sh "${4-$SHA}" > "$T/out" 2>&1 || got=$?
@@ -98,20 +98,20 @@ jobs 10
 expect green_by_hand_passes 0 "green on $SHA (run 10)"
 
 api
-expect no_run_refuses 1 "no full-gate run found for $SHA"
+expect no_run_refuses 3 "no full-gate run found for $SHA"
 
 api "10 completed success $D1 schedule $OTHER"
 jobs 10
-expect another_commits_run_refuses 1 "no full-gate run found"
+expect another_commits_run_refuses 3 "no full-gate run found"
 
 api "10 completed success $D1 pull_request $SHA"
 jobs 10
-expect another_event_refuses 1 "no full-gate run found"
+expect another_event_refuses 3 "no full-gate run found"
 
 for status in queued in_progress waiting; do
     api "11 $status null $D2 workflow_dispatch $SHA" "10 completed success $D1 schedule $SHA"
     jobs 10
-    expect "${status}_refuses_beside_a_green_run" 1 "in progress ($status, run 11)"
+    expect "${status}_refuses_beside_a_green_run" 3 "in progress ($status, run 11)"
 done
 
 for conclusion in failure cancelled timed_out; do
@@ -136,7 +136,7 @@ expect green_after_red_passes 0 "(run 11)"
 
 api "10 completed success $D1 workflow_dispatch $SHA"
 soak 10 success
-expect only_a_soak_refuses 1 "only emulator soaks"
+expect only_a_soak_refuses 3 "only emulator soaks"
 
 api "10 completed success $D1 schedule $SHA" "11 completed success $D2 workflow_dispatch $SHA"
 jobs 10
@@ -202,24 +202,24 @@ expect an_old_soak_refuses 1 "make gate-full: checks: absent"
 
 api
 rm "$API/runs.json"
-expect api_error_on_the_runs_refuses 1 "GitHub API error listing"
+expect api_error_on_the_runs_refuses 2 "GitHub API error listing"
 
 api "10 completed success $D1 schedule $SHA"
-expect api_error_on_the_jobs_refuses 1 "GitHub API error reading the jobs of run 10"
+expect api_error_on_the_jobs_refuses 2 "GitHub API error reading the jobs of run 10"
 
 api
 echo '{"message": "rate limited"}' > "$API/runs.json"
-expect an_unreadable_list_refuses 1 "does not read"
+expect an_unreadable_list_refuses 2 "does not read"
 echo '<html>' > "$API/runs.json"
-expect a_list_that_is_not_json_refuses 1 "does not read"
+expect a_list_that_is_not_json_refuses 2 "does not read"
 : > "$API/runs.json"
-expect an_empty_answer_refuses 1 "REFUSED"
+expect an_empty_answer_refuses 2 "REFUSED"
 
 api "10 completed success $D1 schedule $SHA"
 echo '{"message": "rate limited"}' > "$API/jobs-10.json"
-expect unreadable_jobs_refuse 1 "does not read"
+expect unreadable_jobs_refuse 2 "does not read"
 : > "$API/jobs-10.json"
-expect empty_jobs_refuse 1 "REFUSED"
+expect empty_jobs_refuse 2 "REFUSED"
 
 expect a_short_sha_refuses 1 "is not a full commit SHA" abc123
 

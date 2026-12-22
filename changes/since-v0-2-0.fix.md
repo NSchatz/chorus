@@ -1,0 +1,4 @@
+- An alarm whose line-in refuses or does not answer its start rings the fallback chime instead of staying silent.
+- A late echo of the alarm's own volume ramp from a Soloist receiver no longer ends the alarm as if a person had changed the volume.
+- Malformed HTTP responses, HLS playlists and discovery messages that could crash the reader or hold it up are refused.
+- The Home Assistant integration is tested against Home Assistant 2026.10.2, and its config flow uses that version's validation library.

@@ -1,0 +1,1 @@
+- A speaker that connects just as a stream ends plays the next one. Before, it could stay connected and silent until another speaker joined.

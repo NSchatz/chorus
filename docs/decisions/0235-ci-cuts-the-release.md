@@ -1,7 +1,7 @@
 # 0235: CI cuts the release from a version tag on main, building with a read-only token and publishing from a separate job
 
 - Status: decided, 2026-10-06 (harness task 259, project 37; the plan the owner approved that day);
-  decisions 2 to 4 amended by the note of 2026-12-21 below
+  decisions 1 to 4 amended by the two notes of 2026-12-21 below
 - Recorded by: the owner's agent harness, in the pull request that adds this record
 - Implemented in: `.github/workflows/release.yml`; `docs/release.md` ("Cutting one") says the same
 
@@ -85,6 +85,49 @@ need `actions: write`).
 Read for this note, on 2026-12-21: `action.yml` of jdx/mise-action at the pinned commit (its
 `install` and `cache` inputs); `gh release create`, `edit` and `upload` help of gh 2.105.0; what
 crane 0.22.1 prints for a tag ghcr.io does not have.
+
+## Second note, 2026-12-21: a changelog from fragments, and one command for the next step
+
+What a release changed was written nowhere but in the pull requests, its version was raised by
+hand in three places, and the tag was typed by hand, on whatever commit was named. Amended:
+
+1. **Each pull request that changes what a user gets brings a fragment**,
+   `changes/<branch>.<fix|feature|major>.md`, and `check-changes.sh` refuses one that does not
+   (conventions rule 27; `changes/README.md`). Paths that are docs, tests, or tools, CI and
+   conventions need none, by a list in the check, and a path not on the list does. A change on another path
+   that no user can notice says `No-user-change: <why>` in a commit message: a refactor must
+   not invent a line for users. Of the pull requests open that day, #292, #293, #295, #296 and #297
+   are not asked, by number: a closed list.
+2. **`CHANGELOG.md`'s first heading is the version** (rule 28), written with every other version
+   file by the release's own pull request.
+3. **`make release` is the next unfinished step** (`tools/release-next.sh`): it opens that pull
+   request, or tags its merge commit once the full gate is green there, and follows the workflow.
+   It keeps no state of its own, so it can be run again after any failure. This amends decision
+   4: the tag is still a deliberate act by a person's own command, now with the checks in front.
+   The build that publishes nothing, which this workflow runs, is `make release-dry` (it was
+   `make release`; decision 1).
+4. **`make release-status` and `make release-verify`** only read. The second checks a published
+   release from outside, and says what the notes of v0.1.0 and v0.2.0 do not carry.
+5. **The notes begin with the version's section of `CHANGELOG.md`.**
+
+6. **A version is given up only by name**, never reused and never by the script's own judgement:
+   a red gate, a failed build or a commit that still holds uncounted fragments stops `make
+   release`, and `make release VERSION=<next>` gives the version up. The next section takes over
+   its changes and says that it was never released, which `make release` checks again before it
+   goes on, and which the tag's workflow obeys: it refuses to publish such a version. An untagged
+   version could have been prepared again under its own number; one rule for both is simpler, and
+   costs a gap in the numbers.
+7. **The commit tagged is the one GitHub says the release pull request was merged at.** This
+   repository allows rebase merges, and the first commit with the new heading is then not the last.
+
+The rules and the tests are `tools/changes-test.sh` and `tools/release-next-test.sh` (`make
+verify`), against a git origin in a temporary directory and a stub `gh`: the pull request, the
+tag and the workflow run on GitHub itself are first proven by the next release.
+
+Not chosen: the fragments of an open release pull request refreshed as `main` moves (a pushed
+branch is not rewritten; it is closed and opened again); starting the full gate from
+`make release` (it needs a branch when `main` has moved, which it prints instead); a fragment
+kind for "nothing for users" (a file that the release must then drop).
 
 ## Not chosen
 
