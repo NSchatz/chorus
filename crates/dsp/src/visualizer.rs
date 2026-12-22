@@ -502,11 +502,6 @@ impl Analyzer {
         self.hop
     }
 
-    /// The window length, samples.
-    pub fn window_len(&self) -> usize {
-        self.n
-    }
-
     /// Sample frames handed in so far: the index the next one will have.
     pub fn position(&self) -> u64 {
         self.total

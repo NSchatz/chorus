@@ -227,25 +227,6 @@ require_rtprio() {
     fi
 }
 
-# Refuse to continue unless the host allows locking as much memory as the
-# server asks for.
-require_memlock() {
-    local criterion="$1"
-    local wanted_bytes="$2"
-    local limit_kb
-    limit_kb="$(ulimit -l 2>/dev/null || printf '0')"
-    if [ "$limit_kb" = "unlimited" ]; then
-        return
-    fi
-    local limit_bytes=$(( ${limit_kb:-0} * 1024 ))
-    if [ "$limit_bytes" -lt "$wanted_bytes" ]; then
-        missing_prerequisite \
-            "$criterion" \
-            "a locked-memory limit of at least $wanted_bytes bytes; RLIMIT_MEMLOCK reads $limit_bytes bytes here" \
-            "run in a container started with 'docker run --ulimit memlock=<bytes>', as deploy/run-server.sh does"
-    fi
-}
-
 # Refuse to continue unless the operator named a SECOND endpoint to play the
 # grouped stream on. One endpoint cannot be inaudibly apart from anything.
 require_second_endpoint() {

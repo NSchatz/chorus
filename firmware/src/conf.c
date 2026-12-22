@@ -20,29 +20,6 @@ static void detail_set(char *detail, size_t detail_len, const char *fmt, ...)
     va_end(args);
 }
 
-const char *chorus_conf_status_name(chorus_conf_status_t status)
-{
-    switch (status) {
-    case CHORUS_CONF_OK:
-        return "ok";
-    case CHORUS_CONF_ERR_UNREADABLE:
-        return "unreadable";
-    case CHORUS_CONF_ERR_MALFORMED_LINE:
-        return "malformed-line";
-    case CHORUS_CONF_ERR_DUPLICATE_KEY:
-        return "duplicate-key";
-    case CHORUS_CONF_ERR_TOO_MANY_PAIRS:
-        return "too-many-pairs";
-    case CHORUS_CONF_ERR_LINE_TOO_LONG:
-        return "line-too-long";
-    case CHORUS_CONF_ERR_MISSING_KEY:
-        return "missing-key";
-    case CHORUS_CONF_ERR_BAD_VALUE:
-        return "bad-value";
-    }
-    return "unknown-status";
-}
-
 static const char *skip_space(const char *p)
 {
     while (*p == ' ' || *p == '\t') {
@@ -221,22 +198,6 @@ chorus_conf_status_t chorus_conf_u32(const chorus_conf_t *conf, const char *key,
         return CHORUS_CONF_ERR_BAD_VALUE;
     }
     *out = (uint32_t)parsed;
-    return CHORUS_CONF_OK;
-}
-
-chorus_conf_status_t chorus_conf_u8(const chorus_conf_t *conf, const char *key, uint8_t *out,
-                                    char *detail, size_t detail_len)
-{
-    uint32_t wide = 0;
-    chorus_conf_status_t status = chorus_conf_u32(conf, key, &wide, detail, detail_len);
-    if (status != CHORUS_CONF_OK) {
-        return status;
-    }
-    if (wide > 0xFF) {
-        detail_set(detail, detail_len, "%s: %s = %u does not fit in a byte", conf->path, key, wide);
-        return CHORUS_CONF_ERR_BAD_VALUE;
-    }
-    *out = (uint8_t)wide;
     return CHORUS_CONF_OK;
 }
 

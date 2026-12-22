@@ -51,9 +51,6 @@ typedef enum {
     CHORUS_CONF_ERR_BAD_VALUE
 } chorus_conf_status_t;
 
-/* A short stable name for a status, for diagnostics. */
-const char *chorus_conf_status_name(chorus_conf_status_t status);
-
 /* Parse `text` into `out`. `path` is remembered for diagnostics only. */
 chorus_conf_status_t chorus_conf_parse(chorus_conf_t *out, const char *path, const char *text,
                                        char *detail, size_t detail_len);
@@ -74,8 +71,6 @@ int chorus_conf_is_unknown(const chorus_conf_t *conf, const char *key);
  * caller that wants to tolerate it asks with chorus_conf_is_unknown first. */
 chorus_conf_status_t chorus_conf_u32(const chorus_conf_t *conf, const char *key, uint32_t *out,
                                      char *detail, size_t detail_len);
-chorus_conf_status_t chorus_conf_u8(const chorus_conf_t *conf, const char *key, uint8_t *out,
-                                    char *detail, size_t detail_len);
 chorus_conf_status_t chorus_conf_f64(const chorus_conf_t *conf, const char *key, double *out,
                                      char *detail, size_t detail_len);
 chorus_conf_status_t chorus_conf_bool(const chorus_conf_t *conf, const char *key, int *out,

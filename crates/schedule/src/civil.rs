@@ -323,11 +323,6 @@ impl Civil {
     pub fn second_of_day(&self) -> i64 {
         i64::from(self.hour) * 3600 + i64::from(self.minute) * 60 + i64::from(self.second)
     }
-
-    /// The local second this civil time reads.
-    pub fn local_second(&self) -> i64 {
-        self.day_number() * SECONDS_PER_DAY + self.second_of_day()
-    }
 }
 
 impl fmt::Display for Civil {

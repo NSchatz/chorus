@@ -441,12 +441,6 @@ impl RateMatcher {
         (self.origin_ns + rel.round() as i128).clamp(0, i128::from(u64::MAX)) as u64
     }
 
-    /// The source position (fractional, frames since the lock) output frame
-    /// `index`'s stamp should play, by the DLL: for tests and reports.
-    pub fn source_position_of_next(&self) -> f64 {
-        self.base as f64 + self.position
-    }
-
     /// One captured period: `samples` (interleaved, exactly the period),
     /// read back at `read_at_ns` on the server timeline with the device
     /// reporting `delay_frames` frames digitized and not yet read. Appends
