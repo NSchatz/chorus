@@ -473,9 +473,9 @@ fn read_name(bytes: &[u8], at: &mut usize) -> Result<Name, WireError> {
                     *at = cursor + 2;
                     jumped = true;
                 }
-                // A pointer may only point backwards. That single rule is what
-                // makes following one terminate; the counter below is the
-                // belt to its braces.
+                // A pointer may only point backwards, which ends a chain of
+                // pointers. A label can still lead forwards to the same
+                // pointer again; the counter below ends that.
                 if target >= cursor {
                     return Err(WireError::new(
                         "a compression pointer points forwards or at itself, which cannot \
@@ -499,6 +499,18 @@ fn read_name(bytes: &[u8], at: &mut usize) -> Result<Name, WireError> {
     }
 }
 
+/// Read a name inside a record's data, which ends at `end`. Pointers may lead
+/// out of the data; the name as it is written there may not.
+fn read_name_within(bytes: &[u8], at: &mut usize, end: usize) -> Result<Name, WireError> {
+    let name = read_name(bytes, at)?;
+    if *at > end {
+        return Err(WireError::new(
+            "a record's name runs past the data the record declares",
+        ));
+    }
+    Ok(name)
+}
+
 fn read_record(bytes: &[u8], at: &mut usize) -> Result<Record, WireError> {
     let name = read_name(bytes, at)?;
     let rtype = read_u16(bytes, at)?;
@@ -515,7 +527,7 @@ fn read_record(bytes: &[u8], at: &mut usize) -> Result<Record, WireError> {
     let rdata = match rtype {
         rtype::PTR => {
             let mut inner = *at;
-            let target = read_name(bytes, &mut inner)?;
+            let target = read_name_within(bytes, &mut inner, end)?;
             Rdata::Ptr(target)
         }
         rtype::SRV => {
@@ -528,7 +540,7 @@ fn read_record(bytes: &[u8], at: &mut usize) -> Result<Record, WireError> {
             let priority = read_u16(bytes, &mut inner)?;
             let weight = read_u16(bytes, &mut inner)?;
             let port = read_u16(bytes, &mut inner)?;
-            let target = read_name(bytes, &mut inner)?;
+            let target = read_name_within(bytes, &mut inner, end)?;
             Rdata::Srv {
                 priority,
                 weight,
@@ -719,5 +731,231 @@ mod tests {
             );
         }
         assert!(decode(&bytes).is_ok());
+    }
+
+    /// A message with those section counts and that body after the header.
+    fn message_of(counts: [u16; 4], body: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0, 0, 0x84, 0];
+        for count in counts {
+            bytes.extend_from_slice(&count.to_be_bytes());
+        }
+        bytes.extend_from_slice(body);
+        bytes
+    }
+
+    /// A record whose declared data length is `declared`, whatever `rdata` holds.
+    fn record_of(name: &[u8], rtype: u16, declared: u16, rdata: &[u8]) -> Vec<u8> {
+        let mut bytes = name.to_vec();
+        bytes.extend_from_slice(&rtype.to_be_bytes());
+        bytes.extend_from_slice(&class::IN.to_be_bytes());
+        bytes.extend_from_slice(&120u32.to_be_bytes());
+        bytes.extend_from_slice(&declared.to_be_bytes());
+        bytes.extend_from_slice(rdata);
+        bytes
+    }
+
+    /// A compressed message with a question and one record of every type read.
+    fn one_of_everything() -> Vec<u8> {
+        let mut body = b"\x02_c\x05local\x00".to_vec();
+        body.extend_from_slice(&[0, 12, 0, 1]);
+        let service = [0xC0, 12];
+        for (rtype, rdata) in [
+            (rtype::PTR, &b"\x01h\xC0\x0C"[..]),
+            (rtype::SRV, b"\0\0\0\0\x0F\xAA\x01h\xC0\x0F"),
+            (rtype::TXT, b"\x03v=1\x01x"),
+            (rtype::A, &[127, 0, 0, 1]),
+            (rtype::AAAA, &Ipv6Addr::LOCALHOST.octets()),
+            (99, b"??"),
+        ] {
+            body.extend(record_of(&service, rtype, rdata.len() as u16, rdata));
+        }
+        message_of([1, 3, 1, 2], &body)
+    }
+
+    fn refusal(bytes: &[u8]) -> String {
+        match decode(bytes) {
+            Err(e) => e.detail,
+            Ok(message) => panic!("{bytes:02x?} decoded to {message:?}"),
+        }
+    }
+
+    #[test]
+    fn every_record_type_is_refused_at_every_place_it_can_be_cut() {
+        let bytes = one_of_everything();
+        assert_eq!(decode(&bytes).unwrap().records().count(), 6);
+        for cut in 0..bytes.len() {
+            assert!(decode(&bytes[..cut]).is_err(), "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn a_message_with_any_one_byte_changed_is_refused_or_keeps_the_limits() {
+        let good = one_of_everything();
+        for at in 0..good.len() {
+            for value in 0..=u8::MAX {
+                let mut bytes = good.clone();
+                bytes[at] = value;
+                let Ok(message) = decode(&bytes) else {
+                    continue;
+                };
+                let count = |i: usize| usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+                assert_eq!(message.questions.len(), count(4));
+                assert_eq!(message.answers.len(), count(6));
+                assert_eq!(message.authorities.len(), count(8));
+                assert_eq!(message.additionals.len(), count(10));
+                let targets = message.records().filter_map(|r| match &r.rdata {
+                    Rdata::Ptr(name) | Rdata::Srv { target: name, .. } => Some(name),
+                    _ => None,
+                });
+                let names = message.records().map(|r| &r.name).chain(targets);
+                for name in names.chain(message.questions.iter().map(|q| &q.name)) {
+                    // Bytes that are not UTF-8 become at most one character each.
+                    let encoded: usize = name.labels().iter().map(|l| 1 + l.chars().count()).sum();
+                    assert!(encoded < MAX_NAME_LEN, "byte {at} as {value}: {name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn counts_that_promise_more_than_the_message_holds_are_refused() {
+        for section in 0..4 {
+            let mut counts = [0u16; 4];
+            counts[section] = u16::MAX;
+            assert_eq!(
+                refusal(&message_of(counts, &[])),
+                "the message ended where a name's label length was expected"
+            );
+            // The bare root name is as small as an entry gets, and is cut here.
+            assert_eq!(
+                refusal(&message_of(counts, &[0])),
+                "the message ended inside a 16-bit field"
+            );
+        }
+        // Counts of zero read nothing of what follows.
+        let empty = decode(&message_of([0; 4], b"\xFF\xFF")).unwrap();
+        assert_eq!(empty.records().count() + empty.questions.len(), 0);
+    }
+
+    #[test]
+    fn a_data_length_that_disagrees_with_the_record_is_refused() {
+        for (rtype, declared, rdata, why) in [
+            (rtype::A, u16::MAX, &[127, 0, 0, 1][..], "more data than"),
+            (99, 5, b"four", "more data than"),
+            (rtype::A, 0, b"", "not four bytes"),
+            (rtype::A, 3, &[127, 0, 0], "not four bytes"),
+            (rtype::A, 5, &[127, 0, 0, 1, 0], "not four bytes"),
+            (rtype::AAAA, 4, &[127, 0, 0, 1], "not sixteen bytes"),
+            (rtype::AAAA, 17, &[0; 17], "not sixteen bytes"),
+            (rtype::SRV, 5, &[0; 5], "shorter than its fixed part"),
+            (rtype::TXT, 1, b"\x01", "a TXT string declares more"),
+            (rtype::TXT, 4, b"\xFFv=1", "a TXT string declares more"),
+            (rtype::TXT, 5, b"\x03v=1\x01", "a TXT string declares more"),
+        ] {
+            let got = refusal(&message_of(
+                [0, 1, 0, 0],
+                &record_of(&[0], rtype, declared, rdata),
+            ));
+            assert!(got.contains(why), "type {rtype}, {declared}: {got}");
+        }
+    }
+
+    #[test]
+    fn a_name_in_a_record_must_end_inside_the_data_it_declares() {
+        for (rtype, fixed) in [(rtype::PTR, &b""[..]), (rtype::SRV, &[0; 6])] {
+            for name in [&b"\x01h\x00"[..], b"\x01h\xC0\x0C"] {
+                let rdata = [fixed, name].concat();
+                // The name is all there in the message, past what is declared.
+                for declared in fixed.len()..rdata.len() {
+                    let record = record_of(&[0], rtype, declared as u16, &rdata);
+                    let got = refusal(&message_of([0, 1, 0, 0], &record));
+                    assert!(got.contains("runs past the data"), "{declared}: {got}");
+                }
+                let record = record_of(&[0], rtype, rdata.len() as u16, &rdata);
+                assert!(decode(&message_of([0, 1, 0, 0], &record)).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn empty_txt_data_and_empty_txt_strings_carry_nothing() {
+        for rdata in [&b""[..], b"\0", b"\0\0\0"] {
+            let record = record_of(&[0], rtype::TXT, rdata.len() as u16, rdata);
+            let message = decode(&message_of([0, 1, 0, 0], &record)).unwrap();
+            assert_eq!(message.answers[0].rdata, Rdata::Txt(Vec::new()));
+        }
+    }
+
+    #[test]
+    fn a_label_length_with_reserved_bits_is_refused() {
+        for length in [0x40u8, 0x7F, 0x80, 0xBF] {
+            let mut body = vec![length];
+            body.resize(300, b'a');
+            assert!(refusal(&message_of([1, 0, 0, 0], &body)).contains("reserved bits"));
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_decodes_with_replacements() {
+        let message = decode(&message_of([1, 0, 0, 0], b"\x03a\xFFb\0\0\x0C\0\x01")).unwrap();
+        assert_eq!(message.questions[0].name.labels(), ["a\u{FFFD}b"]);
+    }
+
+    #[test]
+    fn a_name_is_held_to_255_bytes() {
+        // Three labels of 63 and one that brings the encoded name to `total`.
+        let question = |total: usize| {
+            let mut body = Vec::new();
+            for len in [63, 63, 63, total - 3 * 64 - 2] {
+                body.push(len as u8);
+                body.resize(body.len() + len, b'a');
+            }
+            body.extend_from_slice(&[0, 0, 12, 0, 1]);
+            message_of([1, 0, 0, 0], &body)
+        };
+        assert!(decode(&question(MAX_NAME_LEN)).is_ok());
+        assert_eq!(
+            refusal(&question(MAX_NAME_LEN + 1)),
+            "a name is over the 255-byte limit"
+        );
+    }
+
+    #[test]
+    fn a_backward_pointer_that_loops_through_a_label_is_refused() {
+        // Every pointer here points backwards; the label leads to it again.
+        assert_eq!(
+            refusal(&message_of([1, 0, 0, 0], b"\x01a\xC0\x0C\0\x0C\0\x01")),
+            "a name follows more compression pointers than this decoder will"
+        );
+        // With a long label the name's own limit is met first.
+        let mut body = vec![63];
+        body.resize(64, b'a');
+        body.extend_from_slice(b"\xC0\x0C\0\x0C\0\x01");
+        assert_eq!(
+            refusal(&message_of([1, 0, 0, 0], &body)),
+            "a name is over the 255-byte limit"
+        );
+    }
+
+    #[test]
+    fn a_chain_of_pointers_is_followed_to_the_cap_and_no_further() {
+        // The first record's data is a root name at 23 and `links` pointers,
+        // each to the one before; the second record's name points at the last.
+        let chain = |links: usize| {
+            let mut rdata = vec![0];
+            let mut last = 23;
+            for link in 0..links {
+                rdata.extend_from_slice(&[0xC0, last as u8]);
+                last = 24 + 2 * link;
+            }
+            let mut body = record_of(&[0], 99, rdata.len() as u16, &rdata);
+            body.extend(record_of(&[0xC0, last as u8], 99, 0, &[]));
+            message_of([0, 2, 0, 0], &body)
+        };
+        assert!(decode(&chain(MAX_POINTERS - 1)).is_ok());
+        assert_eq!(
+            refusal(&chain(MAX_POINTERS)),
+            "a name follows more compression pointers than this decoder will"
+        );
     }
 }
