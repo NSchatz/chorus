@@ -5,6 +5,7 @@
 //! What each exit code means to the script that grades it is in the binary's
 //! own documentation (`crates/server/src/main.rs`).
 
+pub mod bind;
 pub mod settings;
 
 /// The configuration was refused.
@@ -60,4 +61,16 @@ impl Refused {
         self.stopped = Some(line.into());
         self
     }
+}
+
+/// The port out of a `host:port`, for the SRV record that advertises it.
+///
+/// A listen address with no port in it cannot be advertised, and zero is what
+/// says so: an SRV record naming port 0 is one nothing can connect to, which is
+/// the honest answer where the port is unknown.
+pub fn port_of(address: &str) -> u16 {
+    address
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+        .unwrap_or(0)
 }

@@ -136,16 +136,11 @@ use std::thread;
 use std::time::Duration;
 
 use chorus_audio::{MonotonicTimeline, StreamFormat};
-use chorus_control::transport::{Transport, ZoneTransports};
-use chorus_control::zones::Zone;
-use chorus_discovery::dnssd::{Advertisement, AUDIO_SERVICE, CONTROL_SERVICE};
-use chorus_discovery::net::{advertisable_addresses, Advertiser};
 use chorus_hostctl::ThreadRegistry;
 use chorus_schedule_runtime::Runtime;
 use chorus_server::clients::ClientPool;
 use chorus_server::conductor::{self, CivilClock, Clocks, Conductor, Schedule};
 use chorus_server::config::ServerConfig;
-use chorus_server::control::{initial_state, ControlPlane, ControlState};
 use chorus_server::firmware::Firmware;
 use chorus_server::hostreport::{
     decide_memory_lock, register_ordinary_thread, scheduling_report, take_contract_for_this_thread,
@@ -155,13 +150,14 @@ use chorus_server::linein::LineIns;
 use chorus_server::playerport::PlayerPort;
 use chorus_server::router::Router;
 use chorus_server::serve::{serve_stream, ServeError, ServeParams, ServeReport};
-use chorus_server::session::{identity_source, load_identity, IdentitySource, SessionContext};
+use chorus_server::session::{IdentitySource, SessionContext};
 use chorus_server::slots::{serve_slots, SlotCommand, SlotEvent, SlotMedia};
 use chorus_server::source::{self, PcmSource};
+use chorus_server::startup::bind::Bound;
 use chorus_server::startup::settings::Settings;
 use chorus_server::startup::{
-    Refused, EXIT_ADVERTISE, EXIT_CONFIG, EXIT_CONTRACT, EXIT_CONTROL, EXIT_INCOMPLETE_INVENTORY,
-    EXIT_SOLOIST, EXIT_SOURCE, EXIT_TRANSPORT, EXIT_UNDECLARED_THREAD, EXIT_UPNP,
+    port_of, Refused, EXIT_CONFIG, EXIT_CONTRACT, EXIT_INCOMPLETE_INVENTORY, EXIT_SOURCE,
+    EXIT_TRANSPORT, EXIT_UNDECLARED_THREAD,
 };
 use chorus_server::stream::{next_listener, FanoutSink};
 use chorus_server::tvrelay::{RelaySetup, TvRelay};
@@ -180,42 +176,6 @@ impl Status {
     }
 }
 
-/// One tier line per zone this server SERVES, and one line per declaration that
-/// reaches no zone it serves.
-///
-/// WIFI-7's AC-6 asks for the transport in force and the bound it is held to
-/// "for every zone it serves, so that no zone's tier is implicit", so the list
-/// walked is the served zone state and never the `--zone` command line. The two
-/// differ in both directions, and both are the same defect:
-///
-/// - a server restarted against its persisted state is given its zones by the
-///   file and serves zones the command line never named;
-/// - a `--zone` naming a zone the state does not hold declares a tier for a
-///   zone nobody serves.
-///
-/// The second is reported rather than dropped, because a declaration that
-/// silently reaches nothing reads exactly like one that took effect. It is
-/// deliberately NOT spelled `zone id=`: that shape is the tier of a zone being
-/// served, and this is the absence of one.
-fn report_zone_tiers(
-    transports: &ZoneTransports,
-    served: &[Zone],
-    declared: &[(String, Transport)],
-) {
-    for zone in served {
-        println!("chorus-server: {}", transports.report(&zone.id));
-    }
-    for (id, transport) in declared {
-        if !served.iter().any(|zone| zone.id == *id) {
-            println!(
-                "chorus-server: zone-declaration id={} transport={} \
-                 applies_to=no-zone-this-server-serves",
-                id, transport
-            );
-        }
-    }
-}
-
 fn report(what: &str, detail: &str) {
     let mut err = std::io::stderr();
     let _ = writeln!(err, "chorus-server: {}: {}", what, detail);
@@ -231,11 +191,6 @@ fn refuse(refused: &Refused) -> ExitCode {
     ExitCode::from(refused.code)
 }
 
-/// The port out of a `host:port`, for the SRV record that advertises it.
-///
-/// A listen address with no port in it cannot be advertised, and zero is what
-/// says so: an SRV record naming port 0 is one nothing can connect to, which is
-/// the honest answer where the port is unknown.
 /// The TV relay's UDP address: the audio listener's address, on
 /// `--low-latency-port` or, by default, the audio port plus one (ASSUMED; an
 /// ephemeral audio port gives an ephemeral UDP port).
@@ -249,13 +204,6 @@ fn udp_address(listen: &str, port: Option<u16>) -> Option<std::net::SocketAddr> 
     };
     audio.set_port(port);
     Some(audio)
-}
-
-fn port_of(address: &str) -> u16 {
-    address
-        .rsplit_once(':')
-        .and_then(|(_, port)| port.parse().ok())
-        .unwrap_or(0)
 }
 
 /// What `--help` prints. The exit codes above are the contract; this is only
@@ -394,52 +342,6 @@ decoders (goal 16; docs/decoders.md):
   -h, --help                  print this and exit 0
 ";
 
-/// Where the schedule's civil time comes from: `--tz <path>`, else `$TZ` (a
-/// zoneinfo name checked with the schedule library's safe-name rule and read
-/// under `/usr/share/zoneinfo`, an absolute path, or a POSIX TZ string), else
-/// `/etc/localtime`, else UTC. A file named and unreadable, or not a zone, is
-/// a refusal (exit 2): an alarm kept in a zone nobody chose rings at the
-/// wrong hour.
-fn load_zone(flag: Option<&str>) -> Result<(chorus_schedule::Zone, String), String> {
-    use chorus_schedule::zone::is_safe_zoneinfo_name;
-    use chorus_schedule::Zone;
-    let read = |path: &str, source: &str| -> Result<(Zone, String), String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("{} ({}): {}", path, source, e))?;
-        let zone = Zone::from_tzif(&bytes)
-            .map_err(|e| format!("{} ({}) is not a TZif zone: {}", path, source, e))?;
-        Ok((zone, format!("tz={} source={}", path, source)))
-    };
-    if let Some(path) = flag {
-        return read(path, "--tz");
-    }
-    if let Ok(tz) = std::env::var("TZ") {
-        let tz = tz.strip_prefix(':').unwrap_or(&tz).to_string();
-        if !tz.is_empty() {
-            if tz.starts_with('/') {
-                return read(&tz, "TZ");
-            }
-            if is_safe_zoneinfo_name(&tz) {
-                let path = format!("/usr/share/zoneinfo/{}", tz);
-                if std::path::Path::new(&path).exists() {
-                    return read(&path, "TZ");
-                }
-            }
-            return match Zone::from_posix(&tz) {
-                Ok(zone) => Ok((zone, format!("tz={} source=TZ-posix", tz))),
-                Err(_) => Err(format!(
-                    "$TZ is '{}', which is neither a safe zoneinfo name under \
-                     /usr/share/zoneinfo nor a POSIX TZ string",
-                    tz
-                )),
-            };
-        }
-    }
-    if std::path::Path::new("/etc/localtime").exists() {
-        return read("/etc/localtime", "localtime");
-    }
-    Ok((Zone::utc(), "tz=UTC source=default".to_string()))
-}
-
 /// The UTC instant a `--civil-time <day>-<HH:MM>` names in `zone`: that
 /// weekday and time in the week of Monday 2024-01-01 (any week would do; this
 /// one has no daylight-saving change in the northern hemisphere's zones).
@@ -449,22 +351,6 @@ fn fixed_civil_instant(zone: &chorus_schedule::Zone, at: chorus_control::rooms::
         monday + i64::from(at.weekday),
         i64::from(at.time.minutes()) * 60,
     )
-}
-
-/// (voice, P8) The wake-word models this build carries, as the state lists
-/// them: each vendored model's name and the phrase its manifest declares. A
-/// model whose manifest does not read is not listed (and is never run).
-fn wake_words() -> Vec<chorus_control::catalog::WakeWord> {
-    chorus_wakeword::builtin()
-        .iter()
-        .filter_map(|builtin| {
-            let manifest = chorus_wakeword::Manifest::from_json(builtin.manifest).ok()?;
-            Some(chorus_control::catalog::WakeWord {
-                id: builtin.name.to_string(),
-                phrase: manifest.phrase,
-            })
-        })
-        .collect()
 }
 
 fn main() -> ExitCode {
@@ -538,281 +424,22 @@ fn main() -> ExitCode {
         Err(refused) => return refuse(&refused),
     };
 
-    // WIFI-7's AC-6: "SHALL report, for every zone it serves, the transport in
-    // force and the bound that transport is held to, so that no zone's tier is
-    // implicit".
-    //
-    // The zones this server SERVES are the ones its zone state holds, and that
-    // set is not `config.zones`: `initial_state` ignores the command line
-    // entirely whenever a state file loads, which is the documented restart
-    // (`docs/decisions/0018-the-persisted-zone-state.md` -- `--zone` is read
-    // only when there is no persisted state). So the report is taken below,
-    // from the state itself, once it exists. Reporting from `config.zones` here
-    // would say nothing about a restarted house and would print a tier for a
-    // zone nobody serves, which is the same implicit tier from both ends.
-    let transports = ZoneTransports::new(&config.zone_transports);
-
-    // The control channel is bound HERE: before a thread exists, before the
-    // audio socket is bound, and before anything could be served. AC-9 asks
-    // that a server which cannot bind its control address exits non-zero
-    // naming the address and the reason and does not serve audio while
-    // reporting itself as controllable, and doing it first is what makes that
-    // true by construction rather than by care.
-    let mut control = None;
-    let mut schedule_zone = None;
-    if let Some(address) = config.control_listen.clone() {
-        // Civil time for the schedule, loaded before any thread exists.
-        match load_zone(config.tz.as_deref()) {
-            Ok((zone, said)) => {
-                println!(
-                    "chorus-server: civil {} clock={} schedule_time_scale={}",
-                    said,
-                    if config.civil_time.is_some() {
-                        "fixed"
-                    } else if config.civil_time_from.is_some() {
-                        "from"
-                    } else {
-                        "system"
-                    },
-                    config.schedule_time_scale
-                );
-                schedule_zone = Some(zone);
-            }
-            Err(e) => {
-                report("the time zone was refused", &e);
-                println!("chorus-server: stopped reason=tz-refused chunks_sent=0 played=0");
-                return ExitCode::from(EXIT_CONFIG);
-            }
-        }
-        let default_audio = config.listen.clone();
-        let (mut zones, state_path, from_file) = match initial_state(
-            config.state_file.as_deref(),
-            &config.zones,
-            &config.group_audio,
-            &default_audio,
-        ) {
-            Ok(v) => v,
-            Err(e) => {
-                report("the control plane refused to start", &e.to_string());
-                println!("chorus-server: stopped reason=control-refused chunks_sent=0 played=0");
-                return ExitCode::from(EXIT_CONTROL);
-            }
-        };
-        // AC-6, over the zones this server actually serves: the state that was
-        // just loaded, whether it came off the command line or off the file.
-        report_zone_tiers(&transports, zones.zones(), &config.zone_transports);
-        // WIFI-7's AC-7: a group holding any wireless zone is held to the
-        // wireless buffer policy and the wireless bound, and the report names
-        // the zone whose declaration set it. The groups come from the state
-        // that was just loaded, so a group a restart reloaded is reported the
-        // same way a configured one is.
-        for group in ZoneTransports::groups(zones.zones()) {
-            println!(
-                "chorus-server: {}",
-                transports.group_tier(zones.zones(), &group).report()
-            );
-        }
-        // Catalog v2: a room declared wireless cannot hold a bonded set (K91),
-        // so the room model is told each room's declared tier.
-        zones.set_transports(transports.clone());
-        // (goal 18) Where an announcement's URL may come from.
-        zones.set_announce_origins(config.announce_origins.clone());
-        if !config.announce_origins.is_empty() {
-            println!(
-                "chorus-server: announce origins={}",
-                config
-                    .announce_origins
-                    .iter()
-                    .map(|origin| origin.literal())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            );
-        }
-        // (voice, P8) The wake-word models this build carries, listed in the
-        // state for the home automation's configuration.
-        zones.set_wake_words(wake_words());
-        // (ADR 0194) A schedule runtime runs over this model (the conductor
-        // is given one whenever there is a control channel): the state lists
-        // the chimes an alarm may name and counts each sleep timer down.
-        chorus_schedule_runtime::describe_in(&mut zones);
-        let zone_count = zones.zones().len();
-        let mut state = ControlState::new(zones, config.state_file.as_ref().map(|_| state_path));
-        state.set_event_streams(config.event_streams);
-        // A fixed civil time, when one is configured, before any group is
-        // planned onto a slot: the quiet hours it activates clamp first.
-        state.set_civil_time(config.civil_time);
-        if config.slots > 0 {
-            for group in state.serve_on_slots(config.slots) {
-                println!(
-                    "chorus-server: slots group={} source=none reason=every-slot-in-use slots={}",
-                    group, config.slots
-                );
-            }
-        }
-        let state = Arc::new(state);
-        match ControlPlane::bind(&address, Arc::clone(&state)) {
-            Ok(plane) => {
-                println!(
-                    "chorus-server: control listening on={} workers={} zones={} \
-                     state={} catalog_version={}",
-                    plane.address(),
-                    config.control_workers,
-                    zone_count,
-                    if from_file { "reloaded" } else { "configured" },
-                    chorus_control::CATALOG_VERSION
-                );
-                control = Some((plane, state));
-            }
-            Err(e) => {
-                report("the control plane refused to start", &e.to_string());
-                println!("chorus-server: stopped reason=control-refused chunks_sent=0 played=0");
-                return ExitCode::from(EXIT_CONTROL);
-            }
-        }
-    } else {
-        // No control channel, so this server holds no zone state and serves no
-        // zone: there is no tier in force anywhere for a reader to have to
-        // guess at. A `--zone` declaration made anyway is reported as what it
-        // is rather than being silently dropped.
-        report_zone_tiers(&transports, &[], &config.zone_transports);
-    }
-
-    // (goal 16) The control port as it was bound (a configured port 0 has a
-    // number by now): one of the server's own listeners for the players'
-    // fetch policy.
-    let control_port = control
-        .as_ref()
-        .map_or(0, |(plane, _)| port_of(plane.address()));
-
-    // The server's protocol v2 identity: its long-term key and the endpoints
-    // it has adopted. Loaded before any client thread exists, and refused by
-    // name when there is nowhere to keep it.
-    let Some(source) = identity_source(
-        config.identity_dir.as_deref(),
-        config.state_file.as_deref(),
-        config.ephemeral_identity,
-    ) else {
-        report(
-            "configuration refused",
-            "this server has no identity to present: pass --identity-dir <dir> (or --state-file, \
-             whose directory is then used) so its key and adopted endpoints survive a restart, \
-             or --ephemeral-identity for a throwaway run",
-        );
-        println!("chorus-server: stopped reason=no-identity chunks_sent=0 played=0");
-        return ExitCode::from(EXIT_CONFIG);
+    // The control plane, the identity, and the multicast DNS and UPnP
+    // sockets, before the first thread and before the audio socket.
+    let Bound {
+        transports,
+        mut control,
+        mut schedule_zone,
+        control_port,
+        identity_source: source,
+        identity,
+        adoptions,
+        mut advertiser,
+        mut upnp_sockets,
+    } = match Bound::open(&config) {
+        Ok(bound) => bound,
+        Err(refused) => return refuse(&refused),
     };
-    if config.server_id.is_empty() || config.server_id.len() > 255 {
-        report(
-            "configuration refused",
-            &format!(
-                "--server-id is 1 to 255 bytes, not {}",
-                config.server_id.len()
-            ),
-        );
-        println!("chorus-server: stopped reason=identity-refused chunks_sent=0 played=0");
-        return ExitCode::from(EXIT_CONFIG);
-    }
-    let (identity, adoptions) = match load_identity(&source, &config.server_id) {
-        Ok(v) => v,
-        Err(e) => {
-            report("the server identity could not be loaded", &e);
-            println!("chorus-server: stopped reason=identity-refused chunks_sent=0 played=0");
-            return ExitCode::from(EXIT_CONFIG);
-        }
-    };
-    // (goal 18) Who this server is to a controller that has to recognise it
-    // again at another address (Home Assistant's zeroconf discovery): `id`,
-    // derived from the fingerprint of the server's public key, the identity
-    // the renderers' UDNs derive from too. It survives a restart exactly
-    // when the key does: with `--ephemeral-identity` the key is made anew
-    // at every start, and so is the id (a throwaway run is a new server).
-    let server_id = chorus_server::announce::server_id(&identity.keypair.public);
-    if let Some((_, state)) = &control {
-        state.set_server(
-            &server_id,
-            &format!("chorus-server {}", env!("CARGO_PKG_VERSION")),
-        );
-    }
-
-    // The multicast socket, opened before any thread too, and for the same
-    // reason: a server told to advertise and unable to must say so rather than
-    // start and be quietly undiscoverable.
-    let mut advertiser = None;
-    if config.advertise {
-        let control_address = control
-            .as_ref()
-            .map(|(plane, _)| plane.address().to_string())
-            .unwrap_or_else(|| config.listen.clone());
-        let advertisements = vec![
-            Advertisement {
-                instance: config.instance.clone(),
-                service: AUDIO_SERVICE.to_string(),
-                host: format!("{}.local.", config.instance),
-                port: port_of(&config.listen),
-                addresses: advertisable_addresses(&config.listen),
-                txt: vec![
-                    ("v".to_string(), chorus_control::CATALOG_VERSION.to_string()),
-                    ("ctl".to_string(), port_of(&control_address).to_string()),
-                ],
-            },
-            Advertisement {
-                instance: config.instance.clone(),
-                service: CONTROL_SERVICE.to_string(),
-                host: format!("{}.local.", config.instance),
-                port: port_of(&control_address),
-                addresses: advertisable_addresses(&control_address),
-                txt: chorus_server::announce::control_txt(&server_id),
-            },
-        ];
-        match Advertiser::open(advertisements) {
-            Ok(open) => {
-                println!(
-                    "chorus-server: advertising instances={}",
-                    open.instances().join(" ")
-                );
-                advertiser = Some(open);
-            }
-            Err(e) => {
-                report("this server could not advertise itself", &e.to_string());
-                println!("chorus-server: stopped reason=advertise-refused chunks_sent=0 played=0");
-                return ExitCode::from(EXIT_ADVERTISE);
-            }
-        }
-    }
-
-    // (goal 16) The UPnP AV media renderers' sockets, bound before any thread
-    // too: a server told to be renderers and unable to listen says which
-    // port it could not have rather than starting without them.
-    let mut upnp_sockets = None;
-    if config.upnp.on {
-        match chorus_server::upnp::Sockets::bind(&config.upnp) {
-            Ok(sockets) => upnp_sockets = Some(sockets),
-            Err(e) => {
-                report("the UPnP AV media renderers could not start", &e);
-                println!("chorus-server: stopped reason=upnp-refused chunks_sent=0 played=0");
-                return ExitCode::from(EXIT_UPNP);
-            }
-        }
-    }
-
-    // (goal 17) The receiver directory, read before any thread too: a server
-    // told to run receivers through a directory it cannot list says so
-    // rather than waiting for ever for sockets that cannot appear.
-    if config.soloist.receivers > 0 {
-        let dir = config.soloist.dir.as_deref().unwrap_or("");
-        if let Err(e) = std::fs::read_dir(dir) {
-            report(
-                "the Soloist receivers could not start",
-                &format!(
-                    "the receiver directory '{}' cannot be read ({}); it is the directory this \
-                     server shares with the receiver containers (--soloist-dir)",
-                    dir, e
-                ),
-            );
-            println!("chorus-server: stopped reason=soloist-refused chunks_sent=0 played=0");
-            return ExitCode::from(EXIT_SOLOIST);
-        }
-    }
 
     // Every thread registers itself, from inside itself, exactly once. This one
     // does it here: it supervises, it does no audio work, and it asks for no

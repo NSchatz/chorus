@@ -38,8 +38,8 @@ impl Settings {
                 // AC-5 asks for "serves no audio and no control state" as an
                 // observable and not as an absence, so the zone-tier refusal says
                 // so positively. Nothing has been bound at this point: the audio
-                // socket, the control socket and the zone state are all still
-                // ahead of this line.
+                // socket, the control socket and the zone state are all the
+                // work of later phases.
                 if matches!(e, ServerConfigError::NotATransport { .. }) {
                     return Err(refused.stopped(
                         "chorus-server: stopped reason=unknown-transport chunks_sent=0 \
@@ -91,7 +91,7 @@ impl Settings {
             }
         };
 
-        // The format is validated before anything else happens, and before a
+        // The format is validated before anything is bound, and before a
         // single chunk exists, so an unsupported one can never be interpreted
         // under an assumption.
         let format = match StreamFormat::new(
@@ -135,7 +135,7 @@ impl Settings {
             }
         };
 
-        // `--source chirp` is built HERE, before a socket or a thread exists, from
+        // `--source chirp` is built in this phase, before a socket or a thread exists, from
         // the rig's committed values and through its amplitude ceiling. The chirp
         // leaves every endpoint through a real amplifier, so a level above the
         // ceiling, or a configuration that cannot be read, is refused before
