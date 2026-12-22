@@ -129,10 +129,11 @@ known duration: frozen while paused (nothing is taken), 0 when stopped.
 A blocking read on the player's own thread cannot be interrupted from outside, and the fetch
 policy's read timeout is 15 s. So `chorus-fetch` gains `open_cancellable(url, policy, cancel)`:
 the connected socket waits in slices of `CANCEL_SLICE` (100 ms) under TLS and under the HTTP
-framing, asking `cancel` between slices; rustls and the decoder see bytes or one final timeout,
-never a partial state. `open` is unchanged for every other caller. The handle counts the
-interrupting actions it sends (`Stop`, `Load`, `Unload`, `SkipToNext`), and `cancel` is true
-while one is waiting.
+framing, asking `cancel` between slices and before every read and write of the socket (so a
+peer that drips data faster than a slice does not put a stop off); rustls and the
+decoder see bytes or one final timeout, never a partial state. `open` is unchanged for every
+other caller. The handle counts the interrupting actions it sends (`Stop`, `Load`, `Unload`,
+`SkipToNext`), and `cancel` is true while one is waiting.
 
 The bounds:
 
