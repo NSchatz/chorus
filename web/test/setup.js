@@ -6,3 +6,6 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 GlobalRegistrator.register({ url: "http://chorus.test/" });
+
+// After the globals: it needs their Node.
+await import("./assert-nodes.js");

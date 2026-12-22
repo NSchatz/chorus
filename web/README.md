@@ -37,13 +37,16 @@ below).
 | `src/room-correction.js`, `src/capture.js`, `src/capture-worklet.js` | a room's correction, registered at `#/rooms/<room>/correction`: the walk (guidance, the microphone and what the browser granted, the sweep and the recording, the proposed filters and the apply), the switch and the undo; the microphone with its processing asked off, the 48 kHz 16-bit WAV the server's route takes and the resampler for a browser at another rate; and the audio worklet that hands over uncompressed samples, which the build makes a file of its own (`dist/assets/capture-worklet-<hash>.js`). The screen records through a capture session it opens with its `capture` property, which is where a test gives it another source |
 | `src/autoplay.js` | the house's autoplay rules, registered at `#/autoplay`: a switch and a target picker (rooms and saved groups) for each input |
 | `src/alarms.js` | the house's alarms, stored sources and sleep timers, registered at `#/alarms`: an alarm's source picker offers the four kinds from the state (chimes, inputs, stored stream URLs, stored Spotify URIs) |
+| `src/inputs.js` | the house's inputs, registered at `#/inputs`: each input's label (a name, and whether a line-in or a network streamer is wired to it), saved and removed |
+| `src/names.js`, `src/name-form.js` | what the catalog takes for a name and the identifier made for a new saved group; the field that renames a room (on its card) and saves a live group (under the groups) |
+| `src/focus.js` | whether the focus was lost with a control that has gone, which is when an element may move it |
 | `src/theater.js` | a room's theater settings, registered at `#/rooms/<room>/theater`: the A/V trim, TV autoplay for the room's TV inputs, the TV upmix and the sub's bass management; a room's card links to it only for a room with a TV input or a bonded set larger than a pair |
 | `src/speakers.js` | the house's speakers, registered at `#/speakers`: each adopted speaker's name, room, presence and link, a refused changed key, and its firmware (the update, install, cancel and rescan); it also registers the walk-through's address |
 | `src/speaker-setup.js` | the walk-through for a compact Wi-Fi speaker, at `#/speakers/setup`: the steps at the speaker, and a watch on the state that ends it when a new speaker is adopted |
 | `src/layout.js`, `src/mode.js`, `src/wake-lock.js` | the two layouts and the one breakpoint between them; the kiosk's switch (`?kiosk`) and its memory; the screen wake lock a kiosk holds |
 | `src/grouping.js`, `src/drag.js` | a move (a room and a destination) as its one command, and the drag gesture on Pointer Events that makes one |
-| `test/` | the unit tests (`*.test.js`), `setup.js` (happy-dom's globals, loaded before Lit), `label-query.js` (find an element by its label, through shadow roots) and `fake-server.js` (a scripted server: the three routes, answered as the test says) |
-| `live/` | the live tests (`rooms.live.js`, `groups.live.js`, `playing.live.js`, `sound.live.js`, `limits.live.js`, `autoplay.live.js`, `alarms.live.js`, `room-correction.live.js`, `theater.live.js`, `speakers.live.js`, `firmware.live.js`): the same elements and store, in node with no browser, against a real `chorus-server`; `house.js` starts that server and `setup.js` gives the tests happy-dom's document and node's own network. `endpoint.js` is a scripted endpoint session that offers a line-in, and `control-point.js` a UPnP control point with the media and the cover it plays: what `playing.live.js` gives the server from outside (`autoplay.live.js` uses the endpoint too). `house.js` also starts what `alarms.live.js` needs for a stored source: a stream on loopback and the fake Soloist under the real receiver supervisor |
+| `test/` | the unit tests (`*.test.js`), `setup.js` (happy-dom's globals, loaded before Lit), `assert-nodes.js` (a failed assertion about an element names it, and does not print the document), `label-query.js` (find an element by its label, through shadow roots) and `fake-server.js` (a scripted server: the three routes, answered as the test says) |
+| `live/` | the live tests (`rooms.live.js`, `groups.live.js`, `playing.live.js`, `sound.live.js`, `limits.live.js`, `autoplay.live.js`, `inputs.live.js`, `alarms.live.js`, `room-correction.live.js`, `theater.live.js`, `speakers.live.js`, `firmware.live.js`): the same elements and store, in node with no browser, against a real `chorus-server`; `house.js` starts that server and `setup.js` gives the tests happy-dom's document and node's own network. `endpoint.js` is a scripted endpoint session that offers a line-in, and `control-point.js` a UPnP control point with the media and the cover it plays: what `playing.live.js` gives the server from outside (`autoplay.live.js` uses the endpoint too). `house.js` also starts what `alarms.live.js` needs for a stored source: a stream on loopback and the fake Soloist under the real receiver supervisor |
 | `smoke/` | the one browser test (`app.spec.js`) and the fake login it signs in through (`fake-login.js`); `playwright.config.js` configures it |
 | `build.mjs` | the build: `src/` into `dist/`, deterministic |
 | `dist/` | the build's output, committed: `chorus-server` embeds it and never runs node |
@@ -82,7 +85,8 @@ volume down, a window added through the screen that covers the held time is `act
 room's card) is shown as the server clamps it, and editing, switching off and removing the
 windows are each read back. `autoplay.live.js` has an endpoint session offer a line-in, makes
 that input's rule through the screen (a room, the switch, a saved group) and reads each step
-back from the `autoplay` of `/api/state`. `alarms.live.js` runs the server's schedule ten times
+back from the `autoplay` of `/api/state`. `inputs.live.js` labels such a line-in, ends its session
+and removes the label, each step through the screen. `alarms.live.js` runs the server's schedule ten times
 faster from three schedule minutes before 07:00, sets an alarm of each of the four source kinds
 through the screen and holds each to ringing as its own kind, stops them through the screen, and
 lets a sleep timer end by itself (`docs/app.md`, "Running the tests", says what it starts and
@@ -135,6 +139,7 @@ layout and in the kiosk:
 | `#/rooms/<room>/limits` | a room's volume limit and quiet hours | `src/limits.js` |
 | `#/rooms/<room>/correction` | a room's correction: the measurement with the device's microphone, the proposed filters, apply, switch and undo | `src/room-correction.js` |
 | `#/autoplay` | the house's autoplay rules | `src/autoplay.js` |
+| `#/inputs` | the house's inputs and their labels | `src/inputs.js` |
 | `#/alarms` | the house's alarms, stored sources and sleep timers | `src/alarms.js` |
 | `#/rooms/<room>/theater` | a room's theater settings: A/V trim, TV autoplay, TV upmix, bass management | `src/theater.js` |
 | `#/speakers` | the adopted speakers: names, rooms, presence, firmware, and any refused changed key | `src/speakers.js` |
@@ -158,7 +163,7 @@ shell (`chorus-app`) imports the module, opens a `data-route` link as an entry o
 history (so the browser's back button returns from it) and passes the screen what the store
 holds. A screen sends a command as every card does, with a `chorus-command` event whose detail
 is `{ subject, body }` (and, where the screen has to know when the server has answered, a
-`done` the shell then calls); the server's words for a refused one come back in `refusals[subject]`,
+`done` the shell then calls with whether it accepted); the server's words for a refused one come back in `refusals[subject]`,
 and the field it named in `refusalFields[subject]`. It proves itself as the sound screen does:
 `test/<screen>.test.js` over the scripted server and `live/<screen>.live.js` over a real one.
 

@@ -1,0 +1,3 @@
+- The app can rename a room from its card.
+- The app can save a playing group under a name, and delete a saved one after asking; a group that an alarm or an autoplay rule uses is not offered for deletion, and the app says which uses it.
+- The app has an Inputs page, where an input is named and marked as a line-in or a network streamer.

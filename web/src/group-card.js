@@ -16,6 +16,15 @@
 // formed would also pull the rest of its rooms in, which is "Group these
 // rooms", not a choice of input.
 //
+// "Save group" on a live group asks groups.js, with a `chorus-group-save`
+// event, for a form that saves the rooms in it now. The form is not in this
+// card, which the group can take with it at any moment.
+//
+// "Delete group" on a saved group asks first, then sends `group_delete`. While
+// an alarm or an autoplay rule plays in the group there is no "Yes": the
+// server refuses that delete (docs/control-plane.md), and the question says
+// sooner, and by name, what to move first.
+//
 // The command is sent when the slider is let go, not while it moves: the
 // server scales from the rooms' volumes as they stand, so a run of commands
 // during one gesture would round the balance away step by step, and passing
@@ -25,8 +34,11 @@
 
 import { LitElement, css, html, nothing } from "lit";
 
-import { groupVolumeCommand, takeCommand } from "./api.js";
+import { groupDeleteCommand, groupVolumeCommand, takeCommand } from "./api.js";
 import "./playing.js";
+
+/** Words in a list: "a", "a and b", "a, b and c". */
+export const wordList = (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`);
 
 const percent = (thousandths) => `${Math.round(thousandths / 10)}%`;
 
@@ -39,8 +51,15 @@ export class ChorusGroupCard extends LitElement {
     inputs: { attribute: false },
     // The server's words for the last command of this group it refused, or "".
     refusal: { type: String },
+    // What plays in this group by itself (state.js, usesOf), or null.
+    uses: { attribute: false },
+    // groups.js's way to say what was done once this card may be gone:
+    // `say(words)`, or null.
+    say: { attribute: false },
     // The slider's position during a drag, in thousandths; null otherwise.
     _dragged: { state: true },
+    // Whether "Delete group" was pressed and waits for its answer.
+    _deleting: { state: true },
   };
 
   static styles = css`
@@ -54,12 +73,14 @@ export class ChorusGroupCard extends LitElement {
     h2 {
       margin: var(--reset-margin);
       font-size: var(--heading-size);
+      overflow-wrap: anywhere;
     }
     p,
     ul {
       margin: var(--reset-margin);
       padding: var(--reset-margin);
       list-style: none;
+      overflow-wrap: anywhere;
       color: var(--muted);
       font-size: var(--meta-size);
     }
@@ -109,6 +130,13 @@ export class ChorusGroupCard extends LitElement {
       outline: var(--focus-ring-width) solid var(--focus);
       outline-offset: var(--focus-ring-offset);
     }
+    [data-delete-question] {
+      margin: var(--surface-gap) var(--reset-margin);
+    }
+    button[data-delete="yes"] {
+      border-color: var(--bad);
+      color: var(--bad);
+    }
     [role="alert"] {
       color: var(--bad);
     }
@@ -119,12 +147,29 @@ export class ChorusGroupCard extends LitElement {
     this.group = null;
     this.inputs = [];
     this.refusal = "";
+    this.uses = null;
+    this.say = null;
+    this._deleting = false;
+    this._kind = null;
     this._dragged = null;
     this._sliderHeld = false;
   }
 
   get _slider() {
     return this.renderRoot.querySelector("input[type=range]");
+  }
+
+  // A saved group that is deleted while it plays goes on as a live group under
+  // the same id, in this same card: what was open was about the other kind.
+  willUpdate() {
+    if (this.group?.kind === this._kind) return;
+    this._kind = this.group?.kind ?? null;
+    this._deleting = false;
+  }
+
+  /** Put the focus on "Save group", where a form for this group's rooms was opened. */
+  focusSave() {
+    this.renderRoot.querySelector("[data-save]")?.focus();
   }
 
   // The slider takes the server's group volume unless a person has hold of
@@ -137,9 +182,9 @@ export class ChorusGroupCard extends LitElement {
     if (!this._sliderHeld || refused) slider.value = String(this.group.volume);
   }
 
-  _ask(body) {
+  _ask(body, done) {
     this.dispatchEvent(
-      new CustomEvent("chorus-command", { detail: { subject: this.group.id, body }, bubbles: true, composed: true }),
+      new CustomEvent("chorus-command", { detail: { subject: this.group.id, body, ...(done ? { done } : {}) }, bubbles: true, composed: true }),
     );
   }
 
@@ -166,6 +211,34 @@ export class ChorusGroupCard extends LitElement {
   // Form a saved group: `take` on it moves every one of its rooms into it.
   _onActivate() {
     this._ask(takeCommand(this.group.id));
+  }
+
+  _onSave() {
+    this.dispatchEvent(new CustomEvent("chorus-group-save", { detail: { rooms: this.group.rooms } }));
+  }
+
+  // What still plays in this group by itself, in words, or "".
+  _usedBy() {
+    const quoted = (names) => wordList(names.map((name) => `"${name}"`));
+    const { alarms = [], inputs = [] } = this.uses ?? {};
+    const words = [];
+    if (alarms.length > 0) words.push(`the ${alarms.length === 1 ? "alarm" : "alarms"} ${quoted(alarms)}`);
+    if (inputs.length > 0) words.push(`the autoplay ${inputs.length === 1 ? "rule" : "rules"} of ${quoted(inputs)}`);
+    return words.join(" and ");
+  }
+
+  // "Delete group" only asks; "Yes, delete it" alone sends the command. The
+  // focus follows: to the question's safe answer, and back. Once the group is
+  // deleted this card, or its button, is gone, and the region says so.
+  async _onDelete(event) {
+    const answer = event.currentTarget.dataset.delete;
+    this._deleting = answer === "ask";
+    if (answer === "yes" && !this._usedBy()) {
+      const { id, name } = this.group;
+      this._ask(groupDeleteCommand(id), (accepted) => accepted && this.say?.(`${name} is deleted.`));
+    }
+    await this.updateComplete;
+    this.renderRoot.querySelector(answer === "ask" ? '[data-delete="no"]' : '[data-delete="ask"]')?.focus();
   }
 
   _onRemove(room) {
@@ -197,6 +270,46 @@ export class ChorusGroupCard extends LitElement {
       ...defined.map((room) => ({ ...room, playing: playing.has(room.id) })),
       ...group.rooms.filter((room) => !definedIds.has(room.id)).map((room) => ({ ...room, playing: true })),
     ];
+  }
+
+  // What can be done with the group itself: save a live one, form a saved one
+  // that is not active, delete a saved one.
+  _manage() {
+    const group = this.group;
+    if (group.kind === "live") {
+      return html`
+        <div class="row">
+          <button type="button" data-save aria-label="Save ${group.name} as a group" @click=${this._onSave}>Save group</button>
+        </div>
+      `;
+    }
+    const usedBy = this._usedBy();
+    return html`
+      ${this._deleting
+        ? html`<p id="question" data-delete-question>
+            ${usedBy
+              ? `${group.name} is still the place for ${usedBy}. Choose another place first, on the Alarms or the Autoplay screen, then delete it.`
+              : `Delete ${group.name}? Its rooms stay as they are and keep playing.`}
+          </p>`
+        : nothing}
+      <div class="row">
+        ${group.active || this._deleting
+          ? nothing
+          : html`<button type="button" aria-label="Group the rooms of ${group.name}" @click=${this._onActivate}>
+              Group these rooms
+            </button>`}
+        ${this._deleting
+          ? html`${usedBy
+                ? nothing
+                : html`<button type="button" data-delete="yes" aria-label="Yes, delete ${group.name}" aria-describedby="question" @click=${this._onDelete}>
+                    Yes, delete it
+                  </button>`}
+              <button type="button" data-delete="no" aria-label="Keep ${group.name}" aria-describedby="question" @click=${this._onDelete}>Keep it</button>`
+          : html`<button type="button" data-delete="ask" aria-label="Delete ${group.name}" @click=${this._onDelete}>
+              Delete group
+            </button>`}
+      </div>
+    `;
   }
 
   render() {
@@ -235,13 +348,6 @@ export class ChorusGroupCard extends LitElement {
             ?pick=${group.kind === "live" || group.active === true}
           ></chorus-playing>`
         : nothing}
-      ${group.kind === "saved" && !group.active
-        ? html`<div class="row">
-            <button type="button" aria-label="Group the rooms of ${group.name}" @click=${this._onActivate}>
-              Group these rooms
-            </button>
-          </div>`
-        : nothing}
       ${group.volume === null
         ? nothing
         : html`<div class="row">
@@ -261,6 +367,7 @@ export class ChorusGroupCard extends LitElement {
             />
             <span class="figure" data-volume>${figure}</span>
           </div>`}
+      ${this._manage()}
       <p role="alert">${this.refusal ? `Refused: ${this.refusal}` : nothing}</p>
     `;
   }

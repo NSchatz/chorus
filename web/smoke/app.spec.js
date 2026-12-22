@@ -8,7 +8,7 @@
 // (docs/decisions/0190-the-app-installs-behind-the-login.md).
 //
 // The second test is the screens beyond the home (a room's sound, limits,
-// theater and correction, the autoplay rules, the alarms, the speakers and
+// theater and correction, the autoplay rules, the inputs, the alarms, the speakers and
 // the Wi-Fi walk-through): each is opened by the app's own links, one sound
 // setting is changed and read back from the server's /api/state, and the
 // correction screen asks for the microphone and is given Chromium's fake
@@ -462,9 +462,12 @@ test("the further screens open by the app's own links, a sound setting set on on
   await expect(theater.getByRole("list", { name: "TV inputs" })).toContainText("Optical");
   await back();
 
-  // The house's screens, under the rooms: autoplay, alarms, speakers.
+  // The house's screens, under the rooms: autoplay, inputs, alarms, speakers.
   const autoplay = await openScreen(page.getByRole("link", { name: "Autoplay rules", exact: true }), "#/autoplay", "Autoplay");
   await expect(autoplay.getByRole("list", { name: "Inputs" })).toContainText(`${HUB}/tv`);
+  await back();
+  const inputs = await openScreen(page.getByRole("link", { name: "Inputs and their names", exact: true }), "#/inputs", "Inputs");
+  await expect(inputs.getByRole("list", { name: "Inputs" })).toContainText(`${HUB}/tv`);
   await back();
   const alarms = await openScreen(page.getByRole("link", { name: "Alarms and sleep timers", exact: true }), "#/alarms", "Alarms and sleep timers");
   await expect(alarms.getByRole("heading", { level: 2 })).toHaveText(["Alarms", "Stored sources", "Sleep timers"]);
@@ -720,6 +723,19 @@ test("the phone layout at a phone width: one column, and the navigation at the b
     expect(box.y).toBeGreaterThan(PHONE.height * 0.8);
   }
   await expectTouchTargets(page, CONTROL_MIN, 6);
+
+  // The longest name there is, with nowhere to break: a room's card and a
+  // saved group's each break it and stay inside the column.
+  const { name: called } = await zoneOf("den");
+  const long = "W".repeat(64);
+  await command({ v: 1, t: "name", zone: "den", name: long });
+  await command({ v: 2, t: "group_save", group: "smoke-long", name: long, zones: ROOMS });
+  await expect(rooms.getByRole("heading", { level: 2, name: long })).toBeVisible();
+  await expect(groups.getByRole("heading", { level: 2, name: long })).toBeVisible();
+  await expectNoSidewaysScroll(page);
+  await command({ v: 2, t: "group_delete", group: "smoke-long" });
+  await command({ v: 1, t: "name", zone: "den", name: called });
+  await expect(rooms.getByRole("heading", { level: 2, name: called })).toBeVisible();
 
   // The bar covers nothing: scrolled to the end, the last room's card ends above it.
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));

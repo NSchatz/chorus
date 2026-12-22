@@ -101,6 +101,7 @@ export class ChorusPlaying extends LitElement {
       margin: var(--reset-margin);
       padding: var(--reset-margin);
       list-style: none;
+      overflow-wrap: anywhere;
       color: var(--muted);
       font-size: var(--meta-size);
     }
@@ -119,9 +120,17 @@ export class ChorusPlaying extends LitElement {
       gap: var(--surface-gap);
       min-height: var(--control-size);
     }
+    /* An input is called what a person named it: a long name breaks in its
+     * button, which is never wider than the card. */
+    li {
+      max-width: 100%;
+    }
     button {
+      box-sizing: border-box;
       min-width: var(--control-basis);
-      height: var(--control-size);
+      max-width: 100%;
+      min-height: var(--control-size);
+      overflow-wrap: anywhere;
       padding: var(--control-pad-y) var(--control-pad-x);
       border: var(--stroke-1) solid var(--control-edge);
       border-radius: var(--control-radius);

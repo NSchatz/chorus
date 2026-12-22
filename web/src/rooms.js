@@ -12,7 +12,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 
 import { placeOf, placesFor } from "./grouping.js";
-import "./room-card.js";
+import { roomNameSubject } from "./room-card.js";
 
 export class ChorusRooms extends LitElement {
   static properties = {
@@ -121,6 +121,7 @@ export class ChorusRooms extends LitElement {
                 .room=${room}
                 .inputs=${this.inputs}
                 .refusal=${this.refusals[room.id] ?? ""}
+                .nameRefusal=${this.refusals[roomNameSubject(room.id)] ?? ""}
                 .places=${placesFor(room, rooms, groups)}
                 .place=${placeOf(room, groups)}
               ></chorus-room-card>

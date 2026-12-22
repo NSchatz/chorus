@@ -27,6 +27,10 @@
 // is as the server has it, and choosing another place asks for the move.
 // Pressing the handle without dragging it goes to that list.
 //
+// "Rename" opens a field for the room's name under the head (name-form.js)
+// and nothing of it is sent until "Save name". The name is the room's alone:
+// its id, which groups, alarms and addresses use, stays.
+//
 // The "Sound" and "Limits" links open the room's sound screen (sound.js) and
 // its volume limit and quiet hours (limits.js): each a link to that screen's
 // address, which the shell opens as an entry of the browser's history
@@ -37,14 +41,18 @@
 
 import { LitElement, css, html, nothing } from "lit";
 
-import { muteCommand, volumeCommand } from "./api.js";
+import { muteCommand, roomNameCommand, volumeCommand } from "./api.js";
 import { placeOfValue } from "./grouping.js";
+import "./name-form.js";
 import "./playing.js";
 import { addressOf } from "./routes.js";
 import { LIMITS_SCREEN } from "./limits.js";
 import { CORRECTION_SCREEN } from "./room-correction.js";
 import { SOUND_SCREEN } from "./sound.js";
 import { THEATER_SCREEN } from "./theater.js";
+
+/** The subject a room's `name` is sent under: its refusal is shown at the field. */
+export const roomNameSubject = (id) => `name:${id}`;
 
 // The channel roles of docs/protocol.md's channel map, as words.
 export const ROLE_NAMES = {
@@ -69,12 +77,16 @@ export class ChorusRoomCard extends LitElement {
     inputs: { attribute: false },
     // The server's words for the last command of this room it refused, or "".
     refusal: { type: String },
+    // The same for the last name of this room it refused.
+    nameRefusal: { type: String },
     // The places the room can play, [{ value, label }], and the one it is in
     // now (grouping.js: placesFor, placeOf).
     places: { attribute: false },
     place: { type: String },
     // The slider's position during a drag, in thousandths; null otherwise.
     _dragged: { state: true },
+    // Whether the room's name is being typed.
+    _naming: { state: true },
   };
 
   static styles = css`
@@ -98,8 +110,12 @@ export class ChorusRoomCard extends LitElement {
       align-items: center;
       gap: var(--surface-gap);
     }
+    /* A name that is one long word takes a line of its own and breaks in it;
+     * the words of any other stay whole. */
     .head h2 {
       flex: 1;
+      max-width: 100%;
+      overflow-wrap: break-word;
     }
     .handle {
       cursor: grab;
@@ -205,6 +221,8 @@ export class ChorusRoomCard extends LitElement {
     this.room = null;
     this.inputs = [];
     this.refusal = "";
+    this.nameRefusal = "";
+    this._naming = false;
     this.places = [];
     this.place = "alone";
     this._dragged = null;
@@ -282,6 +300,30 @@ export class ChorusRoomCard extends LitElement {
     this._ask(muteCommand(this.room.id, !this.room.muted));
   }
 
+  // Pressed again while the field is open, it goes back to the field: only
+  // "Cancel" and Escape give up what is typed.
+  _onRename() {
+    if (this._naming) this.renderRoot.querySelector("chorus-name-form")?.focus();
+    this._naming = true;
+  }
+
+  _onName(event) {
+    const { name, done } = event.detail;
+    this.dispatchEvent(
+      new CustomEvent("chorus-command", {
+        detail: { subject: roomNameSubject(this.room.id), body: roomNameCommand(this.room.id, name), done },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+
+  // The field goes, and the focus it had goes back to the button that opened it.
+  _onNameClose() {
+    this._naming = false;
+    this.renderRoot.querySelector("[data-rename]")?.focus();
+  }
+
   render() {
     const room = this.room;
     if (!room) return nothing;
@@ -299,6 +341,15 @@ export class ChorusRoomCard extends LitElement {
         >
           Move
         </button>
+        <button
+          type="button"
+          data-rename
+          aria-label="Rename ${room.name}"
+          aria-expanded=${this._naming ? "true" : "false"}
+          @click=${this._onRename}
+        >
+          Rename
+        </button>
         <a href=${addressOf(SOUND_SCREEN, { room: room.id })} data-route aria-label="Sound for ${room.name}">Sound</a>
         <a href=${addressOf(LIMITS_SCREEN, { room: room.id })} data-route aria-label="Limits for ${room.name}">Limits</a>
         <a href=${addressOf(CORRECTION_SCREEN, { room: room.id })} data-route aria-label="Correction for ${room.name}">Correction</a>
@@ -306,6 +357,18 @@ export class ChorusRoomCard extends LitElement {
           ? html`<a href=${addressOf(THEATER_SCREEN, { room: room.id })} data-route aria-label="Theater for ${room.name}">Theater</a>`
           : nothing}
       </div>
+      ${this._naming
+        ? html`<chorus-name-form
+            .start=${room.name}
+            .held=${room.name}
+            .label=${`New name for ${room.name}`}
+            .actionLabel=${`Save the new name of ${room.name}`}
+            .cancelLabel=${`Keep the name ${room.name}`}
+            .refusal=${this.nameRefusal}
+            @chorus-name=${this._onName}
+            @chorus-name-close=${this._onNameClose}
+          ></chorus-name-form>`
+        : nothing}
       ${room.bond.length === 0
         ? nothing
         : html`

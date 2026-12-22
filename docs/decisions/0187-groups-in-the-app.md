@@ -83,3 +83,11 @@ message and keeps no value of its own.
 - `fixtures/control/v2/` (`join.json`, `take.json`, `group_volume.json`, `group_save.json`,
   `state-rich.json`).
 - No source outside this repository was opened.
+
+## Note, 2026-12-21: saving and deleting groups is in the app
+
+A live group's card saves it under a name (`group_save`), and a saved group's card deletes it
+(`group_delete`) after a confirmation. Saving does not turn the live group into the saved one:
+it plays on, and the saved group is listed beside it, not active. A group that an alarm or an
+autoplay rule targets is not offered for deletion; the card names what uses it. Renaming a saved
+group is still not in the app.

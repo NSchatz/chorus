@@ -13,3 +13,5 @@ const nodes = Object.fromEntries(NETWORK.map((name) => [name, globalThis[name]])
 GlobalRegistrator.register({ url: "http://chorus.test/" });
 
 for (const [name, value] of Object.entries(nodes)) globalThis[name] = value;
+
+await import("../test/assert-nodes.js");
