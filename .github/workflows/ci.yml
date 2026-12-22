@@ -160,12 +160,24 @@ jobs:
       # endpoint (the plan step says which): its host build compiles
       # the crypto library (TF-PSA-Crypto) from the ESP-IDF v6.1 tree, pinned
       # by commit in firmware/Makefile, which refuses any other. The source
-      # tree alone; no toolchain is installed.
+      # tree alone; no toolchain is installed. The host build reads only the
+      # mbedtls submodule, so only that is fetched, unless a step below builds
+      # an image, which needs the whole tree.
       - name: ESP-IDF v6.1 crypto sources
         if: steps.plan.outputs.firmware-tree == '1'
+        env:
+          WHOLE_TREE: ${{ steps.plan.outputs.idf }}
         run: |
-          git clone --branch v6.1 --depth 1 --recursive --shallow-submodules \
-            https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          idf=https://github.com/espressif/esp-idf.git
+          if [ "$WHOLE_TREE" = 1 ]; then
+            git clone --branch v6.1 --depth 1 --recursive \
+              --shallow-submodules "$idf" "$HOME/esp-idf"
+          else
+            git clone --branch v6.1 --depth 1 --filter=blob:none --sparse \
+              "$idf" "$HOME/esp-idf"
+            git -C "$HOME/esp-idf" submodule update --init --recursive \
+              --depth 1 components/mbedtls/mbedtls
+          fi
           echo "CHORUS_IDF_V61_DIR=$HOME/esp-idf" >> "$GITHUB_ENV"
 
       # Only for the full gate or a changed step script whose step builds the
