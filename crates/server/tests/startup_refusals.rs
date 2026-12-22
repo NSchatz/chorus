@@ -11,7 +11,11 @@
 //! reports, a limit the kernel will not read or set, and a TV relay that fails after its socket
 //! was bound. `main()`'s own `--mqtt-prefix` refusal cannot be reached at all: the argument
 //! check makes the same call first. In the one-stream shape a source that does not open is found
-//! only once a client is there, so only the slot shape's is here.
+//! only once a client is there, so only the slot shape's is here. Nor is the audio listener's
+//! thread stopping before it takes its socket, or a multicast group that cannot be joined.
+//!
+//! The argument check has a row for each kind of mistake, not for each flag: it is a function of
+//! its own (`ServerConfig::from_args`) with its own tests in `crates/server/src/config.rs`.
 
 mod common;
 
@@ -283,19 +287,19 @@ const REFUSALS: &[Refusal] = &[
     Refusal {
         name: "mqtt without a broker",
         args: "--mqtt-user house",
-        phrase: "configuration refused: argument '--mqtt-user' refused",
+        phrase: "configuration refused: argument '--mqtt-user' refused: it configures the MQTT publisher",
         ..ARGUMENT
     },
     Refusal {
         name: "upnp flag without upnp",
         args: "--upnp-workers 2",
-        phrase: "configuration refused: argument '--upnp-workers' refused",
+        phrase: "configuration refused: argument '--upnp-workers' refused: it configures the UPnP AV",
         ..ARGUMENT
     },
     Refusal {
         name: "players without slots",
         args: "--players 1",
-        phrase: "configuration refused: argument '--players' refused",
+        phrase: "configuration refused: argument '--players' refused: a player is heard as a stream slot's",
         ..ARGUMENT
     },
     Refusal {
