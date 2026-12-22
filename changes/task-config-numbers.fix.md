@@ -1,2 +1,0 @@
-- A `--rate`, `--channels`, `--rt-priority`, `--rate-skew-ppm` or `--chunk-us` too large for the server is refused by name at start. Before, `--rate 4295015296` was cut to 48000 without a word, and others could overflow later.
-- A very long `--soloist-grace` no longer stops the Soloist receivers when a group is dissolved.
