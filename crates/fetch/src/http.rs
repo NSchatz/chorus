@@ -642,7 +642,7 @@ impl<R: Hold> Body<R> {
     /// checked against its chunk sizes, the trailer fields are dropped anyway,
     /// and the connection is not used again. An error here would fail a track
     /// that arrived whole. Trailers that break a bound or are cut by a close
-    /// are errors as before, and so is a cancelled fetch.
+    /// are errors as before, and so is a fetch cancelled before the deadline.
     fn read_trailers(&mut self) -> io::Result<()> {
         let due = Instant::now() + self.patience;
         self.conn.inner.hold_to(Some(due))?;

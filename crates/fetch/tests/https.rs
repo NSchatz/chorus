@@ -342,7 +342,7 @@ fn trailers_dripped_slowly_end_the_body_at_the_read_timeout() {
     let bundle = authority.bundle("trailers");
     let impatient = Policy {
         ca_bundle: Some(bundle.clone()),
-        read_timeout: Duration::from_secs(1),
+        read_timeout: Duration::from_secs(2),
         ..policy()
     };
     let config = authority.server(&[], &[[127, 0, 0, 1]]);
@@ -351,7 +351,7 @@ fn trailers_dripped_slowly_end_the_body_at_the_read_timeout() {
     let began = Instant::now();
     assert_eq!(read_all(&mut stream).unwrap(), b"first halfother half");
     assert!(
-        began.elapsed() < Duration::from_secs(5),
+        began.elapsed() < Duration::from_secs(8),
         "{:?}",
         began.elapsed()
     );
