@@ -49,11 +49,12 @@ api() {
             head_sha: .[5]}'
     done | jq -s '{total_count: length, workflow_runs: .}' > "$API/runs.json"
 }
-# jobs <id> <make gate-full's conclusion> <Emulator soak's conclusion>
+# jobs <id> <make gate-full's conclusion> <Emulator soak's conclusion>, null for none
 jobs() {
-    jq -n --arg g "$2" --arg s "$3" '{total_count: 1, jobs: [{name: "make gate-full (nightly)", steps: [
-        {name: "Check out", conclusion: "success"}, {name: "make gate-full", conclusion: $g},
-        {name: "Emulator soak", conclusion: $s}]}]}' > "$API/jobs-$1.json"
+    jq -n --arg g "$2" --arg s "$3" 'def c($v): if $v == "null" then null else $v end;
+        {total_count: 1, jobs: [{name: "make gate-full (nightly)", steps: [
+        {name: "Check out", conclusion: "success"}, {name: "make gate-full", conclusion: c($g)},
+        {name: "Emulator soak", conclusion: c($s)}]}]}' > "$API/jobs-$1.json"
 }
 # expect <case> <0|1> <text> [<commit>]
 expect() {
@@ -120,10 +121,27 @@ api "10 completed success $D1 workflow_dispatch $SHA"
 jobs 10 skipped success
 expect only_a_soak_refuses 1 "only emulator soaks"
 
-api "10 completed success $D1 schedule $SHA" "11 completed cancelled $D2 workflow_dispatch $SHA"
+api "10 completed success $D1 schedule $SHA" "11 completed success $D2 workflow_dispatch $SHA"
 jobs 10 success skipped
-jobs 11 skipped cancelled
+jobs 11 skipped success
 expect a_soak_is_passed_over 0 "(run 10)"
+jobs 11 skipped failure
+expect a_failed_soak_is_passed_over 0 "(run 10)"
+
+# The newest run ended with neither step done (a lost runner, a cancel): it is not a soak, and
+# the older green run beside it does not count.
+while read -r gate soak; do
+    api "10 completed success $D1 schedule $SHA" "11 completed failure $D2 schedule $SHA"
+    jobs 10 success skipped
+    jobs 11 "$gate" "$soak"
+    expect "newest_run_ended_${gate}_${soak}_refuses" 1 "is not green (run 11: failure, make gate-full: $gate)"
+done <<'CASES'
+null null
+failure null
+cancelled cancelled
+skipped cancelled
+skipped null
+CASES
 
 api "10 completed success $D1 schedule $SHA"
 jq -n '{jobs: [{name: "renamed", steps: [{name: "make all", conclusion: "success"}]}]}' > "$API/jobs-10.json"
@@ -163,6 +181,10 @@ fi
 n=release_asks_before_it_builds
 rel=.github/workflows/release.yml
 gate="$(awk '/^  gate:$/ {on = 1; print; next} on && /^  [a-z]/ {exit} on' "$rel")"
+dry="$(grep -A1 'DRY_RUN:' <<< "$gate")"
+# shellcheck disable=SC2016 # the workflow's own text
+want_dry='          DRY_RUN: >-
+            ${{ github.event_name == '"'workflow_dispatch'"' && inputs.dry-run }}'
 build="$(awk '/^  build:$/ {on = 1; print; next} on && /^  [a-z]/ {exit} on' "$rel")"
 # shellcheck disable=SC2016 # the workflow's own text
 want='          if bash tools/full-gate-green.sh "$(git rev-parse HEAD)"; then
@@ -173,6 +195,8 @@ if ! grep -qx '    needs: gate' <<< "$build"; then
     fail "$n" "$rel's build job does not need the gate job"
 elif [[ "$gate" != *"$want"* ]] || [ "$(tail -n 1 <<< "$(grep . <<< "$gate")")" != '          exit 1' ]; then
     fail "$n" "$rel's gate job does not refuse when tools/full-gate-green.sh does"
+elif [ "$dry" != "$want_dry" ]; then
+    fail "$n" "$rel's gate job takes a real release for a dry run: $dry"
 else
     pass "$n"
 fi

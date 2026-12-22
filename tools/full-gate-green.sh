@@ -6,8 +6,8 @@
 #
 # What counts is a run of nightly.yml, scheduled or by hand, whose head commit is this one: the
 # newest that was a gate run must have succeeded, its `make gate-full` step included. A run by
-# hand can be an emulator soak instead, green without a gate: one whose `Emulator soak` step ran
-# is passed over. ci.yml's runs never count: a push runs the changed-only gate, and a pull
+# hand can be an emulator soak instead, green without a gate: one whose `make gate-full` step was
+# skipped and whose `Emulator soak` step ran to an end, pass or fail, is passed over, and no other. ci.yml's runs never count: a push runs the changed-only gate, and a pull
 # request labelled full-gate runs the full one on another commit than the squash merge.
 #
 # It fails closed, by name: no run, an unfinished run, a red one, or an answer from GitHub that
@@ -48,9 +48,8 @@ while read -r id _ conclusion; do
         "\(of("make gate-full")) \(of("Emulator soak"))"' <<< "$jobs")" ||
         refuse "GitHub's answer about the jobs of run $id does not read"
     read -r gate soak <<< "$steps"
-    case "$soak" in
-        skipped | absent) ;;
-        *)
+    case "$gate $soak" in
+        "skipped success" | "skipped failure")
             echo "full-gate: run $id was an emulator soak, not a gate; passed over"
             continue
             ;;
