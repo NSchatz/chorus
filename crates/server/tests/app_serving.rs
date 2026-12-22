@@ -30,7 +30,7 @@ const EPHEMERAL: &str = "127.0.0.1:0";
 /// The longest any check here waits for something the server owes it.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// `crates/server/src/control.rs::CONTENT_SECURITY_POLICY`, written out a
+/// `crates/server/src/control/http.rs::CONTENT_SECURITY_POLICY`, written out a
 /// second time on purpose: serving the app must not change one byte of it
 /// unnoticed, and a check that read the constant could not tell. Its
 /// `manifest-src 'self'` is the one directive the app added, for its web

@@ -29,7 +29,7 @@ git cat-file -e "$base^{commit}" 2> /dev/null ||
 # Paths that change nothing for a user: docs, tests, and tools, CI and conventions.
 no_user() {
     case "$1" in
-        # In an image, and a page the server serves (crates/server/src/control.rs).
+        # In an image, and a page the server serves (crates/server/src/control/mod.rs).
         deploy/*THIRD-PARTY-NOTICES.md | docs/control-page.md) return 1 ;;
         docs/* | *.md) ;;
         crates/*/tests/* | crates/*/examples/* | crates/soloist-fake/* | fixtures/*) ;;

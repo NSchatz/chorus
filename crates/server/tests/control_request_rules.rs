@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 /// A loopback address with the port left to the kernel.
 const EPHEMERAL: &str = "127.0.0.1:0";
 
-/// `crates/server/src/control.rs::REQUEST_DEADLINE`.
+/// `crates/server/src/control/http.rs::REQUEST_DEADLINE`.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The longest any check here waits for something the server owes it.

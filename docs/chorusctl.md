@@ -39,7 +39,7 @@ documentation one.
 
 `--timeout <seconds>` (1 to 60, default 5) bounds the whole exchange: connecting, sending and
 reading the answer. The default is the server's own bound on a request (`REQUEST_DEADLINE` in
-`crates/server/src/control.rs`).
+`crates/server/src/control/http.rs`).
 
 ## Grammar
 

@@ -101,7 +101,7 @@ pub const EXIT_CODES: &[ExitCode] = &[
 pub const SERVER_VARIABLE: &str = "CHORUS_SERVER";
 
 /// The default of `--timeout`, in seconds: the server's own bound on a whole
-/// request (`REQUEST_DEADLINE` in `crates/server/src/control.rs`).
+/// request (`REQUEST_DEADLINE` in `crates/server/src/control/http.rs`).
 pub const DEFAULT_TIMEOUT_S: u64 = 5;
 
 /// Every flag.

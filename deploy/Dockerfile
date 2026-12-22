@@ -36,7 +36,7 @@ COPY third_party/opus ./third_party/opus
 # crates/wakeword compiles into itself (docs/decisions/0167-the-wake-word-runtime.md).
 COPY third_party/wakeword ./third_party/wakeword
 # The server compiles the control page's documentation into itself
-# (crates/server/src/control.rs includes docs/control-page.md), so the build
+# (crates/server/src/control/mod.rs includes docs/control-page.md), so the build
 # context carries that one document (B-14).
 COPY docs/control-page.md ./docs/control-page.md
 # The server compiles the app's committed build output into itself

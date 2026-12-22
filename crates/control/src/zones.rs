@@ -1305,7 +1305,7 @@ impl Zones {
             Command::SoloistRestart => {
                 self.has_receivers()?;
                 // The supervisors are the server's to tell
-                // (crates/server/src/control.rs).
+                // (crates/server/src/control/mod.rs).
             }
             Command::Playback { target, .. } => {
                 self.has_receivers()?;
@@ -1335,7 +1335,7 @@ impl Zones {
                     ));
                 }
                 // The directory is the server's to read; the model only
-                // agrees that there is one (crates/server/src/control.rs).
+                // agrees that there is one (crates/server/src/control/mod.rs).
             }
         }
         Ok(())
