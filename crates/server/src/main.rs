@@ -146,14 +146,12 @@ use chorus_server::hostreport::{
     decide_memory_lock, register_ordinary_thread, scheduling_report, take_contract_for_this_thread,
     ContractRefused, RealTimeOutcome, SchedulingVerdict,
 };
-use chorus_server::linein::LineIns;
-use chorus_server::playerport::PlayerPort;
-use chorus_server::router::Router;
 use chorus_server::serve::{serve_stream, ServeError, ServeParams, ServeReport};
 use chorus_server::session::{IdentitySource, SessionContext};
-use chorus_server::slots::{serve_slots, SlotCommand, SlotEvent, SlotMedia};
+use chorus_server::slots::{serve_slots, SlotCommand, SlotEvent};
 use chorus_server::source::{self, PcmSource};
 use chorus_server::startup::bind::Bound;
+use chorus_server::startup::media::Media;
 use chorus_server::startup::settings::Settings;
 use chorus_server::startup::{
     port_of, Refused, EXIT_CONFIG, EXIT_CONTRACT, EXIT_INCOMPLETE_INVENTORY, EXIT_SOURCE,
@@ -474,136 +472,25 @@ fn main() -> ExitCode {
     // gives the next stream an origin later than the last one's, so nothing is
     // gained by restarting it.
     let timeline = MonotonicTimeline::new();
-    // One stream and its one fanout, or `--slots S` of them and the silent
-    // one; either way the router is what attaches each session to one.
-    let router = Arc::new(if config.slots > 0 {
-        // (ADR 0175) Two announcement mixes a player: one for the clip a
-        // player plays and one for the mix whose music is still coming back
-        // when that player's next clip starts.
-        // (ADR 0195) And, last, the measurement sweep's stream.
-        Router::slotted_with_mixes_and_sweep(config.slots, 2 * config.players)
-    } else {
-        Router::single(Arc::new(chorus_server::stream::Fanout::new()))
-    });
-    let fanout = Arc::clone(&router.fanouts()[0]);
-    // The visualizer stream's tap for HTTP subscribers (`GET /api/visualizer`,
-    // chorus_server::lights): the router owns it, the control plane hands a
-    // subscriber to it, and its frames are stamped on this timeline.
-    if let Some((_, state)) = &control {
-        state.set_lights(Arc::clone(router.lights()), timeline);
-    }
+    // The router, and what the slots play, allocated and rendered now: after
+    // the memory lock above, and before the audio thread exists.
+    let Media {
+        router,
+        fanout,
+        slot_media: media,
+        line_ins,
+        player_ports,
+        mix_ports,
+        sweep_media,
+        soloist_readers,
+        soloist_link,
+    } = Media::prepare(
+        &config,
+        &format,
+        control.as_ref().map(|(_, state)| state),
+        timeline,
+    );
     let keep = Arc::new(AtomicBool::new(true));
-    // What the slots' own inputs are made of, before the audio thread
-    // exists: every chime rendered at this server's format, and one line-in
-    // port per slot. (goal 17) An input may play in any number of groups,
-    // and every group that plays one holds a slot, so at most S inputs play
-    // at once and S ports are enough; a port is one input's, however many
-    // slots cut it.
-    let mut media = SlotMedia::default();
-    let mut line_ins = None;
-    if config.slots > 0 {
-        if let Some(pcm) = chorus_schedule::PcmFormat::from_name(&config.sample_format) {
-            for chime in chorus_schedule::chime::CHIMES {
-                if let Ok(bytes) =
-                    chorus_schedule::render(chime, format.sample_rate_hz, format.channels, pcm)
-                {
-                    media.chimes.push(Arc::from(bytes));
-                }
-            }
-        }
-        if let Some((_, state)) = &control {
-            let state = Arc::clone(state);
-            let l = Arc::new(LineIns::new(
-                format,
-                config.slots,
-                Box::new(move || state.wake_conductor()),
-            ));
-            media.ports = l.ports().to_vec();
-            line_ins = Some(l);
-        }
-        // (goal 16) The player ports, `--players` of them, each a ring at
-        // this server's format, allocated here before the audio thread
-        // exists. None without the flag, and then nothing below mentions
-        // them.
-        media.players = (0..config.players)
-            .map(|_| Arc::new(PlayerPort::for_format(&format)))
-            .collect();
-        // (ADR 0175) What the audio thread says about each announcement
-        // mix; the mixers themselves are allocated by the audio thread
-        // before its first tick.
-        media.mixes = (0..router.mixes())
-            .map(|_| Arc::new(chorus_server::mixer::MixPort::new()))
-            .collect();
-        // (ADR 0195) The measurement sweep's program (the silence before
-        // it, `Sweep::recommended` at this server's rate on every channel,
-        // the silence after it), rendered here so the audio thread
-        // allocates nothing for it, and what that thread says about it.
-        media.sweep = Some((
-            chorus_server::sweep::SweepProgram::render(
-                format.sample_rate_hz,
-                format.channels,
-                format.sample_format,
-            ),
-            Arc::new(chorus_server::sweep::SweepPort::new()),
-        ));
-        // (goal 17) The Soloist receivers' ports, `--soloist-receivers` of
-        // them, allocated here like the player ports. None without the
-        // flag.
-        media.soloists = (0..config.soloist.receivers)
-            .map(|_| Arc::new(chorus_server::soloistport::SoloistPort::for_format(&format)))
-            .collect();
-        println!(
-            "chorus-server: slot-media chimes={} rendered_bytes={} line_in_ports={}",
-            media.chimes.len(),
-            media.chimes.iter().map(|c| c.len()).sum::<usize>(),
-            media.ports.len()
-        );
-        if !media.players.is_empty() {
-            println!(
-                "chorus-server: players count={} ids={} ring_ms={} ring_frames={}",
-                media.players.len(),
-                chorus_server::player::player_list(media.players.len()),
-                chorus_server::playerport::PLAYER_RING_MS,
-                media.players[0].capacity()
-            );
-        }
-    }
-    // The audio thread takes the media; the player threads, created below
-    // with the rest, each take the producer's side of one port.
-    let player_ports = media.players.clone();
-    let mix_ports = media.mixes.clone();
-    let sweep_media = media.sweep.clone();
-    if let Some((_, state)) = &control {
-        state.set_players(player_ports.len());
-    }
-    // (goal 17) The Soloist receivers: what the conductor, the control plane
-    // and the manager thread share. `None` without `--soloist-receivers`,
-    // and then no Soloist code runs.
-    let soloist_readers: Vec<Arc<chorus_server::soloistreader::ReaderStats>> = media
-        .soloists
-        .iter()
-        .map(|_| Arc::new(chorus_server::soloistreader::ReaderStats::default()))
-        .collect();
-    let soloist_link = (!media.soloists.is_empty()).then(|| {
-        Arc::new(chorus_server::soloist::Link::new(
-            media.soloists.clone(),
-            soloist_readers.clone(),
-        ))
-    });
-    if let (Some((_, state)), Some(link)) = (&control, &soloist_link) {
-        state.soloist_through(Arc::clone(link));
-        println!(
-            "chorus-server: soloist receivers={} dir={} grace_s={} volume={} alarms={} \
-             ring_ms={} fill_target_ms={}",
-            link.receivers(),
-            config.soloist.dir.as_deref().unwrap_or(""),
-            config.soloist.grace_s,
-            config.soloist.volume.name(),
-            if config.soloist.alarms { "on" } else { "off" },
-            chorus_server::soloistport::RING_MS,
-            chorus_server::soloistport::FILL_TARGET_MS
-        );
-    }
     let params = ServeParams {
         format,
         chunk_us: config.chunk_us,
