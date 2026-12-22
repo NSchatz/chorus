@@ -277,6 +277,33 @@ TABLE
     [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
 }
 
+# 12. A crate whose tests use a changed one is selected, and what depends on that crate is not: a
+# dev-dependency reaches its own package's tests alone. chorus-control dev-depends on
+# chorus-server, and chorus-mqtt depends on chorus-control.
+test_changed_follows_dev_dependencies_once() {
+    local dir plan
+    dir="$(mktemp -d)"
+    git clone -q --shared --no-tags . "$dir/repo" 2> /dev/null
+    cp tools/changed.sh "$dir/repo/tools/"
+    git -C "$dir/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -am base
+    printf '\n' >> "$dir/repo/crates/server/src/main.rs"
+    plan="$(bash "$dir/repo/tools/changed.sh" HEAD | awk '$1 == "crate" { print $2 }' | paste -sd' ' -)"
+    git -C "$dir/repo" reset -q --hard
+    if [ "$plan" != "chorus-control chorus-server" ]; then
+        fail "${FUNCNAME[0]}" "a chorus-server change selects '$plan', not chorus-control and chorus-server"
+        rm -rf "$dir"
+        return
+    fi
+    printf '\n' >> "$dir/repo/crates/control/src/lib.rs"
+    plan="$(bash "$dir/repo/tools/changed.sh" HEAD)"
+    rm -rf "$dir"
+    if grep -q '^crate chorus-mqtt ' <<< "$plan" && grep -q '^crate chorus-server ' <<< "$plan"; then
+        pass "${FUNCNAME[0]}"
+    else
+        fail "${FUNCNAME[0]}" "a chorus-control change does not select the crates that depend on it: $plan"
+    fi
+}
+
 test_gate_quick_keeps_ci_base
 test_gate_full_is_gate
 test_workflows_call_standard_targets
@@ -288,6 +315,7 @@ test_gate_runs_every_mapped_step
 test_full_gate_label_runs_full_gate
 test_ci_parts_cover_every_slice
 test_changed_rust_agrees_with_the_plan
+test_changed_follows_dev_dependencies_once
 
 if [ "$fails" -ne 0 ]; then
     echo "gate targets: $fails failed" >&2
