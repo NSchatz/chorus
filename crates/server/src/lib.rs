@@ -99,6 +99,7 @@ pub mod soloist;
 pub mod soloistport;
 pub mod soloistreader;
 pub mod source;
+pub mod startup;
 pub mod stream;
 pub mod sweep;
 pub mod targets;
