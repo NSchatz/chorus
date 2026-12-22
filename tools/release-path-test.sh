@@ -238,6 +238,11 @@ ok=1
 log_says "v1.2.3 was never released; its changes are here."
 expect "$n" 1 "v1.2.3 was given up" in_clone release-tag-check.sh v1.2.3 "$BUILT" || ok=0
 expect "$n" 0 "is the built commit" in_clone release-tag-check.sh v1.2.4 "$BUILT" || ok=0
+# As the workflow has it: checked out at the built commit, which is older than main.
+git clone -q "$T/origin.git" "$T/built" 2> /dev/null
+git -C "$T/built" checkout -q --detach "$BUILT"
+CLONE="$T/built" expect "$n" 1 "v1.2.3 was given up" in_clone release-tag-check.sh v1.2.3 "$BUILT" || ok=0
+CLONE="$T/built" expect "$n" 0 "is the built commit" in_clone release-tag-check.sh v1.2.4 "$BUILT" || ok=0
 # So a run of its workflow started again by hand pushes no image, and publishes no draft.
 registry
 RELEASE_COMMIT="$BUILT" expect "$n" 1 "nothing pushed" push_release && same "$n" "$REG/log" "" || ok=0

@@ -178,6 +178,12 @@ gate_how() {
 }
 
 pr="$(open_pr)" || failed "could not list the open pull requests"
+if [ -n "$pr" ]; then
+    read -r num branch url <<< "$pr"
+    again="Close it (gh pr close $num --delete-branch), then run make release again: $url"
+    git fetch -q origin "refs/heads/$branch" || failed "could not fetch $branch"
+    still_never_released FETCH_HEAD "$again"
+fi
 
 # --- where it stands ---------------------------------------------------------
 
@@ -196,7 +202,6 @@ if [ "$status" = 1 ]; then
         find_commit
     fi
     if [ -n "$pr" ]; then
-        read -r num branch url <<< "$pr"
         [ "$state" = published ] || line missing "GitHub release v$ver; #$num would give it up"
         line missing "release pull request of v${branch#release/v} merged: #$num is open, $url"
         ver="${branch#release/v}"
@@ -237,13 +242,8 @@ fi
 # --- the next step -----------------------------------------------------------
 
 if [ -n "$pr" ]; then
-    read -r num branch url <<< "$pr"
     [ -z "$asked" ] || [ "release/v$asked" = "$branch" ] || failed "#$num, $branch, is open; VERSION=$asked is not it"
-    again="Close it (gh pr close $num --delete-branch), then run make release again: $url"
-    left=0
-    stale "$branch" || left=$?
-    still_never_released FETCH_HEAD "$again"
-    [ "$left" != 0 ] || waiting "on you: fragments reached main after the release pull request #$num was written. $again"
+    ! stale "$branch" || waiting "on you: fragments reached main after the release pull request #$num was written. $again"
     waiting "for the release pull request #$num to merge: $url"
 fi
 

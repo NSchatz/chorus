@@ -448,6 +448,7 @@ step 1 "could not tell whether GitHub has the release v0.3.0" next
 rm "$GH/no-view"
 echo v0.3.0 >> "$GH/published"
 step 1 "v0.3.0 is published, but CHANGELOG.md for v0.3.1 calls it never released. Close it (gh pr close 7 --delete-branch)" next
+step 1 "calls it never released. Close it (gh pr close 7 --delete-branch)" next --status
 # Closed with its branch kept: the branch is not used.
 rm "$GH/pr"
 git -C "$R" tag -a v0.3.0 -m x "$C"
