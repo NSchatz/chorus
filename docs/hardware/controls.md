@@ -16,7 +16,8 @@ same status light (GPIO47), and no other button and no microphone. The subwoofer
 and its two knobs: linear potentiometers across 3.3 V with the anticlockwise end at 0 V, the
 level knob's wiper on GPIO2 (ADC1 channel 1) and the phase knob's on GPIO4 (ADC1 channel 3).
 Every one of those pins is ASSUMED (the devices repository's wiring for chorus-compact-v1,
-chorus-twoway-v1 and chorus-sub-v1) and may be moved here; devices' wiring follows. The
+chorus-twoway-v1 and chorus-sub-v1, builds parked on 2026-12-21: each speaker's file here says
+where they were) and may be moved here. The
 configuration check holds each to the GPIO rules and to one signal per pin, a knob to ADC1
 (GPIO1 to GPIO10), a light to its data pin, and a microphone to its three lines and to a mute
 switch. The image reads the knobs: `firmware/main/esp_knobs.c` samples both wipers at 12 bits

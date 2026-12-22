@@ -80,3 +80,13 @@ project 7), not chorus's.
   the chorus-twoway-v1 and chorus-sub-v1 builds (then under devices' old `builds/` directory, now
   `projects/chorus-twoway/v1` and `projects/chorus-sub/v1`); its merged pull requests 120 and 121,
   read 2026-10-06.
+
+## Note, 2026-12-21: the build is parked
+
+The owner's devices repository, which is private, no longer holds the two builds this record
+landed (`projects/chorus-twoway/v1/` and `projects/chorus-sub/v1/`). The last commit there that
+does is `6893be624bd778f384a9243fcef8e61e380a26aa`; the paths and pull requests this record names
+are to be read at it. Neither speaker is planned now, and goal 25 stays closed: both had landed
+when it was closed, which was its finish line. The designs themselves are chorus's own files and
+stay (`docs/hardware/twoway-speaker.md`, `docs/hardware/subwoofer.md` and their two records under
+`fixtures/design-record/`, whose hashes are above).
