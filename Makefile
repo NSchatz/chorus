@@ -477,7 +477,7 @@ ota-qemu: tools-executable
 firmware-flash: tools-executable
 	bash tools/firmware-flash.sh $(if $(PORT),--port $(PORT))
 
-# The three things CI names as separate, fail-on-red steps.
+# Parts of `make firmware-check`, each on its own.
 firmware-golden-vectors:
 	$(MAKE) -f firmware/Makefile golden-vectors
 

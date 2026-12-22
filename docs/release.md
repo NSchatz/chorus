@@ -282,7 +282,7 @@ digest is done, one with another digest refuses, and so does any answer other th
 
   A release's version (`x.y.z` or `vx.y.z`) is refused as `tag`: `release.yml` alone publishes
   one, after its gate. With the digests given, the run fails before pushing anything if a build differs from them.
-  The job summary lists each pushed image as `<repo>:<tag>@<digest>`; the homelab stacks pin
+  The job summary lists each pushed image as `<repo>:<tag>@<digest>`; a deployment pins
   `image:` to that digest.
 
 The registry packages are the owner's: a package is private when first pushed, so the host

@@ -530,7 +530,8 @@ tools/ha-export.sh --verify <dir>       # the copy is the commit its lock names,
   `0644` and directories `0755`. `tools/conventions/check-ha-export.sh` holds that, and
   every way `--verify` must refuse a copy, in the gate.
 
-**The install**, where the copy is vendored (the owner's homelab repo does it this way):
+**The install**, where the copy is vendored (no installation does so today; the owner's homelab repo did, and
+has removed its copy):
 
 1. The copy and its lock are committed beside the Home Assistant configuration, as
    `custom_components/chorus` and `custom_components/chorus.lock`, and never edited there.

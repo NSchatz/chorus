@@ -76,11 +76,9 @@ player, and refuses to start without each, naming it.
 
 **The firewall.** Control points connect to the HTTP port, TCP 4030 unless
 `--upnp-listen` says otherwise, and discovery uses UDP 1900 (multicast
-239.255.255.250). `docs/proposals/P6-casting-receivers.md` records that the
-homelab host firewall already accepts UDP 1900 from the LAN and that a
-host-network service's TCP port has to be listed there. That is done: the
-owner's homelab change opens TCP 4010 and 4030 there; this repository changes
-no firewall. The server also connects out: to the media URLs it is given,
+239.255.255.250). On a host whose firewall lists its open ports, both have to be
+listed, and the audio port (TCP 4010) with them; this repository changes no
+firewall. The server also connects out: to the media URLs it is given,
 and to each subscriber's event callback.
 
 **How many can play at once.** A renderer plays through one of the server's
