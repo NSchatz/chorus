@@ -5,6 +5,8 @@ name: release
 # A pushed tag `v<x.y.z>` on a commit of main starts this workflow and no other,
 # and each job runs only when every job before it succeeded:
 #
+#   gate     refuses unless the full gate (nightly.yml) is green on this very
+#            commit (tools/full-gate-green.sh); a dry run only warns
 #   build    `make release VERSION=<x.y.z>` with the pinned toolchains, as
 #            nightly.yml provisions them, and a read-only token.
 #            tools/release.sh refuses a commit not on main, a version that
@@ -55,8 +57,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    name: the full gate is green on this commit
+    if: github.event_name == 'push' || inputs.sources-for == ''
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      # Which run counts: docs/release.md. No run, one in progress, a red one
+      # or an API error refuses here, before anything is built.
+      - name: Full gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: >-
+            ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+        run: |
+          if bash tools/full-gate-green.sh "$(git rev-parse HEAD)"; then
+            exit 0
+          fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::the full gate is not green on this commit (the" \
+              "line above says why); a release of it would be refused"
+            exit 0
+          fi
+          echo "::error::the full gate is not green on this commit (the line" \
+            "above says why); nothing is built or published"
+          exit 1
+
   build:
     name: make release
+    needs: gate
     if: github.event_name == 'push' || inputs.sources-for == ''
     runs-on: ubuntu-24.04
     outputs:

@@ -41,7 +41,7 @@ A tag used to start this workflow and `publish-images.yml` side by side, so the 
 public while the release build failed, and the images pushed were a second build of the ones the
 release attached. Amended:
 
-1. **The tag starts `release.yml` alone.** `build` (read-only token), then `images`
+1. **The tag starts `release.yml` alone.** `gate` (item 7) and `build` (read-only tokens), then `images`
    (`packages: write`), then `release` (`contents: write`), each only when all before it
    succeeded. The GitHub release is created last, so it exists only when everything before it
    worked. `publish-images.yml` runs by hand only (amends decision 4 here and decision 2 of 0222).
@@ -57,13 +57,21 @@ release attached. Amended:
 5. **`publish-images.yml` is split the same way**: its build no longer holds `packages: write`.
 6. **Going back** is pinning the previous version, never deleting, moving or replacing a tag, a
    release or an image (`docs/release.md`).
+7. **Only a commit whose full gate is green is released.** What counts is the newest run of
+   `nightly.yml` (schedule or by hand, not a soak) on exactly that commit: it is the one workflow
+   that runs `make gate-full` on a commit of main. A push runs the changed-only gate, and a
+   `full-gate` pull request runs on a test merge, not on the squash commit. No run, one in
+   progress, a red one and an API error each refuse by name (`tools/full-gate-green.sh`). A dry
+   run asks and only warns, so it stays possible without one.
 
 `tools/release-path-test.sh` (`make verify`) holds the two scripts, on a stub registry and a stub
-`gh`, and the order and permissions of the jobs.
+`gh`, and the order and permissions of the jobs; `tools/full-gate-green-test.sh` holds item 7.
 
 Not chosen: `publish-images.yml` called from here as a reusable workflow (it would build the
 images a second time); the images pushed after the release (the release would name images that
-may not exist).
+may not exist); accepting a green ancestor, or a pull request's run whose tree equals the
+commit's (more to prove for a run by hand saved); the release starting the gate itself (it would
+need `actions: write`).
 
 Read for this note, on 2026-12-21: `action.yml` of jdx/mise-action at the pinned commit (its
 `install` and `cache` inputs); `gh release create`, `edit` and `upload` help of gh 2.105.0; what

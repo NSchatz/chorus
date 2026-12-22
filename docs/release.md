@@ -33,9 +33,9 @@ CI cuts it (ADR 0235): `.github/workflows/release.yml` runs `make release` on a 
 with the pinned toolchains, as `nightly.yml` provisions them, pushes the images and creates the
 release. Nothing is built on a workstation or the agent host.
 
-1. `main` is green: the last nightly `make gate` on `main` passed
-   (`.github/workflows/nightly.yml`), and no pull request merged since has a red
-   `make gate-changed`; the nightly workflow can also be run by hand on `main`'s tip.
+1. The full gate is green on the very commit to be released ("Which run counts", below). If the
+   nightly did not run on it, run it by hand while it is `main`'s tip:
+   `gh workflow run nightly.yml --ref main`.
 2. The workspace version in `Cargo.toml` is the release's version (a PR changes it first
    if needed).
 3. Optionally, a dry run of `main` first (its tip, so run it before anything else merges): it builds the release with `Cargo.toml`'s
@@ -57,6 +57,7 @@ release. Nothing is built on a workstation or the agent host.
 
    | Job | Token | Does |
    |---|---|---|
+   | `gate` | read-only | `tools/full-gate-green.sh` refuses unless the full gate is green on the tagged commit |
    | `build` | read-only | `make release VERSION=<ver>` on the tagged commit. `tools/release.sh` refuses by name on a dirty tree, a commit not on `origin/main`, a version that differs from `Cargo.toml`, or an ESP-IDF that is not the pinned one, and holds `dist/v<ver>/` to `tools/release.sh --list`; the directory is the workflow artifact `chorus-v<ver>` |
    | `images` | `packages: write` | `tools/push-images.sh` pushes the two image tarballs of that directory, the very ones the build tested, as `ghcr.io/nschatz/chorus-server:<ver>` and `ghcr.io/nschatz/chorus-soloist:<ver>` |
    | `release` | `contents: write` | `tools/publish-release.sh` creates the GitHub release: `NOTES.md` and the pushed `image@digest` lines as the notes, every other file attached. It stays a draft until it holds exactly those files by sha256 |
@@ -72,6 +73,26 @@ release. Nothing is built on a workstation or the agent host.
    new build's digest differs, it refuses. When the tagged commit itself is wrong, fix forward on
    `main` with a new version and tag.
 6. `gh release view v<ver>` lists the assets; the table below records the tag's commit.
+
+### Which run counts as the green full gate
+
+A run of `nightly.yml`, scheduled or by hand, whose head commit is exactly the released commit.
+The newest such run decides, by when it last started (a re-run counts as its new result), and it
+must have succeeded with its `make gate-full` step run. Nothing else counts:
+
+- a run of `ci.yml` on a push to `main` is the changed-only gate;
+- a pull request labelled `full-gate` runs the full gate on GitHub's test merge of the branch,
+  which is not the commit the squash merge makes;
+- a green run on an earlier or a later commit says nothing certain about this one;
+- a `nightly.yml` run by hand with `soak_step` runs no gate, and is passed over.
+
+`tools/full-gate-green.sh <sha>` answers it (`GH_REPO=NSchatz/chorus`, read-only, so it can be
+asked before tagging), and refuses by name when there is no run, one is in progress, the newest
+is red, or GitHub answers with an error. A dry run asks too, and only warns.
+
+If the tag is pushed first and the commit has no green run, the release stops before it builds.
+Run the gate on the tag, `gh workflow run nightly.yml --ref v<ver>` (for when `main` has
+moved on), and when it is green re-run the release's failed jobs.
 
 ## Going back
 
