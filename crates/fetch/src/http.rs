@@ -325,8 +325,17 @@ impl<R: Read> Buffered<R> {
     /// The next byte, or `None` at the end of the stream.
     fn byte(&mut self) -> io::Result<Option<u8>> {
         if self.start == self.end {
-            self.start = 0;
-            self.end = self.inner.read(&mut self.buf)?;
+            // Emptied before the read: after one that fails, the bytes handed
+            // out already must not be handed out again.
+            (self.start, self.end) = (0, 0);
+            self.end = loop {
+                match self.inner.read(&mut self.buf) {
+                    // Nothing was read and nothing is wrong. A caller that saw
+                    // this would lose the line it is in the middle of.
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    read => break read?,
+                }
+            };
             if self.end == 0 {
                 return Ok(None);
             }
@@ -1279,6 +1288,16 @@ mod tests {
                 assert!(again.is_err(), "{pieces:?} then read {again:?}");
             }
         }
+    }
+
+    #[test]
+    fn bytes_handed_out_are_not_handed_out_again_after_a_read_that_failed() {
+        let mut conn = Buffered::new(Stalls([&b"ab"[..], b"", b"c"].into()));
+        assert_eq!(conn.byte().unwrap(), Some(b'a'));
+        assert_eq!(conn.byte().unwrap(), Some(b'b'));
+        assert_eq!(conn.byte().unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(conn.byte().unwrap(), Some(b'c'));
+        assert_eq!(conn.byte().unwrap(), None);
     }
 
     #[test]
