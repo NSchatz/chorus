@@ -1,11 +1,13 @@
 //! How the server starts, one phase after another, as library code: each phase
-//! returns what it made or the [`Refused`] that ends the start. A phase never
-//! prints its refusal and never exits; `main` does both, in one place.
+//! returns what it made or, if it can refuse, the [`Refused`] that ends the
+//! start. A phase never prints its refusal and never exits; `main` does
+//! both, in one place.
 //!
 //! What each exit code means to the script that grades it is in the binary's
 //! own documentation (`crates/server/src/main.rs`).
 
 pub mod bind;
+pub mod media;
 pub mod settings;
 
 /// The configuration was refused.
