@@ -62,3 +62,11 @@ inventory, log and renders are the devices repo's (its project 8), not chorus's.
   read 2026-10-06.
 - The owner's devices repo, `origin/main` at `4858734`: `projects/chorus-lcr/v1/acoustics.md`
   (its header and totals); its merged pull request 128, read 2026-10-06.
+
+## Note, 2026-12-21: the build is parked
+
+The owner's devices repository, which is private, no longer holds the build this record landed
+(`projects/chorus-lcr/v1/`). The last commit there that does is
+`6893be624bd778f384a9243fcef8e61e380a26aa`; the paths and pull requests this record names are to
+be read at it. No LCR set is planned now, and goal 26 stays closed: the set's parts, totals and
+open items are in `docs/hardware/lcr-set.md`.

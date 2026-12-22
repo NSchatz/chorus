@@ -2,6 +2,10 @@
 
 > Note (2026-10-08): devices' `builds/chorus-*` is now `projects/chorus-*/v<n>/` (devices
 > `docs/electronics-restructure.md`). The text below is the dated proposal, unchanged.
+>
+> Note (2026-12-21): the devices repository, which is private, no longer holds any chorus speaker
+> build; the last commit there that does is `6893be624bd778f384a9243fcef8e61e380a26aa`. The
+> speakers are parked, so nothing is left for this seam to carry.
 
 - Decisions: K23
 - Status: PROPOSED (chorus goal 1, 2026-09-30); decided at Checkpoint K
