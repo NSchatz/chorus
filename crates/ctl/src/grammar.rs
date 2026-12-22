@@ -160,6 +160,24 @@ pub const FLAGS: &[Flag] = &[
         about: "updates install: install even the version the speaker already runs",
         global: false,
     },
+    Flag {
+        name: "--ramp",
+        value: Some("<seconds>"),
+        about: "alarms set: seconds from silence to the volume, 0 to 600; default 30",
+        global: false,
+    },
+    Flag {
+        name: "--duration",
+        value: Some("<minutes>"),
+        about: "alarms set: minutes it plays, 0 to 720, 0 until stopped; default 60",
+        global: false,
+    },
+    Flag {
+        name: "--off",
+        value: None,
+        about: "alarms set: keep the alarm but do not let it ring",
+        global: false,
+    },
 ];
 
 /// Every noun with its verbs.
@@ -345,6 +363,52 @@ pub const NOUNS: &[Noun] = &[
                 about: "remove an input's label",
                 sends: &["input_label"],
                 example: "endpoint-c/line-1",
+            },
+        ],
+    },
+    Noun {
+        name: "alarms",
+        about: "the alarms: set, stop, snooze and delete them",
+        verbs: &[
+            Verb {
+                name: "list",
+                operands: "",
+                flags: &[],
+                about: "every alarm: when, where, what it plays, and if it rings or snoozes",
+                sends: &[],
+                example: "",
+            },
+            Verb {
+                name: "set",
+                operands: "<id> <target> <time> <days> <source> <volume> [flags]",
+                flags: &["--ramp", "--duration", "--off"],
+                about: "make an alarm, or replace the one with this id",
+                sends: &["alarm_set"],
+                example: "wake bedroom 06:45 mon,tue,wed,thu,fri chime:bell 0.300",
+            },
+            Verb {
+                name: "stop",
+                operands: "<id>",
+                flags: &[],
+                about: "stop an alarm that is ringing, and clear its snooze",
+                sends: &["alarm_stop"],
+                example: "wake",
+            },
+            Verb {
+                name: "snooze",
+                operands: "<id> [<minutes>]",
+                flags: &[],
+                about: "snooze a ringing alarm, 1 to 1440 minutes; default 9",
+                sends: &["alarm_snooze"],
+                example: "wake 5",
+            },
+            Verb {
+                name: "delete",
+                operands: "<id>",
+                flags: &[],
+                about: "delete an alarm",
+                sends: &["alarm_delete"],
+                example: "wake",
             },
         ],
     },
