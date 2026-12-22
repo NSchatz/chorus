@@ -194,24 +194,25 @@ step() {
     report_step "$1"
 }
 
-# The two halves of a step: its run, which leaves "<rc> <seconds>" beside its log, and its line in
-# the summary. conventions() runs several at once and reports them after, in order.
+# The two halves of a step: its run, which leaves "<rc> <seconds>" beside its log under this run's
+# process number, and its line in the summary. conventions() runs several at once and reports them
+# after, in order.
 run_step() {
     local name="$1"
     shift
     local s e rc
-    rm -f "$LOG/$name.rc"
+    rm -f "$LOG/$name.rc.$$"
     s=$(date +%s.%N)
     ( "$@" ) > "$LOG/$name.log" 2>&1
     rc=$?
     e=$(date +%s.%N)
-    echo "$rc $(elapsed "$s" "$e")" > "$LOG/$name.rc"
+    echo "$rc $(elapsed "$s" "$e")" > "$LOG/$name.rc.$$"
 }
 report_step() {
     local name="$1" rc="" took=""
     # A step that was killed before it could say how it ended did not pass.
-    [ ! -f "$LOG/$name.rc" ] || read -r rc took < "$LOG/$name.rc"
-    rm -f "$LOG/$name.rc"
+    [ ! -f "$LOG/$name.rc.$$" ] || read -r rc took < "$LOG/$name.rc.$$"
+    rm -f "$LOG/$name.rc.$$"
     [[ "$rc" =~ ^[0-9]+$ ]] || rc=125 took=0.0
     printf 'gate: %-22s rc=%-3s %7ss\n' "$name" "$rc" "$took" | tee -a "$LOG/summary.txt"
     if [ "$rc" -ne 0 ]; then
@@ -263,6 +264,7 @@ conventions() {
     local c at_once names=() first=(shell cppcheck)
     local -A started=()
     at_once="$(nproc)"
+    [ "$at_once" -ge 2 ] || at_once=2
     for c in tools/conventions/check-*.sh; do
         c="${c##*/check-}"
         names+=("${c%.sh}")

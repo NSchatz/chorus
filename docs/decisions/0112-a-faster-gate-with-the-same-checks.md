@@ -252,5 +252,10 @@ reads the tree, writes in a scratch directory of its own and is graded on no tim
 once, three times, gave the same verdicts and left no file in the tree. A check that is killed
 before it can say how it ended is red.
 
+Measured on the pull request's own run, 50987241866: the conventions checks took about 41 s and not
+54, the gate step 63 s and not 77, the job 97 s and not 110. It is no more than that because
+`shell` already runs eight shellchecks at a time and the runner has four processors: what is left
+is work, not waiting. One run of each is one sample.
+
 `fmt` and `clippy` stay as they were, after them: `clippy` uses every processor itself. No other
 step is run beside another; those that are graded on time still have the host to themselves.
