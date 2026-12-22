@@ -16,11 +16,9 @@
 // formed would also pull the rest of its rooms in, which is "Group these
 // rooms", not a choice of input.
 //
-// "Save group" on a live group opens a field for a name (name-form.js) and
-// sends `group_save` with that name, the rooms playing in it at that moment
-// and an identifier made from the name (names.js). The live group goes on as
-// it was: the saved one is a definition beside it, and forming it is "Group
-// these rooms", because that is a `take` and a person asked only to save.
+// "Save group" on a live group asks groups.js, with a `chorus-group-save`
+// event, for a form that saves the rooms in it now. The form is not in this
+// card, which the group can take with it at any moment.
 //
 // "Delete group" on a saved group asks first, then sends `group_delete`. While
 // an alarm or an autoplay rule plays in the group there is no "Yes": the
@@ -36,35 +34,23 @@
 
 import { LitElement, css, html, nothing } from "lit";
 
-import { groupDeleteCommand, groupSaveCommand, groupVolumeCommand, takeCommand } from "./api.js";
-import "./name-form.js";
-import { isName, newGroupId } from "./names.js";
+import { groupDeleteCommand, groupVolumeCommand, takeCommand } from "./api.js";
 import "./playing.js";
 
-/** The subject a live group's `group_save` is sent under: its refusal is shown at the field. */
-export const groupSaveSubject = (id) => `save:${id}`;
-
-// Words in a list: "a", "a and b", "a, b and c".
-const listed = (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`);
+/** Words in a list: "a", "a and b", "a, b and c". */
+export const wordList = (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`);
 
 const percent = (thousandths) => `${Math.round(thousandths / 10)}%`;
 
 export class ChorusGroupCard extends LitElement {
   static properties = {
     // The group, as state.js reads it: { id, name, kind, active, defined,
-    // rooms, volume, source, nowPlaying }. One that groups.js keeps while a
-    // name for it is typed, though the server no longer has it, is `gone`.
+    // rooms, volume, source, nowPlaying }.
     group: { attribute: false },
     // The inputs the server offers, as state.js reads them.
     inputs: { attribute: false },
     // The server's words for the last command of this group it refused, or "".
     refusal: { type: String },
-    // The same for the last `group_save` of this live group it refused.
-    saveRefusal: { type: String },
-    // The saved groups there are, [{ id, name }], and every identifier a new
-    // one made from this group may not take.
-    saved: { attribute: false },
-    taken: { attribute: false },
     // What plays in this group by itself (state.js, usesOf), or null.
     uses: { attribute: false },
     // groups.js's way to say what was done once this card may be gone:
@@ -72,10 +58,6 @@ export class ChorusGroupCard extends LitElement {
     say: { attribute: false },
     // The slider's position during a drag, in thousandths; null otherwise.
     _dragged: { state: true },
-    // Whether the name to save a live group under is being typed, and the id
-    // it was last saved under from here, or "".
-    _saving: { state: true },
-    _savedAs: { state: true },
     // Whether "Delete group" was pressed and waits for its answer.
     _deleting: { state: true },
   };
@@ -148,7 +130,6 @@ export class ChorusGroupCard extends LitElement {
       outline: var(--focus-ring-width) solid var(--focus);
       outline-offset: var(--focus-ring-offset);
     }
-    [data-saves],
     [data-delete-question] {
       margin: var(--surface-gap) var(--reset-margin);
     }
@@ -166,13 +147,8 @@ export class ChorusGroupCard extends LitElement {
     this.group = null;
     this.inputs = [];
     this.refusal = "";
-    this.saveRefusal = "";
-    this.saved = [];
-    this.taken = [];
     this.uses = null;
     this.say = null;
-    this._saving = false;
-    this._savedAs = "";
     this._deleting = false;
     this._kind = null;
     this._dragged = null;
@@ -188,14 +164,12 @@ export class ChorusGroupCard extends LitElement {
   willUpdate() {
     if (this.group?.kind === this._kind) return;
     this._kind = this.group?.kind ?? null;
-    this._saving = false;
-    this._savedAs = "";
     this._deleting = false;
   }
 
-  /** Whether a name for this live group is being typed or waits for its answer: groups.js keeps the card then. */
-  get saving() {
-    return this._saving;
+  /** Put the focus on "Save group", where a form for this group's rooms was opened. */
+  focusSave() {
+    this.renderRoot.querySelector("[data-save]")?.focus();
   }
 
   // The slider takes the server's group volume unless a person has hold of
@@ -239,47 +213,14 @@ export class ChorusGroupCard extends LitElement {
     this._ask(takeCommand(this.group.id));
   }
 
-  // Pressed again while the field is open, it goes back to the field: only
-  // "Cancel" and Escape give up what is typed.
   _onSave() {
-    if (this._saving) this.renderRoot.querySelector("chorus-name-form")?.focus();
-    this._saving = true;
-    this._savedAs = "";
-  }
-
-  // Save the rooms playing in it now. Its own id is in `taken` too: a
-  // definition under it would turn this group into the saved one.
-  _onSaveName(event) {
-    const { name, done } = event.detail;
-    const { id, rooms } = this.group;
-    const group = newGroupId(name, this.taken);
-    this.dispatchEvent(
-      new CustomEvent("chorus-command", {
-        detail: {
-          subject: groupSaveSubject(id),
-          body: groupSaveCommand(group, name, rooms.map((room) => room.id)),
-          done: (accepted) => {
-            if (accepted) this._savedAs = group;
-            const gone = this.group.gone === true;
-            done(accepted);
-            if (accepted && gone) this.say?.(`Saved as ${name}, listed with the saved groups.`);
-          },
-        },
-        bubbles: true,
-        composed: true,
-      }),
-    );
-  }
-
-  _onSaveClose() {
-    this._saving = false;
-    this.renderRoot.querySelector("[data-save]")?.focus();
-    this.dispatchEvent(new CustomEvent("chorus-group-closed", { detail: { group: this.group.id } }));
+    const { name, rooms } = this.group;
+    this.dispatchEvent(new CustomEvent("chorus-group-save", { detail: { name, rooms } }));
   }
 
   // What still plays in this group by itself, in words, or "".
   _usedBy() {
-    const quoted = (names) => listed(names.map((name) => `"${name}"`));
+    const quoted = (names) => wordList(names.map((name) => `"${name}"`));
     const { alarms = [], inputs = [] } = this.uses ?? {};
     const words = [];
     if (alarms.length > 0) words.push(`the ${alarms.length === 1 ? "alarm" : "alarms"} ${quoted(alarms)}`);
@@ -314,7 +255,6 @@ export class ChorusGroupCard extends LitElement {
   // What the line under the name says.
   _kindText() {
     const group = this.group;
-    if (group.gone) return "No longer a group. Its rooms can still be saved.";
     if (group.kind === "live") return "Live group";
     if (group.active) return "Saved group, active";
     return group.rooms.length > 0 ? "Saved group, partly formed" : "Saved group, not active";
@@ -333,48 +273,15 @@ export class ChorusGroupCard extends LitElement {
     ];
   }
 
-  // The name a live group is saved under, being typed.
-  _saveForm() {
-    const { name, rooms } = this.group;
-    return html`
-      <p data-saves>Saves ${listed(rooms.map((room) => room.name))} as a group you can form again.</p>
-      <chorus-name-form
-        .start=${isName(name) ? name : ""}
-        .label=${`Name to save ${name} under`}
-        .action=${"Save group"}
-        .actionLabel=${`Save ${name} under this name`}
-        .cancelLabel=${`Do not save ${name}`}
-        .blocked=${rooms.length < 2 ? "A saved group has two rooms or more." : ""}
-        .others=${this.saved.map((other) => other.name)}
-        .refusal=${this.saveRefusal}
-        @chorus-name=${this._onSaveName}
-        @chorus-name-close=${this._onSaveClose}
-      ></chorus-name-form>
-    `;
-  }
-
   // What can be done with the group itself: save a live one, form a saved one
   // that is not active, delete a saved one.
   _manage() {
     const group = this.group;
     if (group.kind === "live") {
-      const saved = this.saved.find((other) => other.id === this._savedAs);
       return html`
-        ${group.gone
-          ? nothing
-          : html`<div class="row">
-              <button
-                type="button"
-                data-save
-                aria-label="Save ${group.name} as a group"
-                aria-expanded=${this._saving ? "true" : "false"}
-                @click=${this._onSave}
-              >
-                Save group
-              </button>
-            </div>`}
-        ${this._saving ? this._saveForm() : nothing}
-        <p role="status" data-saved>${saved ? `Saved as ${saved.name}, listed with the saved groups.` : nothing}</p>
+        <div class="row">
+          <button type="button" data-save aria-label="Save ${group.name} as a group" @click=${this._onSave}>Save group</button>
+        </div>
       `;
     }
     const usedBy = this._usedBy();
@@ -412,7 +319,7 @@ export class ChorusGroupCard extends LitElement {
     const figure = group.volume === null ? "" : percent(this._dragged ?? group.volume);
     return html`
       <h2>${group.name}</h2>
-      <p role=${group.kind === "live" ? "status" : nothing} data-kind=${group.kind} data-active=${group.active === null ? nothing : String(group.active)}>
+      <p data-kind=${group.kind} data-active=${group.active === null ? nothing : String(group.active)}>
         ${this._kindText()}
       </p>
       <ul aria-label="Rooms of ${group.name}">
@@ -420,9 +327,7 @@ export class ChorusGroupCard extends LitElement {
           (room) =>
             html`<li data-member=${room.id} data-playing=${String(room.playing)}>
               <span>${room.name}</span>
-              ${group.gone
-                ? nothing
-                : room.playing
+              ${room.playing
                 ? html`<button
                     type="button"
                     aria-label="Remove ${room.name} from ${group.name}"
@@ -434,7 +339,7 @@ export class ChorusGroupCard extends LitElement {
             </li>`,
         )}
       </ul>
-      ${group.source && !group.gone
+      ${group.source
         ? html`<chorus-playing
             .target=${group.id}
             .name=${group.name}
@@ -444,7 +349,7 @@ export class ChorusGroupCard extends LitElement {
             ?pick=${group.kind === "live" || group.active === true}
           ></chorus-playing>`
         : nothing}
-      ${group.volume === null || group.gone
+      ${group.volume === null
         ? nothing
         : html`<div class="row">
             <label for="volume">Group volume</label>

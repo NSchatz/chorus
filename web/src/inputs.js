@@ -22,6 +22,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 
 import { INPUT_ROLES, inputLabelCommand } from "./api.js";
+import { focusIsLost } from "./focus.js";
 import { isName, nameProblem, tidyName } from "./names.js";
 import { registerScreen } from "./routes.js";
 import { namedInputsOf } from "./state.js";
@@ -164,7 +165,7 @@ export class ChorusInputs extends LitElement {
     if (this._removed !== null && this._input(this._removed).name === null) {
       const listed = this._listed().some((input) => input.id === this._removed);
       this._removed = null;
-      if (!listed && !this.renderRoot.activeElement) this.renderRoot.querySelector("h2")?.focus({ preventScroll: true });
+      if (!listed && focusIsLost()) this.renderRoot.querySelector("h2")?.focus({ preventScroll: true });
     }
     for (const list of this.renderRoot.querySelectorAll("select[data-input]")) {
       const { role } = this._shown(this._input(list.dataset.input));

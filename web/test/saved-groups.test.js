@@ -9,6 +9,7 @@ import { afterEach, test } from "node:test";
 
 import { createClient } from "../src/api.js";
 import "../src/chorus-app.js";
+import { ChorusGroups } from "../src/groups.js";
 import { createStore, takenGroupIds, usesOf } from "../src/state.js";
 import { fakeServer, fakeTimers, settle, stateOf, zone } from "./fake-server.js";
 import { getByLabel, queryAllByLabel } from "./label-query.js";
@@ -70,8 +71,8 @@ async function rendered(app) {
     await region(app).updateComplete;
     for (const card of cards(app)) {
       await card.updateComplete;
-      await card.shadowRoot.querySelector("chorus-name-form")?.updateComplete;
     }
+    for (const form of region(app).shadowRoot.querySelectorAll("chorus-name-form")) await form.updateComplete;
   }
 }
 
@@ -88,9 +89,13 @@ async function mount(server) {
 
 const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
 const part = (app, id, selector) => text(cardOf(app, id)?.shadowRoot.querySelector(selector));
-const formOf = (app, id = "live-1") => cardOf(app, id)?.shadowRoot.querySelector("chorus-name-form") ?? null;
+const forms = (app) => [...region(app).shadowRoot.querySelectorAll("[data-form]")];
+const formOf = (app) => forms(app)[0]?.querySelector("chorus-name-form") ?? null;
+const saves = (app) => text(forms(app)[0]?.querySelector("[data-saves]"));
+const apart = (app) => text(forms(app)[0]?.querySelector("[data-apart]"));
 const field = (app, name = LIVE) => getByLabel(app, `Name to save ${name} under`);
-const said = (app) => text(region(app).shadowRoot.querySelector("[data-said]"));
+const announced = (app) => text(region(app).shadowRoot.querySelector("[data-said]"));
+const focusedLine = (app) => region(app).shadowRoot.querySelector("[data-said-here]");
 const describedBy = (control) => text(control.getRootNode().getElementById(control.getAttribute("aria-describedby")));
 
 async function click(app, label) {
@@ -116,7 +121,7 @@ test("a live group is saved under a name, with the rooms in it and an identifier
   await click(app, `Save ${LIVE} as a group`);
   assert.equal(field(app).value, LIVE, "it proposes what the group is called now");
   assert.equal(formOf(app).shadowRoot.activeElement, field(app));
-  assert.equal(part(app, "live-1", "[data-saves]"), "Saves Kitchen and Living Room as a group you can form again.");
+  assert.equal(saves(app), "Saves Kitchen and Living Room as a group you can form again.");
   await type(app, ' The "Party" 🎉 ');
   await click(app, `Save ${LIVE} under this name`);
   assert.deepEqual(server.commands, [
@@ -125,12 +130,9 @@ test("a live group is saved under a name, with the rooms in it and an identifier
   // It is listed beside the live group, which goes on as it was, and the card says so.
   assert.deepEqual(cards(app).map((card) => [card.group.id, card.group.kind]), [["the-party", "saved"], ["live-1", "live"]]);
   assert.equal(formOf(app), null);
-  assert.equal(part(app, "live-1", "[data-saved]"), 'Saved as The "Party" 🎉, listed with the saved groups.');
-  assert.equal(cardOf(app, "live-1").shadowRoot.activeElement, getByLabel(app, `Save ${LIVE} as a group`));
-  // Deleted again, the card no longer says it is there.
-  await click(app, 'Delete The "Party" 🎉');
-  await click(app, 'Yes, delete The "Party" 🎉');
-  assert.equal(part(app, "live-1", "[data-saved]"), "");
+  // The form took the focus with it, so the line that says so has it.
+  assert.equal(text(focusedLine(app)), 'Saved as The "Party" 🎉, listed with the saved groups.');
+  assert.equal(region(app).shadowRoot.activeElement, focusedLine(app));
 });
 
 test("a new group's identifier is none that a room, a saved group or a formed group has", async () => {
@@ -194,71 +196,129 @@ test("a refused save keeps the field, what was typed and the server's words", as
   const { detail } = JSON.parse(fixture("error-group-save-room-id.json"));
   assert.equal(text(formOf(app).shadowRoot.querySelector("[role=alert]")), `Refused: ${detail}`);
   assert.equal(field(app).value, "Party");
-  assert.equal(part(app, "live-1", "[data-saved]"), "");
 });
 
-test("the rooms saved are the ones in the group when Save is pressed, not when the field opened", async () => {
-  const server = groupsServer();
-  const app = await mount(server);
-  await click(app, `Save ${LIVE} as a group`);
-  const input = field(app);
-  await type(app, "Everyone");
-  server.send(house(5, { ...PAIR, den: "live-1" }));
-  await rendered(app);
-  const all = `${LIVE} + Den`;
-  assert.equal(field(app, all), input);
-  assert.equal(input.value, "Everyone");
-  assert.equal(part(app, "live-1", "[data-saves]"), "Saves Kitchen, Living Room and Den as a group you can form again.");
-  await click(app, `Save ${all} under this name`);
-  assert.deepEqual(JSON.parse(server.commands[0]).zones, ["kitchen", "living", "den"]);
-});
-
-test("a group that goes while its name is typed keeps its card, the text and the focus, and can still be saved", async () => {
-  const server = groupsServer();
+// The form open for the kitchen and the living room, with "Party" typed.
+async function typing(server) {
   const app = await mount(server);
   await click(app, `Save ${LIVE} as a group`);
   const input = field(app);
   await type(app, "Party");
-  server.snapshot = house(5, {});
-  server.send(server.snapshot);
-  await rendered(app);
-  const card = cardOf(app, "live-1");
-  assert.equal(part(app, "live-1", "[data-kind]"), "No longer a group. Its rooms can still be saved.");
+  return { app, input };
+}
+// What must hold of that form whatever happened to the groups.
+function holds(app, input) {
   assert.equal(field(app), input);
   assert.equal(input.value, "Party");
   assert.equal(formOf(app).shadowRoot.activeElement, input);
-  // Nothing on it acts on a group that is not there.
-  assert.deepEqual(queryAllByLabel(app, `Group volume for ${LIVE}`), []);
-  assert.deepEqual(queryAllByLabel(app, `Remove Kitchen from ${LIVE}`), []);
-  assert.equal(card.closest("li").hasAttribute("data-drop"), false);
-  // It outlives further states, and goes once the name is saved.
-  server.places = {};
-  server.snapshot = house(6, {});
+  assert.equal(saves(app), "Saves Kitchen and Living Room as a group you can form again.");
+}
+async function becomes(app, server, places, saved = []) {
+  server.places = places;
+  server.snapshot = house(server.snapshot.serial + 1, places, saved);
   server.send(server.snapshot);
   await rendered(app);
-  assert.equal(cardOf(app, "live-1"), card);
-  assert.deepEqual(server.commands, []);
+}
+const APART = "These rooms are no longer a live group of their own. They can still be saved.";
+const sentRooms = (server) => JSON.parse(server.commands.at(-1)).zones;
+
+test("what is saved is the rooms the form names, whoever joins or leaves the group meanwhile", async () => {
+  const server = groupsServer();
+  const { app, input } = await typing(server);
+  assert.equal(apart(app), "");
+  await becomes(app, server, { ...PAIR, den: "live-1" });
+  holds(app, input);
+  assert.equal(apart(app), APART);
+  // The group as it is now can be saved too, in a form of its own.
+  const all = `${LIVE} + Den`;
+  await click(app, `Save ${all} as a group`);
+  assert.equal(forms(app).length, 2);
+  assert.equal(input.value, "Party");
+  await click(app, `Do not save ${all}`);
+  // Its form given up, the focus is on the button it was opened with.
+  assert.equal(cardOf(app, "live-1").shadowRoot.activeElement, getByLabel(app, `Save ${all} as a group`));
   await click(app, `Save ${LIVE} under this name`);
-  assert.deepEqual(JSON.parse(server.commands[0]).zones, ["kitchen", "living"]);
-  assert.deepEqual(cards(app).map(({ group }) => group.id), ["party"]);
-  assert.equal(said(app), "Saved as Party, listed with the saved groups.");
+  assert.deepEqual(sentRooms(server), ["kitchen", "living"]);
 });
 
-test("a kept card goes on Cancel, and a group with nothing being typed goes at once", async () => {
+test("a group that goes leaves the form, its text and the focus, and its rooms can still be saved", async () => {
   const server = groupsServer();
-  const app = await mount(server);
+  const { app, input } = await typing(server);
+  await becomes(app, server, {});
+  assert.deepEqual(cards(app), []);
+  holds(app, input);
+  assert.equal(apart(app), APART);
+  await click(app, `Save ${LIVE} under this name`);
+  assert.deepEqual(sentRooms(server), ["kitchen", "living"]);
+  assert.deepEqual(cards(app).map(({ group }) => group.id), ["party"]);
+  assert.equal(text(focusedLine(app)), "Saved as Party, listed with the saved groups.");
+});
+
+test("another group that is given the same id is its own card, and the form keeps its rooms", async () => {
+  for (const gap of [true, false]) {
+    const server = groupsServer();
+    const { app, input } = await typing(server);
+    // With a state between the two groups, and with the id reused in one.
+    if (gap) await becomes(app, server, {});
+    await becomes(app, server, { living: "live-1", den: "live-1" });
+    assert.equal(part(app, "live-1", "h2"), "Living Room + Den");
+    holds(app, input);
+    assert.equal(apart(app), APART);
+    await click(app, `Save ${LIVE} under this name`);
+    assert.deepEqual(sentRooms(server), ["kitchen", "living"], `gap: ${gap}`);
+    for (const store of stores.splice(0)) store.stop();
+    document.body.replaceChildren();
+  }
+});
+
+test("a definition another client saves under the live group's own id leaves the form", async () => {
+  const server = groupsServer();
+  const { app, input } = await typing(server);
+  await becomes(app, server, PAIR, [{ id: "live-1", name: "Theirs", zones: ["kitchen", "living"] }]);
+  assert.equal(part(app, "live-1", "[data-kind]"), "Saved group, active");
+  holds(app, input);
+});
+
+test("a form given up leaves the focus on its group's button, or on a line that says so", async () => {
+  const server = groupsServer();
+  const { app, input } = await typing(server);
+  const escape = () => new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, composed: true });
+  input.dispatchEvent(escape());
+  await rendered(app);
+  assert.equal(formOf(app), null);
+  assert.equal(cardOf(app, "live-1").shadowRoot.activeElement, getByLabel(app, `Save ${LIVE} as a group`));
   await click(app, `Save ${LIVE} as a group`);
-  server.send(house(5, {}));
+  await becomes(app, server, {});
+  field(app).dispatchEvent(escape());
   await rendered(app);
-  await click(app, `Do not save ${LIVE}`);
-  assert.deepEqual(cards(app), []);
-  server.send(house(6, PAIR));
-  await rendered(app);
-  assert.equal(formOf(app), null, "a new group under the same id starts with no field open");
-  server.send(house(7, {}));
-  await rendered(app);
-  assert.deepEqual(cards(app), []);
+  assert.equal(formOf(app), null);
+  assert.equal(text(focusedLine(app)), `${LIVE} was not saved.`);
+  assert.equal(region(app).shadowRoot.activeElement, focusedLine(app));
   assert.deepEqual(server.commands, []);
+});
+
+test("a deletion does not take the focus from a field in the list: it is announced, and goes by itself", async (t) => {
+  const { NOTICE_MS } = ChorusGroups;
+  t.after(() => (ChorusGroups.NOTICE_MS = NOTICE_MS));
+  ChorusGroups.NOTICE_MS = 100;
+  const server = groupsServer(PAIR, [DOWNSTAIRS]);
+  const app = await mount(server);
+  await click(app, "Delete Downstairs");
+  await click(app, `Save ${LIVE} as a group`);
+  const input = field(app);
+  // The answer to the delete comes while a person is typing.
+  getByLabel(app, "Yes, delete Downstairs").click();
+  await cardOf(app, "downstairs").updateComplete;
+  input.focus();
+  await rendered(app);
+  assert.equal(cardOf(app, "downstairs"), undefined);
+  assert.equal(formOf(app).shadowRoot.activeElement, input);
+  assert.equal(region(app).shadowRoot.activeElement, formOf(app));
+  assert.equal(focusedLine(app), null);
+  assert.equal(announced(app), "Downstairs is deleted.");
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  await rendered(app);
+  assert.equal(announced(app), "");
 });
 
 test("a save refused after its group has gone shows the refusal and keeps the text", async () => {
@@ -309,7 +369,7 @@ test("a group left with one room by a client of catalog 1 cannot be saved", asyn
   const server = groupsServer({ kitchen: "party" });
   const app = await mount(server);
   await click(app, "Save Kitchen as a group");
-  assert.equal(text(formOf(app, "party").shadowRoot.querySelector("[role=status]")), "A saved group has two rooms or more.");
+  assert.equal(text(formOf(app).shadowRoot.querySelector("[role=status]")), "A saved group has two rooms or more.");
   assert.equal(getByLabel(app, "Save Kitchen under this name").disabled, true);
 });
 
@@ -332,12 +392,15 @@ test("Delete asks first, and only Yes sends the command", async () => {
   assert.deepEqual(server.commands, [fixture("group_delete.json")]);
   assert.deepEqual(cards(app), []);
   // The card took its focus with it: the line that says so has it.
-  assert.equal(said(app), "Downstairs is deleted.");
-  const line = region(app).shadowRoot.querySelector("[data-said]");
+  assert.equal(text(focusedLine(app)), "Downstairs is deleted.");
+  const line = focusedLine(app);
   assert.equal(region(app).shadowRoot.activeElement, line);
+  // It is read because it has the focus, and is not announced as well.
+  assert.equal(line.hasAttribute("role"), false);
+  assert.equal(announced(app), "");
   line.blur();
   await rendered(app);
-  assert.equal(said(app), "");
+  assert.equal(focusedLine(app), null);
 });
 
 test("a saved group deleted while it plays goes on as a live group, with no question left open", async () => {
@@ -348,7 +411,7 @@ test("a saved group deleted while it plays goes on as a live group, with no ques
   await click(app, "Yes, delete Downstairs");
   assert.equal(part(app, "downstairs", "[data-kind]"), "Live group");
   assert.equal(part(app, "downstairs", "[data-delete-question]"), "");
-  assert.equal(said(app), "Downstairs is deleted.");
+  assert.equal(text(focusedLine(app)), "Downstairs is deleted.");
   // Saved again under its old name it is a group beside the live one.
   await saveAs(app, "Downstairs", "Kitchen + Den");
   assert.equal(JSON.parse(server.commands.at(-1)).group, "downstairs-2");
