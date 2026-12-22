@@ -20,7 +20,11 @@ mkdir -p "$tmp/bin"
 cat > "$tmp/bin/gh" << 'GH'
 #!/usr/bin/env bash
 case "$1 $2" in
-"pr list") [ ! -f "$GH_STATE/open" ] || echo 7001 ;;
+"pr list")
+    # The caller's own --jq over a fork's pull request and, once open, this one.
+    list='[{"number":9,"isCrossRepository":true}'
+    [ ! -f "$GH_STATE/open" ] || list+=',{"number":7001,"isCrossRepository":false}'
+    while [ "$#" -gt 1 ]; do [ "$1" != --jq ] || jq -r "$2" <<< "$list]"; shift; done ;;
 "pr create")
     echo x >> "$GH_STATE/open"
     printf '%s\n' "$@" > "$GH_STATE/args"
@@ -46,7 +50,7 @@ setup() {
     cp tools/conventions/{lib,check-adrs}.sh "$tmp/repo/tools/conventions/"
     cp -r docs/decisions "$tmp/repo/docs/"
     local c
-    for c in commits provenance em-dash conventions claude-md; do
+    for c in commits provenance em-dash conventions claude-md identity; do
         printf '#!/usr/bin/env bash\n[ ! -f red-%s ] || { echo "%s is red"; exit 1; }\n' "$c" "$c" > "$tmp/repo/tools/conventions/check-$c.sh"
     done
     echo "ADR 0000 is how a draft is written." > "$tmp/repo/docs/untouched.md"
@@ -103,6 +107,51 @@ test_a_second_run_finishes_the_first() {
     fi
 }
 
+# A record that is still wrong once numbered is not pushed, the branch is as it was, and the same
+# command works once it is fixed.
+test_a_failed_renumbering_is_undone() {
+    setup; draft
+    local head
+    # Main has the number already, so the renumbered record clashes with it.
+    printf '# 7001: taken\n\n- Status: decided\n' > "$tmp/repo/docs/decisions/7001-taken.md"
+    echo '| 7001 | [taken](7001-taken.md) |' >> "$tmp/repo/docs/decisions/README.md"
+    commit
+    head="$(git -C "$tmp/repo" rev-parse HEAD)"
+    if run "docs: a thing" "$tmp/body"; then
+        fail "${FUNCNAME[0]}" "exit 0 with two records numbered 7001"
+    elif [ "$(git -C "$tmp/repo" rev-parse HEAD)" != "$head" ] || [ -n "$(git -C "$tmp/repo" status --porcelain)" ] ||
+        [ "$(git -C "$tmp/origin" rev-parse task/x)" != "$head" ]; then
+        fail "${FUNCNAME[0]}" "the branch is not as it was: $(cat "$tmp/out")"
+    else
+        git -C "$tmp/repo" rm -q docs/decisions/7001-taken.md
+        sed -i '$d' "$tmp/repo/docs/decisions/README.md"; commit
+        if run "docs: a thing" "$tmp/body" && [ "$(opened)" = 1 ] && pushed docs/decisions/7001-a-thing.md > /dev/null; then
+            pass "${FUNCNAME[0]}"
+        else
+            fail "${FUNCNAME[0]}" "the second run did not finish: $(cat "$tmp/out")"
+        fi
+    fi
+}
+
+# Names git would quote, links, and a longer name that ends or starts like the record's.
+test_the_renaming_keeps_to_the_record() {
+    setup
+    echo 'ADR 0000' > "$tmp/repo/docs/naïve file.md"
+    ln -s x.md "$tmp/repo/docs/link.md"
+    ln -s decisions "$tmp/repo/docs/dir"
+    echo '10000-a-thing.md 0000-a-thing-else.md' > "$tmp/repo/docs/other.md"
+    echo '# ADR 0000' >> "$tmp/repo/tools/open-pr.sh"
+    draft
+    if run "docs: a thing" "$tmp/body" && [ "$(pushed 'docs/naïve file.md')" = 'ADR 7001' ] &&
+        [ -L "$tmp/repo/docs/link.md" ] && [ -L "$tmp/repo/docs/dir" ] &&
+        [ "$(pushed docs/other.md)" = '10000-a-thing.md 0000-a-thing-else.md' ] &&
+        [ "$(pushed tools/open-pr.sh | tail -n 1)" = '# ADR 0000' ]; then
+        pass "${FUNCNAME[0]}"
+    else
+        fail "${FUNCNAME[0]}" "$(cat "$tmp/out")"
+    fi
+}
+
 # Each of these stops before anything is pushed or opened.
 refused() {
     local name="$1" want="$2"
@@ -122,11 +171,16 @@ test_refusals() {
     refused "a long title" "characters (limit 100)" "docs: $(printf 'x%.0s' {1..100})" "$tmp/body"
     refused "a title with no area" "is not '<area>: <summary>'" "A thing" "$tmp/body"
     printf 'a \342\200\224 b\n' > "$tmp/dash"
+    refused "an em dash in the title" "the title holds an em dash" "docs: $(cat "$tmp/dash")" "$tmp/body"
     refused "an em dash in the body" "the body holds an em dash" "docs: a thing" "$tmp/dash"
     echo z > "$tmp/repo/docs/z.md"
     refused "uncommitted changes" "uncommitted changes" "docs: a thing" "$tmp/body"
     touch "$tmp/repo/red-commits"; commit
     refused "a red check" "commits is red" "docs: a thing" "$tmp/body"
+    setup; draft; touch "$tmp/repo/red-identity"; commit
+    refused "an address or a secret" "identity is red" "docs: a thing" "$tmp/body"
+    setup; git -C "$tmp/repo" switch -q main
+    refused "main" "a pull request has its own branch" "docs: a thing" "$tmp/body"
     setup; draft; sed -i '$d' "$tmp/repo/docs/decisions/README.md"; commit
     refused "a record the index does not name" "is not listed in" "docs: a thing" "$tmp/body"
     setup; draft; cp "$tmp/repo/docs/decisions/0000-a-thing.md" "$tmp/repo/docs/decisions/0000-b.md"; commit
@@ -136,6 +190,8 @@ test_refusals() {
 test_a_draft_takes_the_number
 test_no_record_is_one_push
 test_a_second_run_finishes_the_first
+test_a_failed_renumbering_is_undone
+test_the_renaming_keeps_to_the_record
 test_refusals
 
 if [ "$fails" -ne 0 ]; then

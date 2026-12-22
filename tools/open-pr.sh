@@ -8,8 +8,11 @@
 # first CI run. This runs the quick text checks, pushes, opens the pull request, gives the drafted
 # docs/decisions/0000-<slug>.md its number (its name, its heading, its row in the index, and what
 # the branch calls ADR 0000), and pushes that at once: ci.yml cancels the first run for the second.
-# Stopped half way, it is run again: a pull request already open is used, not opened twice.
-# It adds no rule and relaxes none: CI runs every check whatever happened here.
+# Stopped half way, it is run again: a pull request already open is used, not opened twice, and a
+# renumbering that did not finish is undone. It adds no rule and relaxes none: CI runs every check
+# whatever happened here. The repository is public, so addresses and secrets are looked for before
+# the push (check-identity.sh); its private term list is not on every machine, and where it is
+# missing that part is left to CI, after the push, and the output says so.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -44,15 +47,32 @@ drafts=()
 mapfile -t drafts < <(git ls-files 'docs/decisions/0000-*.md')
 [ "${#drafts[@]}" -le 1 ] || die "${#drafts[@]} records are numbered 0000; one pull request adds one: ${drafts[*]}"
 
-# The text checks that most often fail a pull request, together: about 7 s.
+# The text checks that most often fail a pull request, and the identity one, together: about 10 s.
 logs="$(mktemp -d)"
-trap 'rm -rf "$logs"' EXIT
+start=""
+undo() {
+    # Only this script's own renumbering: the tree was clean, and $start was its commit.
+    [ -z "$start" ] || git reset -q --hard "$start"
+    rm -rf "$logs"
+}
+trap undo EXIT
+trap 'exit 130' INT TERM HUP
 checks=(adrs commits provenance em-dash conventions claude-md)
 pids=()
 for c in "${checks[@]}"; do
     CHORUS_GATE_BRANCH_DRAFT=1 bash "tools/conventions/check-$c.sh" > "$logs/$c" 2>&1 &
     pids+=("$!")
 done
+terms="${CHORUS_IDENTITY_TERMS:-/cache/chorus-private/identity-terms.txt}"
+if [ -r "$terms" ]; then
+    bash tools/conventions/check-identity.sh > "$logs/identity" 2>&1 &
+else
+    # CI=true is how that check is told to run without the list.
+    CI=true bash tools/conventions/check-identity.sh > "$logs/identity" 2>&1 &
+    echo "open-pr: the private term list is not here; only CI looks for its terms, after the push"
+fi
+checks+=(identity)
+pids+=("$!")
 red=()
 for i in "${!checks[@]}"; do
     wait "${pids[$i]}" || red+=("${checks[$i]}")
@@ -63,7 +83,8 @@ if [ "${#red[@]}" -gt 0 ]; then
 fi
 
 git push -q -u origin "HEAD:refs/heads/$branch"
-pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+pr="$(gh pr list --head "$branch" --state open --json number,isCrossRepository \
+    --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')"
 if [ -z "$pr" ]; then
     url="$(gh pr create --head "$branch" --title "$title" --body-file "$body" "$@")"
     pr="${url##*/}"
@@ -75,19 +96,24 @@ if [ "${#drafts[@]}" = 1 ]; then
     num="$(printf '%04d' "$pr")"
     new="$num-${old#0000-}"
     [[ "$old" =~ ^0000-[a-z0-9.-]+$ ]] || die "#$pr is open, but ${drafts[0]} is not named 0000-<slug>.md; number it by hand"
+    start="$(git rev-parse HEAD)"
     git mv "docs/decisions/$old.md" "docs/decisions/$new.md"
+    # Regular text files only, read NUL-separated: no symlink is followed or replaced.
+    texts() { while IFS= read -r -d '' f; do if [ -f "$f" ] && [ ! -L "$f" ]; then printf '%s\0' "$f"; fi; done; }
     sed -i "1s/^# 0000: /# $num: /" "docs/decisions/$new.md"
     sed -i "/($old\.md)/s/^| 0000 |/| $num |/" docs/decisions/README.md
-    # By name anywhere, and as "ADR 0000" only in what this branch changed.
-    { git grep -l -F -e "$old" || true; } | while IFS= read -r f; do sed -i "s/${old//./\\.}/$new/g" "$f"; done
-    git diff --name-only --diff-filter=d "$base" | while IFS= read -r f; do
-        sed -i -E "s/\b(ADR|adr|Adr)([ -])0000\b/\1\2$num/g" "$f"
-    done
+    # Its file name anywhere; "ADR 0000" only in what this branch changed, and never in this script
+    # or its test, which say it for a living.
+    { git grep -z -I -l -F -e "$old.md" || true; } | texts |
+        xargs -0 -r sed -i -E "s/(^|[^0-9A-Za-z-])${old//./\\.}\.md/\1$new.md/g"
+    git diff -z --name-only --diff-filter=d "$base" -- . ':!tools/open-pr.sh' ':!tools/open-pr-test.sh' | texts |
+        xargs -0 -r sed -i -E "s/\b(ADR|adr|Adr)([ -])0000\b/\1\2$num/g"
     git commit -q -a -m "docs: the decision record takes its pull request's number, $num"
     CHORUS_GATE_PR="$pr" CHORUS_GATE_BASE="$base" bash tools/conventions/check-adrs.sh > "$logs/adrs" 2>&1 || {
         cat "$logs/adrs" >&2
-        die "#$pr is open, but its record is not right; the renumbering is committed here and not pushed"
+        die "#$pr is open, but its record is not right; the renumbering is undone, so fix it and run this again"
     }
+    start=""
     git push -q origin "HEAD:refs/heads/$branch"
     echo "open-pr: the record is docs/decisions/$new.md"
 fi
