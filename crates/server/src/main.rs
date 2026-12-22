@@ -176,9 +176,9 @@ usage: chorus-server [options]
 
 audio:
   --listen <addr:port>        where endpoints connect for audio (default 127.0.0.1:4010)
-  --source <tone|chirp|path|fifo:path>  PCM in: a test tone, the rig's chirp, a file (ends at its
-                              last byte) or a named pipe (held open; a closed writer is silence)
-                              (default tone)
+  --source <tone|silence|chirp|path|fifo:path>  PCM in: a test tone, silence, the rig's chirp, a
+                              file (ends at its last byte) or a named pipe (held open; a closed
+                              writer is silence). An idle room hears it (default tone)
   --measure-config <path>     where the chirp is declared (default config/measure.conf)
   --chirp-amplitude <x>       the chirp's amplitude, at most the declared ceiling (default the ceiling)
   --format <name>             pcm_s16le, pcm_s24le or pcm_f32le (default pcm_s16le)

@@ -25,7 +25,8 @@ pub struct ServerConfig {
     pub listen: String,
     /// Where the PCM comes from: a file path, `fifo:<path>` (or a path that is
     /// a named pipe) for a pipe held open across writers, `tone` for a
-    /// generated 440 Hz tone, or `chirp` for the measurement rig's chirp.
+    /// generated 440 Hz tone, `silence`, or `chirp` for the measurement rig's
+    /// chirp. A room that nothing plays in hears it.
     pub source: String,
     /// Where the rig's declared values are read from for `--source chirp`:
     /// the band, the period and the amplitude ceiling.

@@ -73,7 +73,8 @@ Every status report from such a run says which part of the contract it is
 missing. That is deliberate: a log line that does not mention it would let a
 run without a real-time policy be mistaken for one with it.
 
-In a container, with the contract granted, `deploy/run-server.sh` is the run
+In a container, with the contract granted, `CHORUS_SOURCE=tone deploy/run-server.sh` (it plays
+silence unless told otherwise) is the run
 command and `deploy/README.md` explains each `--ulimit`.
 
 ### The client

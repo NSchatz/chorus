@@ -85,4 +85,4 @@ EXPOSE 4010 4020
 # CPU-time bound from the run command, and refuses if the host granted neither.
 ENTRYPOINT ["/usr/local/bin/chorus-server"]
 # The deployable shape (B-15): audio, the control plane and persisted zones.
-CMD ["--listen", "0.0.0.0:4010", "--control-listen", "0.0.0.0:4020", "--state-file", "/var/lib/chorus/zones.state", "--source", "tone", "--serve-forever"]
+CMD ["--listen", "0.0.0.0:4010", "--control-listen", "0.0.0.0:4020", "--state-file", "/var/lib/chorus/zones.state", "--source", "silence", "--serve-forever"]

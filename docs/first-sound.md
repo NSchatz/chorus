@@ -193,3 +193,5 @@ Smoke, heat or a smell: pull the 12 V supply first, then USB.
 Say what happened, with the console's text (leave out any line with a `MAC:`). The unattended
 version with ten server restarts is `tools/embedded5-bringup-run.sh` (`docs/bench-packet.md`,
 S7.3). It takes the server's identity from the same directory, so the speaker accepts it.
+
+The next step, music from phones and Spotify into this speaker's room, is `docs/room-one.md`.

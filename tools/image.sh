@@ -151,7 +151,7 @@ L="$WORK/layout"
     --config.cmd --listen --config.cmd 0.0.0.0:4010 \
     --config.cmd --control-listen --config.cmd 0.0.0.0:4020 \
     --config.cmd --state-file --config.cmd /var/lib/chorus/zones.state \
-    --config.cmd --source --config.cmd tone \
+    --config.cmd --source --config.cmd silence \
     --config.cmd --serve-forever \
     --config.env CHORUS_SERVER=127.0.0.1:4020 \
     --config.exposedports 4010/tcp --config.exposedports 4020/tcp \
