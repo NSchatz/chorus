@@ -16,6 +16,7 @@ members = [
     "crates/client-linux",
     "crates/opus-sys",
     "crates/schedule",
+    "crates/schedule-runtime",
     "crates/dsp",
     "crates/cec",
     "crates/ctl",

@@ -122,6 +122,7 @@ version = "0.2.0"
 dependencies = [
  "chorus-protocol",
  "chorus-schedule",
+ "chorus-schedule-runtime",
  "chorus-server",
 ]
 
@@ -216,11 +217,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "chorus-schedule-runtime"
+version = "0.2.0"
+dependencies = [
+ "chorus-audio-path",
+ "chorus-control",
+ "chorus-protocol",
+ "chorus-schedule",
+]
+
+[[package]]
 name = "chorus-server"
 version = "0.2.0"
 dependencies = [
  "chorus-audio",
- "chorus-audio-path",
  "chorus-cec",
  "chorus-client-linux",
  "chorus-control",
@@ -234,6 +244,7 @@ dependencies = [
  "chorus-mqtt",
  "chorus-protocol",
  "chorus-schedule",
+ "chorus-schedule-runtime",
  "chorus-soloist",
  "chorus-soloist-fake",
  "chorus-soloistd",
