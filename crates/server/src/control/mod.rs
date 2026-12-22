@@ -1869,14 +1869,23 @@ mod tests {
                     }
                 }
             });
-            let mut stale = 0;
-            for _ in 0..500 {
-                let (opening, inbox) = state.follow(chorus_control::CATALOG_VERSION);
-                let first = inbox.recv().expect("the house keeps changing");
-                stale += usize::from(serial(&first) <= serial(&opening));
-            }
+            // Judged only once the other thread was told to stop: a panic
+            // before that would wait for it for ever.
+            let seen: Vec<_> = (0..500)
+                .map(|_| {
+                    let (opening, inbox) = state.follow(chorus_control::CATALOG_VERSION);
+                    (
+                        opening,
+                        inbox.recv_timeout(std::time::Duration::from_secs(30)),
+                    )
+                })
+                .take_while(|(_, first)| first.is_ok())
+                .collect();
             done.store(true, Ordering::SeqCst);
-            assert_eq!(stale, 0);
+            assert_eq!(seen.len(), 500, "the house kept changing");
+            for (opening, first) in seen {
+                assert!(serial(&first.unwrap()) > serial(&opening));
+            }
         });
     }
 
