@@ -86,7 +86,7 @@ project 7), not chorus's.
 The owner's devices repository, which is private, no longer holds the two builds this record
 landed (`projects/chorus-twoway/v1/` and `projects/chorus-sub/v1/`). The last commit there that
 does is `6893be624bd778f384a9243fcef8e61e380a26aa`; the paths and pull requests this record names
-are to be read at it. Neither speaker is planned now, and goal 25 stays closed: its finish line
-was the designs, which are chorus's own files (`docs/hardware/twoway-speaker.md`,
-`docs/hardware/subwoofer.md` and their two records under `fixtures/design-record/`, whose hashes
-are above).
+are to be read at it. Neither speaker is planned now, and goal 25 stays closed: both had landed
+when it was closed, which was its finish line. The designs themselves are chorus's own files and
+stay (`docs/hardware/twoway-speaker.md`, `docs/hardware/subwoofer.md` and their two records under
+`fixtures/design-record/`, whose hashes are above).
