@@ -527,6 +527,37 @@ TABLE
     [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
 }
 
+# 16. The conventions checks run side by side and each still counts: two that wait for each other
+# both pass; a red one and one killed with its shell are named, the others all reported, in order.
+test_conventions_run_side_by_side() {
+    local d f out rc=0 want bad=0
+    d="$(stub_gate)"
+    # Each says it is there, then waits up to 10 s for the other.
+    for f in amp-map:web web:amp-map; do
+        # shellcheck disable=SC2016 # the check's own text
+        printf '#!/usr/bin/env bash\ntouch "$CALLS.%s"\nfor _ in {1..100}; do [ ! -f "$CALLS.%s" ] || exit 0; sleep 0.1; done\nexit 1\n' \
+            "${f%:*}" "${f#*:}" > "$d/tools/conventions/check-${f%:*}.sh"
+    done
+    want="$(for f in tools/conventions/check-*.sh; do f="${f##*/check-}"; echo "${f%.sh}"; done)"
+    fast() {
+        env -u CHORUS_GATE_PART PATH="$d/bin:$PATH" CALLS="$d/calls" CHORUS_GATE_LOG="$d/log" "$@" bash "$d/tools/gate.sh" fast 2>&1
+    }
+    if ! out="$(fast)"; then
+        fail "${FUNCNAME[0]}" "red with every check green, or the two never met: $(tail -n 5 <<< "$out")"
+        bad=1
+    fi
+    # shellcheck disable=SC2016 # the check's own text
+    printf '#!/usr/bin/env bash\nkill -9 "$PPID" $$\n' > "$d/tools/conventions/check-pins.sh"
+    out="$(fast STUB_FAIL=check-licence)" || rc=$?
+    if [ "$rc" != 1 ] || ! grep -qF 'gate: FAIL (licence pins)' <<< "$out" ||
+        [ "$(steps_of "$d/log/summary.txt")" != "$want" ]; then
+        fail "${FUNCNAME[0]}" "exit $rc; a red and a killed check are not both named, or a check is not reported: $out"
+        bad=1
+    fi
+    rm -rf "$d"
+    [ "$bad" = 0 ] && pass "${FUNCNAME[0]}"
+}
+
 test_gate_quick_keeps_ci_base
 test_gate_full_is_gate
 test_workflows_call_standard_targets
@@ -542,6 +573,7 @@ test_changed_follows_dev_dependencies_once
 test_workflows_run_every_part
 test_parts_run_what_one_run_runs
 test_gate_refuses_a_broken_step_list
+test_conventions_run_side_by_side
 
 if [ "$fails" -ne 0 ]; then
     echo "gate targets: $fails failed" >&2

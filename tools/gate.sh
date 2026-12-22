@@ -190,14 +190,30 @@ T0=$(date +%s.%N)
 elapsed() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.1f", b-a}'; }
 
 step() {
+    run_step "$@"
+    report_step "$1"
+}
+
+# The two halves of a step: its run, which leaves "<rc> <seconds>" beside its log, and its line in
+# the summary. conventions() runs several at once and reports them after, in order.
+run_step() {
     local name="$1"
     shift
     local s e rc
+    rm -f "$LOG/$name.rc"
     s=$(date +%s.%N)
     ( "$@" ) > "$LOG/$name.log" 2>&1
     rc=$?
     e=$(date +%s.%N)
-    printf 'gate: %-22s rc=%-3s %7ss\n' "$name" "$rc" "$(elapsed "$s" "$e")" | tee -a "$LOG/summary.txt"
+    echo "$rc $(elapsed "$s" "$e")" > "$LOG/$name.rc"
+}
+report_step() {
+    local name="$1" rc="" took=""
+    # A step that was killed before it could say how it ended did not pass.
+    [ ! -f "$LOG/$name.rc" ] || read -r rc took < "$LOG/$name.rc"
+    rm -f "$LOG/$name.rc"
+    [[ "$rc" =~ ^[0-9]+$ ]] || rc=125 took=0.0
+    printf 'gate: %-22s rc=%-3s %7ss\n' "$name" "$rc" "$took" | tee -a "$LOG/summary.txt"
     if [ "$rc" -ne 0 ]; then
         FAILED+=("$name")
         # What failed, by name, then the tail: a workspace run's tail is its passing doc-tests.
@@ -239,12 +255,27 @@ stop_if_cheap_steps_failed() {
 # docs/conventions.md: every rule names its check, and every check is a
 # tools/conventions/check-*.sh script run here as its own timed step (the
 # conventions table check holds the two lists to each other).
+#
+# They run side by side, one for each processor: each reads the tree, writes only in a scratch
+# directory of its own and is graded on no time (a check that cannot promise that does not belong
+# here). The two longest start first. Every one runs and is reported, in the order of their names.
 conventions() {
-    local c
+    local c at_once names=() first=(shell cppcheck)
+    local -A started=()
+    at_once="$(nproc)"
     for c in tools/conventions/check-*.sh; do
         c="${c##*/check-}"
-        step "${c%.sh}" bash "tools/conventions/check-${c}"
+        names+=("${c%.sh}")
     done
+    for c in "${first[@]}" "${names[@]}"; do
+        if [ -z "${started[$c]:-}" ] && [ -f "tools/conventions/check-$c.sh" ]; then
+            started[$c]=1
+            while [ "$(jobs -rp | wc -l)" -ge "$at_once" ]; do wait -n; done
+            run_step "$c" bash "tools/conventions/check-$c.sh" &
+        fi
+    done
+    wait
+    for c in "${names[@]}"; do report_step "$c"; done
 }
 
 # --- the firmware image ------------------------------------------------------
