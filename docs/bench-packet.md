@@ -902,7 +902,7 @@ This is goal 15's hardware step. The server's exporter (`GET /metrics` on the co
 `docs/telemetry.md`) is graded in the gate against a host endpoint that reports stated fake
 values for link, RSSI, heap and temperature (`metrics_scrape`); what the board's own binding
 reads (`firmware/main/esp_hal.c`) has compiled in every image and never run on silicon. The
-alert rules proposed to the homelab carry floors and windows marked ASSUMED until this session.
+alert rules once proposed to the homelab carry floors and windows marked ASSUMED until this session.
 
 ```
 curl -s http://<server>:<control port>/metrics | grep '^chorus_' > scrape.txt
@@ -921,7 +921,7 @@ rooms away, a minute apart. Expected: `link="wifi"`, and `chorus_speaker_rssi_db
 negative) in the second scrape.
 
 **S11.3 The heap floor.** Leave the wired speaker playing for an hour, then scrape. Note
-`chorus_speaker_heap_min_free_bytes`: it is the floor the homelab's heap alert should sit under.
+`chorus_speaker_heap_min_free_bytes`: it is the floor a heap alert should sit under.
 
 **S11.4 A speaker that goes away.** Pull the wired speaker's power, wait a minute, scrape.
 Expected for its label: exactly `chorus_speaker_connected` 0, `chorus_speaker_info` and
@@ -932,8 +932,8 @@ random `chorus-<12 hex>` id, not a hardware address; delete any LAN address, K27
 `chorusctl endpoints list`'s output from S11.1.
 
 What changes: `docs/telemetry.md`'s table of what the firmware fills is confirmed or corrected;
-the ASSUMED heap floor and Wi-Fi level of the homelab's `chorus` alert rules get measured
-replacements; a report under `docs/measurements/` (Source: hardware) records the four scrapes.
+the ASSUMED heap floor and Wi-Fi level of the proposed alert rules get measured replacements; a
+report under `docs/measurements/` (Source: hardware) records the four scrapes.
 
 ### S12. A real control point casts to a room and a group (goal 16; after S1, or S7.1 for a board)
 
@@ -980,7 +980,7 @@ K27).
 
 What changes: `docs/upnp.md` gains a list of control points tried and what each did; an
 application that fails to find or play becomes a fix in the goal that reads the answer; the
-port answer decides whether the homelab deploy needs `--upnp-ssdp-port`.
+port answer decides whether a homelab deploy needs `--upnp-ssdp-port`.
 
 ## 4. Order and what each session unblocks
 

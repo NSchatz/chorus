@@ -155,8 +155,8 @@ new_run sound2-ten-minute
 delay_log "$RUN/raw/ten-minute-run.log" 620
 
 # The device-class runs of `make verify-device` and the device-loss run. Their
-# fixtures are the real binaries' output from a run on the ALSA `null` device
-# (fixtures/bench/README.md), which is enough for what these graders read.
+# fixtures are the real binaries' output from a run on the ALSA `null` device,
+# which is enough for what these graders read.
 BFIX="$REPO_ROOT/fixtures/bench"
 new_run sound2-stream-end-and-loss
 cp "$BFIX"/stream-end-and-loss/* "$RUN/raw/"
