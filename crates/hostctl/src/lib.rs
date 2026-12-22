@@ -154,7 +154,7 @@ pub enum HostError {
         /// The hard limit that was in the way, if that is what it was.
         hard: u64,
         /// The errno the kernel returned, or 0 when the value alone decided it
-        /// and no call was made.
+        /// and the kernel was not asked to set it.
         errno: i32,
         /// That errno rendered.
         detail: String,
@@ -1108,7 +1108,7 @@ mod tests {
 
     #[test]
     fn a_cpu_time_bound_that_is_none_is_refused_without_asking_the_kernel() {
-        // An errno of 0: no call was made. Without the check the kernel takes
+        // An errno of 0: no limit was set. Without the check the kernel takes
         // the value, or refuses it with EPERM where a hard limit is set.
         match bound_real_time_cpu_time(Rlimit::INFINITY) {
             Err(HostError::LimitNotSettable { wanted, errno, .. }) => {

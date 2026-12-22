@@ -640,7 +640,8 @@ impl<R: Hold> Body<R> {
     /// One line between the chunks. It leaves the body [`Chunk::Lost`], and a
     /// caller that made sense of the line says where the body is now. Only an
     /// error before the line's first byte, which loses nothing, leaves the body
-    /// where it was, to be read again.
+    /// where it was, to be read again. (In the trailers that is `Lost` from the
+    /// second line on, which is safe: all of the content is in.)
     fn chunk_line(&mut self, budget: &mut usize) -> io::Result<Vec<u8>> {
         let (before, whole) = (self.framing, *budget);
         self.framing = Framing::Chunked(Chunk::Lost);
