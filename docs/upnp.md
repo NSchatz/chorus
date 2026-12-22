@@ -123,7 +123,8 @@ player`. A house that plays three things at once in different rooms wants
   0 to 100 is the room's volume in hundredths. A group's volume is the
   control plane's group volume (each room scaled, each under its own limit);
   for a saved group that is not formed, every room is set to the value. There
-  is no group mute in the catalog, so muting a group mutes each of its rooms,
+  is no group mute in the catalog, so muting a group mutes each of its rooms
+  (for a saved group that is formed, the rooms in it now),
   and a group reads as muted when all of them are. Changes made elsewhere
   reach UPnP subscribers as events.
 - **Stop, Pause, Seek, Next.** Seek is by time (`REL_TIME`) where the media
