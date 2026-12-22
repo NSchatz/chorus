@@ -55,6 +55,9 @@ pub(crate) struct Spec {
     /// when they are one formed group; empty for a saved group that is not
     /// formed.
     pub(crate) source: String,
+    /// The label of the input `source` names, when it names a labelled one:
+    /// it may be another room's, so not in `inputs`.
+    pub(crate) source_label: Option<String>,
     /// That group's now-playing record, when it has one.
     pub(crate) playing: Option<Playing>,
     /// The inputs the endpoints of the target's rooms offer, as
@@ -114,21 +117,21 @@ pub(crate) fn playing_of(group: &Value) -> Option<Playing> {
 /// the state's `input_labels` has one. A label is kept while its input is not
 /// offered, so one with no input in the list is nobody's.
 pub(crate) fn inputs_of(state: &Value) -> Vec<(String, Option<String>)> {
-    let text =
-        |label: &Value, key: &str| label.get(key).and_then(Value::as_str).map(str::to_string);
-    let labels = items(state, "input_labels");
     items(state, "inputs")
         .iter()
         .filter_map(Value::as_str)
-        .map(|id| {
-            let label = labels
-                .iter()
-                .find(|l| l.get("input").and_then(Value::as_str) == Some(id))
-                .and_then(|l| text(l, "name"))
-                .filter(|name| !name.is_empty());
-            (id.to_string(), label)
-        })
+        .map(|id| (id.to_string(), label_of(state, id)))
         .collect()
+}
+
+/// The label the state's `input_labels` gives `input`.
+fn label_of(state: &Value, input: &str) -> Option<String> {
+    items(state, "input_labels")
+        .iter()
+        .find(|l| l.get("input").and_then(Value::as_str) == Some(input))
+        .and_then(|l| l.get("name").and_then(Value::as_str))
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
 }
 
 /// One room of the state, as the targets need it.
@@ -229,6 +232,11 @@ pub(crate) fn specs_of(state: &str) -> Option<(i64, Vec<Spec>)> {
             .get(group)
             .map(|g| (g.source.clone(), g.playing.clone()))
     };
+    let source_label = |source: &str| {
+        source
+            .strip_prefix("line-in:")
+            .and_then(|input| label_of(&state, input))
+    };
     let mut specs = Vec::new();
     for id in &order {
         let room = &rooms[id];
@@ -245,6 +253,7 @@ pub(crate) fn specs_of(state: &str) -> Option<(i64, Vec<Spec>)> {
             volume: room.volume,
             mute: room.mute,
             limit: room.limit,
+            source_label: source_label(&source),
             source,
             playing,
         });
@@ -270,6 +279,7 @@ pub(crate) fn specs_of(state: &str) -> Option<(i64, Vec<Spec>)> {
             group,
             volume,
             mute,
+            source_label: source_label(&source),
             source,
             playing,
         });
@@ -299,6 +309,7 @@ pub(crate) fn specs_of(state: &str) -> Option<(i64, Vec<Spec>)> {
             group: Some(id.clone()),
             volume: g.volume,
             mute: all_muted(&g.members),
+            source_label: source_label(&g.source),
             source: g.source.clone(),
             playing: g.playing.clone(),
         });
