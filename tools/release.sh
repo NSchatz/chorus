@@ -17,6 +17,10 @@
 #   chorus-endpoint-esp32s3-v<ver>.bin               the endpoint application image
 #   chorus-endpoint-esp32s3-v<ver>.tar.gz            bootloader, partition table, application
 #                                                    and flasher_args.json (offsets and flags)
+#   chorus-endpoint-devkitc-s3-louderhat-wired-v<ver>.tar.gz
+#                                                    the same for the first bench prototype's
+#                                                    boards (docs/first-sound.md), with the
+#                                                    flash_args esptool reads and the profile
 #   chorus-endpoint_<ver>_arm64.deb, _amd64.deb      the Linux endpoint package, one per
 #                                                    architecture (tools/endpoint-package.sh,
 #                                                    checked there; docs/linux-endpoint.md)
@@ -46,6 +50,9 @@ cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 
 TARGET=x86_64-unknown-linux-musl
+# The board profile of the first bench prototype (docs/first-sound.md): its image is released so
+# that the bench needs esptool and no ESP-IDF.
+PROTOTYPE=devkitc-s3-louderhat-wired
 
 # The MPL-2.0 crates of the shipped binaries (step 5), as "name version" lines.
 mpl_crates() {
@@ -64,6 +71,7 @@ artifact_names() {
     echo "chorus-soloist-v$ver-debian-sources.tar"
     echo "chorus-endpoint-esp32s3-v$ver.bin"
     echo "chorus-endpoint-esp32s3-v$ver.tar.gz"
+    echo "chorus-endpoint-$PROTOTYPE-v$ver.tar.gz"
     echo "chorus-endpoint_${ver}_arm64.deb"
     echo "chorus-endpoint_${ver}_amd64.deb"
     while read -r name cver; do
@@ -157,6 +165,22 @@ install -m 0644 "$FW/chorus-endpoint.bin" "$OUT/chorus-endpoint-esp32s3-v$VER.bi
 tar -C "$FW" --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
     -czf "$OUT/chorus-endpoint-esp32s3-v$VER.tar.gz" \
     bootloader/bootloader.bin partition_table/partition-table.bin chorus-endpoint.bin flasher_args.json
+
+# 3b. The same for the first bench prototype's boards, guard-checked by the same script.
+FW_PROTOTYPE="$TD/release-fw-$PROTOTYPE-$VER"
+rm -rf "$FW_PROTOTYPE"
+CHORUS_BOARD_PROFILE="$PROTOTYPE" CHORUS_IMAGE_OUT="$FW_PROTOTYPE" \
+    IDF_PY_BUILD_JOBS="${IDF_PY_BUILD_JOBS:-2}" bash tools/firmware-image.sh
+grep -q -x -E "board_profile *= *$PROTOTYPE" "$FW_PROTOTYPE/board_profile.conf" ||
+    { echo "release: REFUSED: the image in $FW_PROTOTYPE is not $PROTOTYPE's"; exit 2; }
+# Every file flash_args names, whatever this ESP-IDF adds to it (the OTA data, for one): its
+# first line holds the options, every other an offset and a file.
+mapfile -t FLASHED < <(tail -n +2 "$FW_PROTOTYPE/flash_args" | awk 'NF { print $2 }')
+[ "${#FLASHED[@]}" -ge 3 ] ||
+    { echo "release: REFUSED: $FW_PROTOTYPE/flash_args names ${#FLASHED[@]} files; a bootloader, a partition table and an application are three"; exit 2; }
+tar -C "$FW_PROTOTYPE" --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
+    -czf "$OUT/chorus-endpoint-$PROTOTYPE-v$VER.tar.gz" \
+    "${FLASHED[@]}" flash_args flasher_args.json board_profile.conf
 IDF_VER="$(sed -n 's/^espidf_version *= *//p' firmware/config/endpoint.conf | head -n 1)"
 
 # 4. The Linux endpoint packages, built and checked by tools/endpoint-package.sh.
@@ -235,6 +259,10 @@ Artifacts:
   passed on this build. Its I2S playout path is compiled, and its core tested on a host
   against a model; it has not run on a board (firmware/README.md). Flashing is the owner's
   act at the bench.
+- \`chorus-endpoint-$PROTOTYPE-v$VER.tar.gz\`: the same endpoint, built and scanned the same
+  way for the first bench prototype (an ESP32-S3-DevKitC-1, a Louder Raspberry Hat Plus and a
+  W5500 module), with the \`flash_args\` esptool reads. docs/first-sound.md wires and starts it.
+  It has not run on a board either.
 - \`chorus-endpoint_${VER}_arm64.deb\` and \`chorus-endpoint_${VER}_amd64.deb\`: the Linux
   endpoint package (chorus-client, its systemd unit \`chorus-client.service\`, the config
   \`/etc/chorus/client.conf\`, real-time limits, and \`chorus-verify-host\`), cross-built

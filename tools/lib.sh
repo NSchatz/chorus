@@ -571,6 +571,17 @@ server_contract_args() {
     printf '%s' "$args"
 }
 
+# The one server identity of this bench machine, for every server a real ESP32-S3 speaker is
+# pointed at: made if missing, and printed. A speaker keeps the key of the first server it
+# meets (its NVS, firmware/src/identity.c) and refuses another key under the same server id, so
+# a server with --ephemeral-identity plays to it once and is refused after its first restart.
+# docs/first-sound.md starts its server on the same directory. CHORUS_BENCH_IDENTITY_DIR moves it.
+bench_identity_dir() {
+    local dir="${CHORUS_BENCH_IDENTITY_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/chorus-bench/identity}"
+    (umask 077 && mkdir -p "$dir") || return 1
+    printf '%s\n' "$dir"
+}
+
 # A loopback port nothing is listening on. Bound and released, so there is a
 # small race with anything else doing the same thing; these are verification
 # runs on a developer's machine, not a service.

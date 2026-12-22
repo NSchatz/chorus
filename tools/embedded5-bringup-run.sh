@@ -154,10 +154,12 @@ console_to "$OUT_DIR/resources-before.txt" resources
 PORT="$(free_port)"
 SERVER_HOST="${CHORUS_SERVER_HOST:-$(hostname)}"
 read -r -a CONTRACT_ARGS <<< "$(server_contract_args)"
+# The same key across every restart below, and across runs: the speaker refuses another.
+IDENTITY_DIR="$(bench_identity_dir)"
 SERVER_PID=""
 start_server() {
     "$BIN_DIR/chorus-server" \
-        --ephemeral-identity \
+        --identity-dir "$IDENTITY_DIR" \
         --listen "0.0.0.0:$PORT" \
         --source tone \
         --rate "$(endpoint_conf i2s_sample_rate_hz)" \
