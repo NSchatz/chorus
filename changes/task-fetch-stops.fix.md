@@ -1,0 +1,2 @@
+- A web stream or file whose server sends the end of its response a byte at a time ends on time. Before, the player could be held there for hours.
+- Stopping or skipping a web stream takes effect promptly even when its server keeps sending data very slowly.

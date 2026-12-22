@@ -52,8 +52,10 @@ pub(crate) struct Ctx {
     cancel: Option<Cancel>,
 }
 
-/// Asked by a cancellable fetch at least every [`CANCEL_SLICE`] while it
-/// waits for the network: `true` gives the fetch up.
+/// Asked by a cancellable fetch before every read and write of the socket, and
+/// at least every [`CANCEL_SLICE`] while it waits for the network: `true` gives
+/// the fetch up. It is asked often, so it should cost no more than a look at an
+/// atomic or a clock.
 pub type Cancel = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// The longest a cancellable fetch waits on a connected socket (or sleeps
@@ -111,14 +113,15 @@ impl Ctx {
 pub(crate) const CANCELLED: &str = "the fetch was cancelled";
 
 /// The words of the error a read or write past [`Sock::hold_to`]'s deadline
-/// ends with, over a response head. The TLS handshake has its own.
+/// ends with, over a response head. The TLS handshake has its own, and over
+/// the trailers of a chunked body it is no error (`Body::read_trailers`).
 const HEAD_LATE: &str = "the response headers did not arrive within the read timeout";
 
 /// A connected socket whose reads and writes wait at most the policy's read
 /// timeout, are held to a deadline while one is set, and, when the fetch can be
-/// cancelled, look at the [`Cancel`] every [`CANCEL_SLICE`] while they wait. It
-/// sits under TLS, so a wait that spans several slices is invisible to rustls:
-/// it sees bytes, or one final timeout.
+/// cancelled, look at the [`Cancel`] before they start and every
+/// [`CANCEL_SLICE`] while they wait. It sits under TLS, so a wait that spans
+/// several slices is invisible to rustls: it sees bytes, or one final timeout.
 pub(crate) struct Sock {
     inner: TcpStream,
     cancel: Option<Cancel>,
@@ -153,6 +156,10 @@ impl Sock {
         self.inner.set_write_timeout(Some(wait))
     }
 
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|asked| asked())
+    }
+
     /// Holds every read and write from here on to `deadline`, or with `None`
     /// to the read timeout alone. It is kept here, under TLS, because one
     /// read of a TLS stream reads the socket until a whole record is in.
@@ -168,6 +175,12 @@ impl Sock {
         mut op: impl FnMut(&mut TcpStream) -> io::Result<T>,
     ) -> io::Result<T> {
         let began = Instant::now();
+        // Asked before the socket is touched, not only when a wait times out: a
+        // peer that always has a byte ready never lets one time out, and one
+        // read of a TLS stream comes back here until a whole record is in.
+        if self.cancelled() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, CANCELLED));
+        }
         loop {
             if let Some(due) = self.deadline {
                 let left = due.saturating_duration_since(Instant::now());
@@ -183,7 +196,7 @@ impl Sock {
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                     ) =>
                 {
-                    if self.cancel.as_ref().is_some_and(|asked| asked()) {
+                    if self.cancelled() {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, CANCELLED));
                     }
                     if self.deadline.is_some_and(|due| Instant::now() >= due) {
@@ -222,7 +235,14 @@ pub(crate) enum Transport {
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, Sock>>),
 }
 
-impl Transport {
+/// A reader whose reads can be held to a deadline as a whole.
+pub(crate) trait Hold: Read {
+    /// Holds every read from here on to `deadline`, or with `None` to the read
+    /// timeout alone. A read past it is an error of kind `TimedOut`.
+    fn hold_to(&mut self, deadline: Option<Instant>) -> io::Result<()>;
+}
+
+impl Hold for Transport {
     /// [`Sock::hold_to`] on the socket, under TLS or not.
     fn hold_to(&mut self, deadline: Option<Instant>) -> io::Result<()> {
         match self {
@@ -548,6 +568,8 @@ pub(crate) fn framing_of(head: &Head) -> Result<Framing, FetchError> {
 pub(crate) struct Body<R> {
     conn: Buffered<R>,
     framing: Framing,
+    /// The most time the trailer section may take: the policy's read timeout.
+    patience: Duration,
     /// Bytes read ahead by `peek`, handed out again first.
     ahead: Vec<u8>,
 }
@@ -563,11 +585,13 @@ fn bad_chunk(what: &str) -> io::Error {
     )
 }
 
-impl<R: Read> Body<R> {
-    pub fn new(conn: Buffered<R>, framing: Framing) -> Body<R> {
+impl<R: Hold> Body<R> {
+    /// `patience` bounds the trailer section of a chunked body as a whole.
+    pub fn new(conn: Buffered<R>, framing: Framing, patience: Duration) -> Body<R> {
         Body {
             conn,
             framing,
+            patience,
             ahead: Vec::new(),
         }
     }
@@ -606,6 +630,33 @@ impl<R: Read> Body<R> {
             Ok(None) => Err(cut_short("the connection closed inside a chunked body")),
             Err(Some(e)) => Err(e),
             Err(None) => Err(bad_chunk("a line is too long")),
+        }
+    }
+
+    /// Reads and drops the trailer section: fields until an empty line.
+    ///
+    /// It is held as a whole to the read timeout, as the head is, so a server
+    /// that drips it cannot hold the reader for the size bound times the read
+    /// timeout. Past the deadline the body has ended, and that is no error: the
+    /// chunk of size 0 was read, so every byte of the content is in and was
+    /// checked against its chunk sizes, the trailer fields are dropped anyway,
+    /// and the connection is not used again. An error here would fail a track
+    /// that arrived whole. Trailers that break a bound or are cut by a close
+    /// are errors as before, and so is a fetch cancelled before the deadline.
+    fn read_trailers(&mut self) -> io::Result<()> {
+        let due = Instant::now() + self.patience;
+        self.conn.inner.hold_to(Some(due))?;
+        let mut budget = MAX_TRAILER_BYTES;
+        loop {
+            match self.chunk_line(&mut budget) {
+                Ok(line) if line.is_empty() => return Ok(()),
+                Ok(_) => {}
+                // A cancel is a `TimedOut` too, but one from before the deadline.
+                Err(e) if e.kind() == io::ErrorKind::TimedOut && Instant::now() >= due => {
+                    return Ok(())
+                }
+                Err(e) => return Err(e),
+            }
         }
     }
 
@@ -651,9 +702,7 @@ impl<R: Read> Body<R> {
                     let size = u64::from_str_radix(digits, 16)
                         .map_err(|_| bad_chunk("a chunk size is too large"))?;
                     if size == 0 {
-                        // The trailer section: fields until an empty line.
-                        let mut budget = MAX_TRAILER_BYTES;
-                        while !self.chunk_line(&mut budget)?.is_empty() {}
+                        self.read_trailers()?;
                         self.framing = Framing::Done;
                     } else {
                         self.framing = Framing::Chunked(Chunk::Data(size));
@@ -685,7 +734,7 @@ impl<R: Read> Body<R> {
     }
 }
 
-impl<R: Read> Read for Body<R> {
+impl<R: Hold> Read for Body<R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if !self.ahead.is_empty() {
             let n = out.len().min(self.ahead.len());
@@ -849,12 +898,13 @@ pub(crate) fn get(
                     )));
                 }
                 let framing = framing_of(&head)?;
-                // The body comes at the reader's pace: no deadline from here.
+                // The body comes at the reader's pace: no deadline from here
+                // to its trailers.
                 conn.inner.hold_to(None)?;
                 return Ok(Response {
                     url,
                     head,
-                    body: Body::new(conn, framing),
+                    body: Body::new(conn, framing, ctx.policy.read_timeout),
                 });
             }
             301 | 302 | 303 | 307 | 308 => {
@@ -921,6 +971,15 @@ mod tests {
         }
     }
 
+    impl Hold for Pieces {
+        fn hold_to(&mut self, _: Option<Instant>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Longer than any test here takes: `Pieces` never waits.
+    const PATIENCE: Duration = Duration::from_secs(5);
+
     fn conn(data: &[u8], piece: usize) -> Buffered<Pieces> {
         Buffered::new(Pieces {
             data: data.to_vec(),
@@ -935,7 +994,7 @@ mod tests {
     }
 
     fn body_of(wire: &[u8], framing: Framing, piece: usize, read: usize) -> io::Result<Vec<u8>> {
-        let mut body = Body::new(conn(wire, piece), framing);
+        let mut body = Body::new(conn(wire, piece), framing, PATIENCE);
         let mut out = Vec::new();
         let mut buf = vec![0u8; read];
         loop {
@@ -998,7 +1057,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut c = conn(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", 64);
         let head = read_head(&mut c, 1024, deadline).unwrap();
-        let mut body = Body::new(c, framing_of(&head).unwrap());
+        let mut body = Body::new(c, framing_of(&head).unwrap(), PATIENCE);
         let mut out = Vec::new();
         body.read_to_end(&mut out).unwrap();
         assert_eq!(out, b"hello");
@@ -1150,6 +1209,7 @@ mod tests {
         let mut body = Body::new(
             conn(b"3\r\n#EX\r\n4\r\nTM3U\r\n2\r\n\nx\r\n0\r\n\r\n", 2),
             Framing::Chunked(Chunk::Size),
+            PATIENCE,
         );
         assert_eq!(body.peek(7).unwrap(), b"#EXTM3U");
         assert_eq!(body.peek(3).unwrap(), b"#EX");
@@ -1157,7 +1217,7 @@ mod tests {
         let mut rest = Vec::new();
         body.read_to_end(&mut rest).unwrap();
         assert_eq!(rest, b"M3U\nx");
-        let mut short = Body::new(conn(b"ab", 2), Framing::UntilClose);
+        let mut short = Body::new(conn(b"ab", 2), Framing::UntilClose, PATIENCE);
         assert_eq!(short.peek(7).unwrap(), b"ab");
         assert_eq!(
             short.skip(3).unwrap_err().kind(),
@@ -1198,7 +1258,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut conn = conn(wire, 64);
         let head = read_head(&mut conn, 1024, deadline)?;
-        let mut body = Body::new(conn, framing_of(&head)?);
+        let mut body = Body::new(conn, framing_of(&head)?, PATIENCE);
         let mut out = Vec::new();
         body.read_to_end(&mut out)?;
         Ok(out)
