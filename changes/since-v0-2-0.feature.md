@@ -1,6 +1,0 @@
-- A ringing alarm can be snoozed, for 9 minutes by default: `alarm_snooze` on the control plane, and a Snooze button in the app.
-- `chorusctl` has an `alarms` noun that lists, sets, stops, snoozes and deletes alarms.
-- The server images carry `chorusctl`, pointed at their own control port.
-- An OpenHome source shows the label given to its input.
-- New ESP32-S3 board profiles for the two-way speaker and for the subwoofer on a PCM5102A line DAC; neither has run on a board.
-- A release attaches the source of every Debian package in the `chorus-soloist` image.

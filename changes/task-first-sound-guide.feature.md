@@ -1,1 +1,0 @@
-- The release carries firmware for the first prototype speaker (an ESP32-S3-DevKitC-1, a Louder Raspberry Hat Plus and a W5500 module), and a guide from the parts to the first sound.

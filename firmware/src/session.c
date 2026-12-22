@@ -51,7 +51,7 @@
  * (firmware/config/endpoint.conf); the buffer is the playout path's jitter
  * buffer (chorus/playout.h) and, like the intrinsic latency, ASSUMED until the
  * output stage is measured on a bench. */
-#define CHORUS_SESSION_SOFTWARE "chorus-endpoint 0.2.0"
+#define CHORUS_SESSION_SOFTWARE "chorus-endpoint 0.3.0"
 #define CHORUS_SESSION_BUFFER_MS CHORUS_PLAYOUT_BUFFER_MS
 #define CHORUS_SESSION_INTRINSIC_LATENCY_NS 0u
 

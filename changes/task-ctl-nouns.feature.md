@@ -1,5 +1,0 @@
-- `chorusctl sound` shows and sets a room's bass, treble, loudness, night mode, speech enhancement, TV upmix, sub and A/V trim.
-- `chorusctl bonds` lists, sets and clears a room's bonded set.
-- `chorusctl sleep` lists, sets and cancels sleep timers.
-- `chorusctl quiet` lists, sets and clears a room's quiet hours, and switches them off and on.
-- `chorusctl announcements` plays a clip in a room or a group and lists how the last ones ended.
