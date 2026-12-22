@@ -155,6 +155,28 @@ The gate's own before and after are in the pull request that adds this record.
   not flag the misspelt directive `tools/endpoint-package.sh` plants to prove the check works.
   Not trivial; it matters only if CI's triggers come back.
 
+## Note, 2026-12-21: a pull request's tests are split over three runners
+
+The `wall-clock` group (decision 2) had grown to 78 tests that run one at a time for 422 to
+432 s, which was the whole of the test step on a pull request that touches `chorus-server` and on
+the nightly (runs 50850323379, 50853838295 and 50854965353, from their `gate-logs`). `ci.yml` now
+runs the changed-only gate as three parts, each on a runner of its own: `CHORUS_TEST_PART=K/3`
+gives part K the K-th slice of the selected tests (`cargo nextest run --partition slice:K/3`), and
+part 1 runs every other step as well. nextest cuts the slices from the one list, so each test is
+in exactly one.
+
+- The group's rule holds: in each part its tests still run one at a time, and no two of them
+  share a host.
+- Every test runs as often as before, and with `fail-fast: false` a red run still names each
+  failing test in each part.
+- Only a change that selects `chorus-server` is split. For any other, and on a pull request
+  labelled `full-gate`, parts 2 and 3 run no test. The nightly full gate is not split.
+- Whether parts 2 and 3 are needed at all is asked of `tools/changed.sh --rust`, the mapping the
+  gate itself uses. The first version matched paths in `ci.yml`, and review found it missed
+  `deploy/endpoint/client.conf`: part 1 would have run its slice and nobody the other two.
+- The run prints each part's test count (`gate: tests: Summary`). `tools/gate-targets-test.sh`,
+  which the nightly runs in `make verify`, holds the parts to 1 to N.
+
 ## Shortening the wall-clock chain (2026-12-21)
 
 The chain is as long as the whole test step: 432.3 s of 432.308 s in run 50853838295, 422.4 s of
