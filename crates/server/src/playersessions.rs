@@ -641,3 +641,270 @@ impl PlayerSessions {
         let _ = self.state.set_now_playing(&group, Some(record));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use chorus_control::zones::{Zone, Zones};
+    use chorus_decode::{Codec, Format, Tags};
+
+    use crate::targets::specs_of;
+
+    /// Three rooms and two players whose threads never run: what a player
+    /// says happened is a report the test makes.
+    struct Rig {
+        state: Arc<ControlState>,
+        sessions: PlayerSessions,
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            let mut zones = Zones::new("127.0.0.1:4010");
+            for room in ["kitchen", "study", "den"] {
+                zones.add(Zone::new(room)).unwrap();
+            }
+            let state = Arc::new(ControlState::new(zones, None));
+            state.set_players(2);
+            let (players, _) = Players::new(2, chorus_fetch::Policy::default());
+            let sessions =
+                PlayerSessions::new(Arc::clone(&state), Arc::new(players), Box::new(|_| {}));
+            Rig { state, sessions }
+        }
+
+        fn apply(&self, command: &str) {
+            self.state.apply(command).unwrap();
+        }
+
+        /// What `room` plays now, as the state every subscriber is sent
+        /// says it.
+        fn plays(&self, room: &str) -> String {
+            let (_, specs) = specs_of(&self.state.encoded_state()).unwrap();
+            let key = format!("room:{room}");
+            specs.into_iter().find(|s| s.key == key).unwrap().source
+        }
+
+        /// The title `group`'s now-playing record shows.
+        fn title(&self, group: &str) -> Option<String> {
+            self.state.now_playing(group).and_then(|n| n.title)
+        }
+
+        fn report(&self, epoch: u64, event: Event) {
+            self.sessions.on_report(&PlayerReport {
+                player: 0,
+                epoch,
+                event,
+            });
+        }
+
+        /// A held play of `request`, whose caller makes the target's group
+        /// play the player as the schedule runtime does.
+        fn hold(&self, request: &PlayRequest) -> usize {
+            self.sessions
+                .play_held(request, &mut |source| {
+                    self.apply(&format!(
+                        r#"{{"v":2,"t":"take","target":"{}","source":"{}"}}"#,
+                        request.target, source
+                    ));
+                    Ok(())
+                })
+                .unwrap()
+        }
+    }
+
+    fn request(owner: &str, target: &str, epoch: u64) -> PlayRequest {
+        PlayRequest {
+            owner: owner.to_string(),
+            target: target.to_string(),
+            uri: "http://media.invalid/track".to_string(),
+            mime: None,
+            via: "upnp".to_string(),
+            epoch,
+            metadata: Metadata::default(),
+            origins: Vec::new(),
+        }
+    }
+
+    fn media(title: &str) -> MediaInfo {
+        MediaInfo {
+            uri: "http://media.invalid/track".to_string(),
+            duration_ms: Some(1_000),
+            seekable: true,
+            format: Format {
+                codec: Codec::Flac,
+                rate: 48_000,
+                channels: 2,
+                bits: Some(16),
+                frames: Some(48_000),
+            },
+            tags: Tags {
+                title: Some(title.to_string()),
+                ..Tags::default()
+            },
+            station: None,
+        }
+    }
+
+    const ENDED: Event = Event::Ended { played_ms: 1_000 };
+
+    #[test]
+    fn a_refused_play_leaves_what_its_owner_already_plays_alone() {
+        let rig = Rig::new();
+        rig.sessions.play(&request("cast", "kitchen", 1)).unwrap();
+        rig.sessions
+            .play(&request("cast", "attic", 2))
+            .expect_err("there is no attic");
+        assert!(rig.sessions.in_session("cast"));
+        assert_eq!(rig.plays("kitchen"), "player:p0");
+    }
+
+    #[test]
+    fn a_late_end_of_an_owners_last_play_does_not_end_its_next() {
+        let rig = Rig::new();
+        assert_eq!(rig.sessions.play(&request("cast", "kitchen", 1)), Ok(0));
+        assert_eq!(rig.sessions.play(&request("cast", "kitchen", 2)), Ok(0));
+        rig.report(1, ENDED);
+        assert!(rig.sessions.in_session("cast"));
+        assert_eq!(rig.plays("kitchen"), "player:p0");
+        rig.report(2, ENDED);
+        assert_eq!(rig.plays("kitchen"), "none");
+    }
+
+    #[test]
+    fn ending_a_session_leaves_a_room_that_has_moved_on_playing() {
+        type End = fn(&PlayerSessions) -> bool;
+        let ends: [(&str, End); 2] = [
+            ("stop", |s| s.stop("cast")),
+            ("suspend", |s| s.suspend("cast")),
+        ];
+        for (name, end) in ends {
+            let rig = Rig::new();
+            rig.sessions.play(&request("cast", "kitchen", 1)).unwrap();
+            rig.apply(r#"{"v":2,"t":"take","target":"kitchen","source":"stream"}"#);
+            assert!(end(&rig.sessions), "{name}");
+            assert_eq!(rig.plays("kitchen"), "stream", "{name}");
+        }
+    }
+
+    #[test]
+    fn a_session_follows_its_player_when_another_room_joins() {
+        let rig = Rig::new();
+        rig.sessions.play(&request("cast", "kitchen", 1)).unwrap();
+        rig.apply(r#"{"v":2,"t":"join","zone":"study","target":"kitchen"}"#);
+        rig.sessions.reconcile();
+        assert!(rig.sessions.in_session("cast"), "the group still plays it");
+        rig.report(1, Event::Opened(media("Duet")));
+        let group = rig.state.player_group("p0").unwrap();
+        assert_ne!(group, "kitchen", "the two rooms are a group of their own");
+        assert_eq!(rig.title(&group).as_deref(), Some("Duet"));
+        rig.report(1, ENDED);
+        assert_eq!(
+            (rig.plays("kitchen"), rig.plays("study")),
+            ("none".to_string(), "none".to_string())
+        );
+    }
+
+    #[test]
+    fn a_held_session_that_fails_says_so_once_and_leaves_the_group_to_its_caller() {
+        let rig = Rig::new();
+        let woken = rig.state.take_conductor_wake().unwrap();
+        assert_eq!(rig.hold(&request("alarm:a", "kitchen", 1)), 0);
+        while woken.try_recv().is_ok() {}
+        rig.report(
+            1,
+            Event::Failed {
+                reason: "http status 404".to_string(),
+            },
+        );
+        assert_eq!(rig.plays("kitchen"), "player:p0", "the caller's to change");
+        assert_eq!(rig.sessions.player_of("alarm:a"), None);
+        assert!(woken.try_recv().is_ok(), "the caller is woken to act on it");
+        assert_eq!(
+            rig.sessions.take_ended(),
+            [Ended {
+                owner: "alarm:a".to_string(),
+                failure: Some("http status 404".to_string()),
+            }]
+        );
+        assert!(rig.sessions.take_ended().is_empty());
+    }
+
+    /// An end reported here would ring the alarm's fallback chime over what
+    /// the person chose.
+    #[test]
+    fn a_held_session_whose_room_was_given_something_else_is_released_and_not_reported_ended() {
+        let rig = Rig::new();
+        rig.hold(&request("alarm:a", "kitchen", 1));
+        rig.apply(r#"{"v":2,"t":"take","target":"kitchen","source":"stream"}"#);
+        rig.sessions.reconcile();
+        assert_eq!(rig.sessions.player_of("alarm:a"), None);
+        assert!(!rig.sessions.any_held());
+        assert!(rig.sessions.take_ended().is_empty());
+        assert_eq!(rig.plays("kitchen"), "stream");
+    }
+
+    #[test]
+    fn a_clip_mixed_over_a_room_lives_until_its_end_though_no_group_plays_it() {
+        let rig = Rig::new();
+        let before = rig.state.encoded_state();
+        rig.sessions
+            .play_over(&request("announce:1", "kitchen", 1), &mut |_| Ok(()))
+            .unwrap();
+        rig.report(1, Event::Started);
+        rig.sessions.reconcile();
+        assert!(rig.sessions.in_session("announce:1"));
+        assert_eq!(rig.state.encoded_state(), before, "no room shows it");
+        rig.report(1, ENDED);
+        assert_eq!(
+            rig.sessions.take_ended(),
+            [Ended {
+                owner: "announce:1".to_string(),
+                failure: None,
+            }]
+        );
+        assert_eq!(rig.sessions.player_of("announce:1"), None);
+    }
+
+    #[test]
+    fn a_renderers_late_report_does_not_end_the_held_play_that_followed_it() {
+        let rig = Rig::new();
+        let first = rig.sessions.held_epoch();
+        rig.hold(&request("alarm:a", "kitchen", first));
+        // The largest epoch a renderer tags its actions with
+        // (`crate::upnp`: a 31-bit base above a 32-bit count).
+        rig.report((0x7fff_ffff << 32) | 0xffff_ffff, ENDED);
+        assert!(rig.sessions.in_session("alarm:a"));
+        assert!(
+            rig.sessions.held_epoch() > first,
+            "nor one held play's the next"
+        );
+    }
+
+    #[test]
+    fn a_track_that_follows_gaplessly_is_not_shown_under_the_last_ones_name() {
+        let rig = Rig::new();
+        let mut first = request("cast", "kitchen", 1);
+        first.metadata.title = Some("First, as the caller names it".to_string());
+        rig.sessions.play(&first).unwrap();
+        rig.report(1, Event::Title("First, as the stream names it".to_string()));
+        rig.report(1, Event::Boundary(media("Second")));
+        assert_eq!(rig.title("kitchen").as_deref(), Some("Second"));
+    }
+
+    #[test]
+    fn a_next_track_that_fails_or_a_refused_seek_does_not_end_what_plays() {
+        let rig = Rig::new();
+        rig.sessions.play(&request("cast", "kitchen", 1)).unwrap();
+        let reason = "http status 404".to_string();
+        rig.report(
+            1,
+            Event::NextFailed {
+                reason: reason.clone(),
+            },
+        );
+        rig.report(1, Event::SeekRefused { reason });
+        assert!(rig.sessions.in_session("cast"));
+        assert_eq!(rig.plays("kitchen"), "player:p0");
+        assert_eq!(rig.sessions.last_failure(0), None);
+    }
+}
