@@ -428,6 +428,13 @@ marks, under the lock that orders attaching against the end, every client that
 was there when a stream ended. An arrival starts a stream if its client is still
 attached and not marked (`next_listener` in `crates/server/src/stream.rs`).
 
+Note, 2026-12-22: the mark is now "was handed a chunk", not "was there at an
+end". A client that attached between the last chunk and `stream_end`, or while a
+source with no whole frame ended, had been marked although it heard nothing. It
+is no longer marked, and it is not sent that `stream_end`, on which the Linux
+client would leave. An arrival is still taken only once, so an empty source is
+opened at most once for each client that arrives, and never in a loop.
+
 **One timeline for the process, not one per stream.** The old server built a
 fresh `MonotonicTimeline` for each connection, which cost nothing when a
 connection and a stream were the same thing. They are not any more: clients stay

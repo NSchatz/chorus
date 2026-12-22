@@ -1,0 +1,1 @@
+- A speaker that connects in the last instant of a stream, too late to hear any of it, plays the next one. Before, it could stay connected and silent until another speaker joined.

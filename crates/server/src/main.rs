@@ -529,10 +529,6 @@ fn main() -> ExitCode {
                     move || keep.load(Ordering::SeqCst)
                 };
                 let served = serve_stream(params, timeline, &mut read, &mut sink, &go);
-                // A clean end marked who was there for it as it was sent.
-                if matches!(&served, Ok(report) if !report.ended_cleanly) {
-                    fanout.end_unannounced();
-                }
                 if outcomes.send(served).is_err() {
                     return;
                 }
