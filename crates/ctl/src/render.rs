@@ -336,6 +336,49 @@ fn soloist(state: &Value) -> String {
     text
 }
 
+fn alarms(state: &Value) -> String {
+    let alarms = items(state, "alarms");
+    if alarms.is_empty() {
+        return "no alarms\n".to_string();
+    }
+    let rows: Vec<Vec<String>> = alarms
+        .iter()
+        .map(|a| {
+            let days = match a.get("days") {
+                Some(Value::Arr(days)) if days.is_empty() => "once".to_string(),
+                Some(Value::Arr(days)) if days.len() == 7 => "daily".to_string(),
+                _ => cell(a, "days"),
+            };
+            let yes = |key: &str| a.get(key).and_then(Value::as_bool) == Some(true);
+            // A snoozed alarm is not ringing; a one-shot one that rang is off
+            // while its snooze still counts down, so the snooze comes first.
+            let snoozed = a
+                .get("snoozed_s")
+                .and_then(Value::as_num)
+                .and_then(|s| s.parse::<u64>().ok());
+            let now = match snoozed {
+                _ if yes("ringing") => "ringing".to_string(),
+                Some(s) => format!("snoozed {} min", s.div_ceil(60)),
+                None if yes("enabled") => "on".to_string(),
+                None => "off".to_string(),
+            };
+            vec![
+                cell(a, "alarm"),
+                now,
+                cell(a, "time"),
+                days,
+                cell(a, "target"),
+                cell(a, "source"),
+                cell(a, "volume"),
+            ]
+        })
+        .collect();
+    table(
+        &["ALARM", "NOW", "TIME", "DAYS", "TARGET", "SOURCE", "VOLUME"],
+        &rows,
+    )
+}
+
 fn sources(state: &Value) -> String {
     let stored = items(state, "stored_sources");
     if stored.is_empty() {
@@ -522,6 +565,7 @@ pub fn render(state: &Value, view: &View, as_json: bool) -> Result<String, Strin
         }
         View::Inputs => either(array(items(state, "inputs")), inputs(state)),
         View::InputLabels => either(array(items(state, "input_labels")), input_labels(state)),
+        View::Alarms => either(array(items(state, "alarms")), alarms(state)),
         View::Sources => either(array(items(state, "stored_sources")), sources(state)),
         View::Endpoints => either(
             object(vec![
@@ -587,6 +631,28 @@ mod tests {
         assert_eq!(
             text,
             "A              LONGER\none            x\na-longer-cell  -\n"
+        );
+    }
+
+    #[test]
+    fn an_alarm_says_whether_it_rings_snoozes_is_on_or_is_off() {
+        let state = json::parse(
+            r#"{"alarms":[
+{"alarm":"a","target":"bedroom","time":"06:45","days":[],"source":"chime:bell","volume":0.300,"enabled":false,"ringing":false,"snoozed_s":241},
+{"alarm":"b","target":"bedroom","time":"07:00","days":["mon","tue","wed","thu","fri","sat","sun"],"source":"stream","volume":0.300,"enabled":true,"ringing":false},
+{"alarm":"c","target":"kitchen","time":"07:30","days":["sat","sun"],"source":"stream","volume":0.200,"enabled":false,"ringing":false},
+{"alarm":"d","target":"kitchen","time":"08:00","days":["sat"],"source":"stream","volume":0.200,"enabled":true,"ringing":true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            alarms(&state),
+            "\
+ALARM  NOW            TIME   DAYS     TARGET   SOURCE      VOLUME
+a      snoozed 5 min  06:45  once     bedroom  chime:bell  0.300
+b      on             07:00  daily    bedroom  stream      0.300
+c      off            07:30  sat,sun  kitchen  stream      0.200
+d      ringing        08:00  sat      kitchen  stream      0.200
+"
         );
     }
 

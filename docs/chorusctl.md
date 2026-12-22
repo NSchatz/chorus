@@ -95,6 +95,13 @@ inputs: the line inputs endpoints offer
   label <input> <role> <name>  name an input and say what is wired to it: line-in or streamer
   unlabel <input>              remove an input's label
 
+alarms: the alarms: set, stop, snooze and delete them
+  list                                                                                                 every alarm: when, where, what it plays, and if it rings or snoozes
+  set <id> <target> <time> <days> <source> <volume> [--ramp <seconds>] [--duration <minutes>] [--off]  make an alarm, or replace the one with this id
+  stop <id>                                                                                            stop an alarm that is ringing, and clear its snooze
+  snooze <id> [<minutes>]                                                                              snooze a ringing alarm, 1 to 1440 minutes; default 9
+  delete <id>                                                                                          delete an alarm
+
 sources: the stored sources an alarm can play (stored:<id>)
   list                              every stored source: kind, name, value
   store <id> <kind> <name> <value>  store a stream URL (kind url) or a Spotify URI (kind spotify)
@@ -132,6 +139,9 @@ flags:
   --none                endpoints room: take the speaker out of every room
   --all                 updates install: every present speaker of the image's board not running it
   --force               updates install: install even the version the speaker already runs
+  --ramp <seconds>      alarms set: seconds from silence to the volume, 0 to 600; default 30
+  --duration <minutes>  alarms set: minutes it plays, 0 to 720, 0 until stopped; default 60
+  --off                 alarms set: keep the alarm but do not let it ring
 
 exit codes:
   0  ok: the command was applied, or the state was read and printed
@@ -216,6 +226,28 @@ A label (goal 17, `docs/inputs.md`) names an input and says what is wired to it.
 `line-in` or `streamer`: a `streamer` is a bought network streamer on that input, which plays
 into its endpoint's room when its signal appears and shows its name as what the room is playing.
 A label is kept whether or not the input is offered now.
+
+### alarms
+
+| Command | Sends | `--json` prints |
+|---|---|---|
+| `alarms list` | (reads) | the state's `alarms` array (empty when none) |
+| `alarms set <id> <target> <time> <days> <source> <volume> [--ramp <seconds>] [--duration <minutes>] [--off]` | `alarm_set` | the state message |
+| `alarms stop <id>` | `alarm_stop` | the state message |
+| `alarms snooze <id> [<minutes>]` | `alarm_snooze` | the state message |
+| `alarms delete <id>` | `alarm_delete` | the state message |
+
+`alarms set` makes an alarm or replaces the whole of the one with that id: what the line does not
+say is the default, not what the alarm had. The target is a room or a saved group, the time is
+`HH:MM` on the server's clock, and the days are names in week order (`mon,wed,fri`), `daily`, or
+`once` for the next time it is that time. The source is `stream`, `chime:<name>`,
+`line-in:<endpoint>/<input>`, `player:<id>` or `stored:<id>` (`sources`, below). The defaults are
+the app's: `--ramp 30`, `--duration 60`. `--duration 0` plays until stopped, and `--off` keeps the
+alarm without letting it ring.
+
+`alarms snooze` with no minutes leaves the length to the server, 9 minutes (ADR 0281). Stopping or
+snoozing an alarm that is not ringing is not an error; the list printed says what each alarm is
+doing now: `ringing`, `snoozed 5 min` (the minutes left, rounded up), `on` or `off`.
 
 ### sources
 

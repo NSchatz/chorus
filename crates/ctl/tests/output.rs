@@ -179,6 +179,23 @@ fn inputs_list_from_the_rich_state() {
 }
 
 #[test]
+fn alarms_list_from_the_rich_state() {
+    assert_eq!(
+        printed("v2/state-rich", &["alarms", "list"]),
+        "\
+ALARM  NOW      TIME   DAYS                 TARGET   SOURCE      VOLUME
+wake   ringing  06:45  mon,tue,wed,thu,fri  bedroom  chime:bell  0.300
+"
+    );
+    let json = cut_out_of("v2/state-rich", &["alarms", "list"]);
+    assert!(json.starts_with(r#"[{"alarm":"wake","#), "{}", json);
+    assert_eq!(
+        printed("v2/state-empty", &["alarms", "list"]),
+        "no alarms\n"
+    );
+}
+
+#[test]
 fn endpoints_list_and_show_from_the_speakers_state() {
     assert_eq!(
         printed("v2/state-speakers", &["endpoints", "list"]),

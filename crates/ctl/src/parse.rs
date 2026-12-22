@@ -12,7 +12,8 @@
 use std::time::Duration;
 
 use chorus_control::rooms::{
-    InputId, InputLabel, InputRole, PlaybackAction, Source, StoredKind, StoredSource,
+    Alarm, ClockTime, Days, InputId, InputLabel, InputRole, PlaybackAction, Source, StoredKind,
+    StoredSource, ALARM_SOURCE_SPELLINGS, MAX_DURATION_MIN, MAX_RAMP_S, MAX_SNOOZE_MIN,
 };
 use chorus_control::{Command, Volume};
 
@@ -44,6 +45,8 @@ pub enum View {
     Inputs,
     /// The labelled inputs.
     InputLabels,
+    /// The alarms.
+    Alarms,
     /// The stored sources.
     Sources,
     /// The speakers and the endpoints.
@@ -99,6 +102,13 @@ pub struct Usage {
 fn usage(detail: String, hint: String) -> Usage {
     Usage { detail, hint }
 }
+
+/// `alarms set` without `--ramp`: the app's draft and the schedule library's
+/// `DEFAULT_ALARM_RAMP_S`.
+const DEFAULT_RAMP_S: u32 = 30;
+
+/// `alarms set` without `--duration`: the app's draft.
+const DEFAULT_DURATION_MIN: u32 = 60;
 
 type Given = Vec<(&'static Flag, Option<String>)>;
 
@@ -233,6 +243,35 @@ fn step(text: &str, line: &str) -> Result<i32, Usage> {
             line.to_string(),
         )),
     }
+}
+
+/// Whole `what`, `min` to `max`.
+fn whole(what: &str, text: &str, min: u32, max: u32, line: &str) -> Result<u32, Usage> {
+    match text.parse::<u32>() {
+        Ok(n) if (min..=max).contains(&n) => Ok(n),
+        _ => Err(usage(
+            format!("'{}' is not whole {}, {} to {}", text, what, min, max),
+            line.to_string(),
+        )),
+    }
+}
+
+/// An alarm's days: `once`, `daily`, or day names in week order.
+fn days(text: &str, line: &str) -> Result<Days, Usage> {
+    let named = match text {
+        "once" => return Ok(Days::NONE),
+        "daily" => "mon,tue,wed,thu,fri,sat,sun",
+        named => named,
+    };
+    Days::from_names(named.split(',')).map_err(|problem| {
+        usage(
+            format!(
+                "{}; days are once, daily, or names in week order, for example mon,wed,fri",
+                problem
+            ),
+            line.to_string(),
+        )
+    })
 }
 
 /// Exactly `N` operands, or a usage error that says what the verb takes.
@@ -426,6 +465,78 @@ fn build(
                 Command::InputLabel(InputLabel { input, name, role }),
                 View::InputLabels,
             )
+        }
+        ("alarms", "list") => exactly::<0>(operands, line).map(|_| Action::Read(View::Alarms)),
+        ("alarms", "set") => {
+            let [id, target, time, on, source, level] = exactly(operands, line)?;
+            let time = ClockTime::parse(&time).ok_or_else(|| {
+                usage(
+                    format!(
+                        "'{}' is not a time: it is HH:MM, 00:00 to 23:59, for example 06:45",
+                        time
+                    ),
+                    line.to_string(),
+                )
+            })?;
+            let source = Source::parse(&source).ok_or_else(|| {
+                usage(
+                    format!(
+                        "'{}' is not an alarm's source: it is {}",
+                        source, ALARM_SOURCE_SPELLINGS
+                    ),
+                    line.to_string(),
+                )
+            })?;
+            let mut length =
+                |flag: &str, what: &str, max: u32, default: u32| match take(given, flag) {
+                    Some(text) => whole(what, &text.unwrap_or_default(), 0, max, line),
+                    None => Ok(default),
+                };
+            let ramp_s = length("--ramp", "seconds", MAX_RAMP_S, DEFAULT_RAMP_S)?;
+            let duration_min = length(
+                "--duration",
+                "minutes",
+                MAX_DURATION_MIN,
+                DEFAULT_DURATION_MIN,
+            )?;
+            send(
+                Command::AlarmSet(Alarm {
+                    id,
+                    target,
+                    time,
+                    days: days(&on, line)?,
+                    source,
+                    volume: volume("volume", &level, line)?,
+                    ramp_s,
+                    duration_min,
+                    enabled: take(given, "--off").is_none(),
+                }),
+                View::Alarms,
+            )
+        }
+        ("alarms", "stop") => {
+            let [alarm] = exactly(operands, line)?;
+            send(Command::AlarmStop { alarm }, View::Alarms)
+        }
+        ("alarms", "snooze") => {
+            let (alarm, minutes) = match operands {
+                [alarm] => (alarm.clone(), None),
+                [alarm, minutes] => (
+                    alarm.clone(),
+                    Some(whole("minutes", minutes, 1, MAX_SNOOZE_MIN, line)?),
+                ),
+                _ => {
+                    return Err(usage(
+                        "a snooze names one alarm, and optionally the minutes".to_string(),
+                        line.to_string(),
+                    ))
+                }
+            };
+            send(Command::AlarmSnooze { alarm, minutes }, View::Alarms)
+        }
+        ("alarms", "delete") => {
+            let [alarm] = exactly(operands, line)?;
+            send(Command::AlarmDelete { alarm }, View::Alarms)
         }
         ("sources", "list") => exactly::<0>(operands, line).map(|_| Action::Read(View::Sources)),
         ("sources", "store") => {
@@ -715,6 +826,18 @@ mod tests {
     }
 
     #[test]
+    fn an_alarm_is_set_with_the_apps_defaults_and_its_days_have_two_short_words() {
+        assert_eq!(
+            sent("alarms set wake bedroom 06:45 once chime:bell 0.3"),
+            r#"{"v":2,"t":"alarm_set","alarm":"wake","target":"bedroom","time":"06:45","days":[],"source":"chime:bell","volume":0.300,"ramp_s":30,"duration_min":60,"enabled":true}"#
+        );
+        assert_eq!(
+            sent("alarms set wake bedroom 06:45 daily chime:bell 0.3 --ramp 0 --duration 0 --off"),
+            r#"{"v":2,"t":"alarm_set","alarm":"wake","target":"bedroom","time":"06:45","days":["mon","tue","wed","thu","fri","sat","sun"],"source":"chime:bell","volume":0.300,"ramp_s":0,"duration_min":0,"enabled":false}"#
+        );
+    }
+
+    #[test]
     fn an_unknown_flag_noun_or_verb_names_the_closest_valid_one() {
         let e = refused("--jsn rooms list");
         assert!(e.detail.contains("unknown flag '--jsn'"), "{:?}", e);
@@ -766,6 +889,24 @@ mod tests {
             "inputs label line-1 streamer Streamer",
             "inputs label endpoint-c/line-1 microphone Mic",
             "inputs unlabel endpoint-c/line-1 now",
+            "alarms list wake",
+            "alarms set wake bedroom 06:45 mon chime:bell",
+            "alarms set wake bedroom 6:45 mon chime:bell 0.3",
+            "alarms set wake bedroom 24:00 mon chime:bell 0.3",
+            "alarms set wake bedroom 06:45 monday chime:bell 0.3",
+            "alarms set wake bedroom 06:45 tue,mon chime:bell 0.3",
+            "alarms set wake bedroom 06:45 mon radio 0.3",
+            "alarms set wake bedroom 06:45 mon chime:bell 1.5",
+            "alarms set wake bedroom 06:45 mon chime:bell 0.3 --ramp 601",
+            "alarms set wake bedroom 06:45 mon chime:bell 0.3 --duration 721",
+            "alarms set wake bedroom 06:45 mon chime:bell 0.3 --duration=-1",
+            "alarms stop",
+            "alarms stop wake --off",
+            "alarms snooze",
+            "alarms snooze wake 0",
+            "alarms snooze wake 1441",
+            "alarms snooze wake soon",
+            "alarms delete wake radio",
             "sources store radio ftp Radio ftp://radio.example/a",
             "sources store radio url Radio file:///etc/passwd",
             "sources store wake spotify Wake https://open.spotify.example/playlist/a",
