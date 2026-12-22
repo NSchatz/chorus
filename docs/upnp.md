@@ -394,8 +394,9 @@ repeat it.
 
 ## What was tested, and what was not
 
-Tested (`crates/server/tests/upnp_control_point.rs`, against the real server
-binary over real sockets on loopback): discovery, descriptions, every action,
+Tested (`crates/server/tests/upnp_control_point.rs` and, for what needs no
+audio, `crates/server/tests/upnp_protocol.rs`, against the real server binary
+over real sockets on loopback): discovery, descriptions, every action,
 eventing, gapless playing on each of the three kinds of renderer (a room's, a
 saved group's and a live group's: the same two tracks, the same assertions on
 the events at the boundary, and a client session capturing in every room, one
