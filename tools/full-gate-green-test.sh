@@ -56,7 +56,7 @@ jobs() {
         {name: "Check out", conclusion: "success"}, {name: "make gate-full", conclusion: c($g)},
         {name: "Emulator soak", conclusion: c($s)}]}]}' > "$API/jobs-$1.json"
 }
-# expect <case> <0|1> <text> [<commit>]
+# expect <case> <0|1|3> <text> [<commit>]
 expect() {
     local got=0
     PATH="$T/bin:$PATH" GH_REPO=o/r bash tools/full-gate-green.sh "${4-$SHA}" > "$T/out" 2>&1 || got=$?
@@ -81,20 +81,20 @@ jobs 10 success skipped
 expect green_by_hand_passes 0 "green on $SHA (run 10)"
 
 api
-expect no_run_refuses 1 "no full-gate run found for $SHA"
+expect no_run_refuses 3 "no full-gate run found for $SHA"
 
 api "10 completed success $D1 schedule $OTHER"
 jobs 10 success skipped
-expect another_commits_run_refuses 1 "no full-gate run found"
+expect another_commits_run_refuses 3 "no full-gate run found"
 
 api "10 completed success $D1 pull_request $SHA"
 jobs 10 success skipped
-expect another_event_refuses 1 "no full-gate run found"
+expect another_event_refuses 3 "no full-gate run found"
 
 for status in queued in_progress waiting; do
     api "11 $status null $D2 workflow_dispatch $SHA" "10 completed success $D1 schedule $SHA"
     jobs 10 success skipped
-    expect "${status}_refuses_beside_a_green_run" 1 "in progress ($status, run 11)"
+    expect "${status}_refuses_beside_a_green_run" 3 "in progress ($status, run 11)"
 done
 
 for conclusion in failure cancelled timed_out; do
@@ -119,7 +119,7 @@ expect green_after_red_passes 0 "(run 11)"
 
 api "10 completed success $D1 workflow_dispatch $SHA"
 jobs 10 skipped success
-expect only_a_soak_refuses 1 "only emulator soaks"
+expect only_a_soak_refuses 3 "only emulator soaks"
 
 api "10 completed success $D1 schedule $SHA" "11 completed success $D2 workflow_dispatch $SHA"
 jobs 10 success skipped

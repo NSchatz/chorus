@@ -301,10 +301,10 @@ mkdir -p "$T/tree/tools"
 cp tools/release.sh "$T/tree/tools/"
 cp Makefile "$T/tree/"
 echo 'version = "1.2.3"' > "$T/tree/Cargo.toml"
-# release_in <VAR=value>...: make release there, with only these ESP-IDF variables set.
+# release_in <VAR=value>...: make release-dry there, with only these ESP-IDF variables set.
 release_in() {
     env -u IDF_PATH -u CHORUS_IDF_ENV -u MAKEFLAGS -u MAKELEVEL GIT_CEILING_DIRECTORIES="$T" "$@" \
-        make -s -C "$T/tree" -o tools-executable release VERSION=1.2.3
+        make -s -C "$T/tree" -o tools-executable release-dry VERSION=1.2.3
 }
 
 n=release_refuses_without_an_idf_environment

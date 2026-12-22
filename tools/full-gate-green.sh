@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Did the full gate pass on this exact commit? release.yml asks before it builds a release
-# (docs/release.md, "Which run counts"; ADR 0235's note of 2026-12-21). Exit 0 only for yes.
+# (docs/release.md, "Which run counts"; ADR 0235's note of 2026-12-21). Exit 0 only for yes; 3 when no run
+# has answered yet (none was started, or one is in progress), 1 for every other no.
 #
 #   GH_REPO=<owner>/<repo> bash tools/full-gate-green.sh <40-hex commit>
 #
@@ -18,6 +19,11 @@ refuse() {
     echo "full-gate: REFUSED: $*" >&2
     exit 1
 }
+# Nothing red, only no answer yet.
+not_yet() {
+    echo "full-gate: REFUSED: $*" >&2
+    exit 3
+}
 sha="${1:-}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || refuse "'$sha' is not a full commit SHA"
 repo="${GH_REPO:?full-gate: GH_REPO=<owner>/<repo> is not set}"
@@ -32,10 +38,10 @@ list="$(jq -er --arg sha "$sha" '
     | sort_by(.run_started_at) | reverse
     | map("\(.id) \(.status) \(.conclusion)") | join("\n")' <<< "$runs")" ||
     refuse "GitHub's list of the full-gate runs of $sha does not read"
-[ -n "$list" ] || refuse "no full-gate run found for $sha; $how"
+[ -n "$list" ] || not_yet "no full-gate run found for $sha; $how"
 
 while read -r id status _; do
-    [ "$status" = completed ] || refuse "a full-gate run of $sha is in progress ($status, run $id); wait for it"
+    [ "$status" = completed ] || not_yet "a full-gate run of $sha is in progress ($status, run $id); wait for it"
 done <<< "$list"
 
 while read -r id _ conclusion; do
@@ -59,4 +65,4 @@ while read -r id _ conclusion; do
     echo "full-gate: green on $sha (run $id)"
     exit 0
 done <<< "$list"
-refuse "no full-gate run found for $sha, only emulator soaks; $how"
+not_yet "no full-gate run found for $sha, only emulator soaks; $how"

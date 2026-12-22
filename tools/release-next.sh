@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+# `make release`: the next unfinished step of a release, and `make release-status`: where it
+# stands (docs/release.md, "Cutting one"; ADR 0235's second note of 2026-12-21).
+#
+#   bash tools/release-next.sh [<x.y.z>]    a version is only ever needed for 1.0.0
+#   bash tools/release-next.sh --status
+#
+# It keeps no state: each run reads origin and GitHub again, so it is safe to run at any point,
+# from any checkout. The version is the first heading of CHANGELOG.md on origin's main.
+#
+#   that version has no tag       its release pull request is merged: check that the full gate is
+#                                 green on that pull request's commit, tag that commit (not main's
+#                                 tip), push the tag
+#   it is tagged, not released    follow release.yml's run on the tag, which builds and publishes;
+#                                 re-run its failed jobs when it had already failed
+#   it is released                with fragments waiting, write CHANGELOG.md and the version files
+#                                 on a branch release/v<x.y.z> and open the pull request; with
+#                                 none, check the release from outside (tools/release-verify.sh)
+#
+# Exit 0 done or nothing to do, 1 a step failed, 3 waiting (for the pull request, for the full
+# gate, for a run). `--status` writes nothing, exits 0 when no release is under way, 3 when one
+# is unfinished, 1 when it cannot tell. make turns any of those but 0 into its own exit 2, after
+# printing "Error 3" or "Error 1".
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export GH_REPO="${GH_REPO:-NSchatz/chorus}"
+poll="${CHORUS_RELEASE_POLL_SECONDS:-30}"
+polls="${CHORUS_RELEASE_POLLS:-240}"
+
+failed() {
+    echo "release: FAILED: $*" >&2
+    exit 1
+}
+waiting() {
+    echo "release: WAITING: $*"
+    exit 3
+}
+
+status=0
+asked=""
+case "${1:-}" in
+    --status) status=1 ;;
+    *) asked="${1:-}" ;;
+esac
+
+# --- what origin and GitHub have ---------------------------------------------
+
+git fetch -q origin +refs/heads/main:refs/remotes/origin/main || failed "could not fetch main from origin"
+tags="$(git ls-remote --tags origin)" || failed "could not read origin's tags"
+if [ "$status" = 0 ]; then
+    [ -z "$(git status --porcelain)" ] || failed "this checkout is not clean; commit or remove what git status shows"
+    git merge-base --is-ancestor HEAD origin/main || failed "this checkout ($(git rev-parse --short HEAD)) is not on origin's main; release from a commit that is"
+fi
+
+work="$(mktemp -d)"
+cleanup() {
+    [ ! -e "$work/tree" ] || git worktree remove --force "$work/tree"
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+# version_at <commit>: the newest version of its CHANGELOG.md, or nothing.
+version_at() {
+    { git show "$1:CHANGELOG.md" 2> /dev/null || true; } | awk '/^## / && !n++' |
+        sed -n -E 's/^## v([0-9]+\.[0-9]+\.[0-9]+) \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$/\1/p'
+}
+ver="$(version_at origin/main)"
+[ -n "$ver" ] || failed "CHANGELOG.md on main does not start with '## vX.Y.Z (YYYY-MM-DD)'"
+newest="$(awk '{print $2}' <<< "$tags" | sed -n -E 's|^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$|\1|p' | sort -V | tail -n 1)"
+[ -z "$newest" ] || [ "$(printf '%s\n' "$ver" "$newest" | sort -V | tail -n 1)" = "$ver" ] ||
+    failed "origin has the tag v$newest, but CHANGELOG.md on main is at v$ver"
+tagged=0
+[ "$newest" != "$ver" ] || tagged=1
+
+# The release pull request's commit on main: the oldest of main's own commits, back from the
+# newest that touched CHANGELOG.md, that has this version on top.
+commit=""
+while read -r c; do
+    [ "$(version_at "$c")" = "$ver" ] || break
+    commit="$c"
+done < <(git log --first-parent --format=%H origin/main -- CHANGELOG.md)
+
+# published, draft or absent
+release_state() {
+    if gh release view "v$ver" --json isDraft > "$work/release.json" 2> "$work/err"; then
+        jq -er 'if .isDraft then "draft" else "published" end' "$work/release.json" || return 1
+    elif grep -q -x 'release not found' "$work/err"; then
+        echo absent
+    else
+        cat "$work/err" >&2
+        return 1
+    fi
+}
+state=absent
+[ "$tagged" = 0 ] || state="$(release_state)" || failed "could not tell whether GitHub has the release v$ver"
+
+# "<id> <status> <conclusion> <attempt>" of the newest run of release.yml on the tag, or nothing.
+latest_run() {
+    gh run list --workflow release.yml --branch "v$ver" --limit 1 \
+        --json databaseId,status,conclusion,attempt > "$work/run.json" &&
+        jq -r '.[] | "\(.databaseId) \(.status) \(if .conclusion == "" then "none" else .conclusion end) \(.attempt)"' "$work/run.json"
+}
+# "<number> <branch> <url>" of the open release pull request, or nothing.
+open_pr() {
+    gh pr list --state open --base main --limit 200 --json number,headRefName,url,isCrossRepository > "$work/prs.json" &&
+        jq -r '[.[] | select((.isCrossRepository | not) and (.headRefName | test("^release/v[0-9]")))][0] // empty
+            | "\(.number) \(.headRefName) \(.url)"' "$work/prs.json"
+}
+fragments() { git ls-tree --name-only origin/main changes/ | grep -c -v -x changes/README.md || true; }
+
+# The tag must be an annotated one on the release commit: anything else was not made here.
+check_tag() {
+    local peeled
+    peeled="$(awk -v r="refs/tags/v$ver^{}" '$2 == r {print $1}' <<< "$tags")"
+    [ -n "$peeled" ] || failed "v$ver on origin is not an annotated tag; a tag is never moved, so release a new version"
+    [ "$peeled" = "$commit" ] ||
+        failed "v$ver on origin is ${peeled:0:12}, not the release commit ${commit:0:12}; a tag is never moved, so release a new version"
+}
+
+# How to run the full gate on the release commit, which main may have left behind.
+gate_how() {
+    if [ "$commit" = "$(git rev-parse origin/main)" ]; then
+        echo "gh workflow run nightly.yml --ref main"
+    else
+        echo "git push origin $commit:refs/heads/gate/v$ver && gh workflow run nightly.yml --ref gate/v$ver (main has moved on; delete that branch afterwards)"
+    fi
+}
+
+# --- where it stands ---------------------------------------------------------
+
+if [ "$status" = 1 ]; then
+    line() { printf '  %-8s %s\n' "$1" "$2"; }
+    unfinished() {
+        echo "release-status: v$ver is UNFINISHED; missing: $1"
+        exit 3
+    }
+    echo "release-status: the newest version is v$ver"
+    line done "release pull request merged: CHANGELOG.md on main"
+    if [ "$state" = published ]; then
+        line done "tag v$ver"
+        line done "GitHub release v$ver (its images were pushed before it; make release-verify VERSION=$ver checks both)"
+        n="$(fragments)"
+        pr="$(open_pr)" || failed "could not list the open pull requests"
+        if [ -n "$pr" ]; then
+            read -r num branch url <<< "$pr"
+            ver="${branch#release/v}"
+            line missing "release pull request of v$ver merged: #$num is open, $url"
+            unfinished "the merge of #$num"
+        fi
+        echo "release-status: no release is under way; $n fragment(s) wait for the next one"
+        exit 0
+    fi
+    if [ "$tagged" = 0 ]; then
+        rc=0
+        bash tools/full-gate-green.sh "$commit" > "$work/gate" 2>&1 || rc=$?
+        if [ "$rc" = 0 ]; then
+            line done "full gate green on ${commit:0:12}"
+            what="the tag v$ver (make release)"
+        else
+            line missing "full gate green on ${commit:0:12}: $(tail -n 1 "$work/gate")"
+            what="a green full gate on $commit"
+        fi
+        line missing "tag v$ver"
+        line missing "release.yml's run on the tag"
+        line missing "GitHub release v$ver"
+        unfinished "$what"
+    fi
+    check_tag
+    line done "tag v$ver on ${commit:0:12}"
+    run="$(latest_run)" || failed "could not read release.yml's runs"
+    read -r id now conclusion _ <<< "$run" || true
+    line missing "release.yml's run on the tag: ${id:-none}${now:+ $now $conclusion}"
+    line missing "GitHub release v$ver ($state)"
+    unfinished "a finished run of release.yml on v$ver (make release follows it)"
+fi
+
+# --- the next step -----------------------------------------------------------
+
+if [ "$state" != published ]; then
+    [ -z "$asked" ] || [ "$asked" = "$ver" ] || failed "v$ver is under way and not finished; VERSION=$asked comes after it"
+fi
+
+if [ "$tagged" = 0 ]; then
+    echo "release: v$ver, merged as $commit"
+    rc=0
+    bash tools/full-gate-green.sh "$commit" || rc=$?
+    [ "$rc" != 3 ] || waiting "for a green full gate on the release commit. If none runs: $(gate_how)"
+    [ "$rc" = 0 ] || failed "the full gate is not green on $commit. If the commit is right, run it again: $(gate_how). If not, fix main and release a new version"
+    if git rev-parse -q --verify "refs/tags/v$ver" > /dev/null; then
+        # Left by a run whose push failed.
+        [ "$(git cat-file -t "v$ver")" = tag ] && [ "$(git rev-parse "v$ver^{commit}")" = "$commit" ] ||
+            failed "this checkout has another v$ver, which origin does not; delete it (git tag -d v$ver) and run again"
+    else
+        git tag -a "v$ver" -m "chorus v$ver" "$commit" || failed "v$ver was not created"
+    fi
+    git push -q origin "refs/tags/v$ver" || failed "the tag v$ver was not pushed; run again"
+    echo "release: pushed the tag v$ver on $commit"
+    tags="$(git ls-remote --tags origin)" || failed "could not read origin's tags; run again"
+    tagged=1
+fi
+
+if [ "$state" != published ]; then
+    check_tag
+    want=0
+    ok=0
+    id=none
+    for ((i = 0; i < polls; i++)); do
+        [ "$i" = 0 ] || sleep "$poll"
+        run="$(latest_run)" || failed "could not read release.yml's runs; run again"
+        if [ -z "$run" ]; then
+            [ "$i" -lt 10 ] || waiting "no run of release.yml has started on v$ver. To start one: gh workflow run release.yml --ref v$ver -f dry-run=false"
+            continue
+        fi
+        read -r id now conclusion attempt <<< "$run"
+        [ "$i" != 0 ] || echo "release: following run $id of release.yml ($now)"
+        # A re-run asked for below may not show yet.
+        [ "$now" = completed ] && [ "$attempt" -ge "$want" ] || continue
+        if [ "$conclusion" = success ]; then
+            ok=1
+            break
+        fi
+        [ "$i" = 0 ] || failed "run $id of release.yml ended as $conclusion (gh run view $id --log-failed). Run make release again to re-run its failed jobs"
+        echo "release: run $id had ended as $conclusion; re-running its failed jobs"
+        gh run rerun "$id" --failed || failed "run $id could not be re-run"
+        want=$((attempt + 1))
+    done
+    [ "$ok" = 1 ] || waiting "run $id of release.yml is still going; run make release again to follow it"
+    state="$(release_state)" || failed "could not tell whether GitHub has the release v$ver"
+    [ "$state" = published ] ||
+        failed "run $id of release.yml is green but the release v$ver is $state (a dry run?). To publish: gh workflow run release.yml --ref v$ver -f dry-run=false"
+    bash tools/release-verify.sh "$ver" || failed "v$ver is published, but does not check out from outside"
+    echo "release: v$ver is done"
+    exit 0
+fi
+
+pr="$(open_pr)" || failed "could not list the open pull requests"
+if [ -n "$pr" ]; then
+    read -r num branch url <<< "$pr"
+    [ -z "$asked" ] || [ "release/v$asked" = "$branch" ] || failed "#$num, $branch, is open; VERSION=$asked is not it"
+    waiting "for the release pull request #$num to merge: $url"
+fi
+if [ "$(fragments)" = 0 ]; then
+    [ -z "$asked" ] || failed "no fragment waits in changes/, so there is nothing to release as $asked"
+    bash tools/release-verify.sh "$ver" || failed "v$ver is published, but does not check out from outside"
+    echo "release: nothing to do: v$ver is released and no fragment waits"
+    exit 0
+fi
+
+git worktree add -q --detach "$work/tree" origin/main
+next="$(bash "$work/tree/tools/changes.sh" next "$ver")" || failed "main's fragments give no version"
+if [ -n "$asked" ] && [ "$asked" != "$next" ]; then
+    [ "$asked" = 1.0.0 ] && [ "${ver%%.*}" = 0 ] ||
+        failed "the fragments make v$next, not VERSION=$asked; only 1.0.0 can be asked for (the build that publishes nothing is make release-dry)"
+    next="$asked"
+fi
+branch="release/v$next"
+heads="$(git ls-remote --heads origin "refs/heads/$branch")" || failed "could not read origin's branches"
+if [ -n "$heads" ]; then
+    # Pushed by a run that could not open the pull request, or whose pull request was closed.
+    git fetch -q origin "refs/heads/$branch" || failed "could not fetch $branch"
+    [ "$(version_at FETCH_HEAD)" = "$next" ] || failed "$branch on origin is not the release of v$next; delete it and run again"
+    echo "release: $branch is on origin already"
+else
+    bash "$work/tree/tools/changes.sh" assemble "$next" "$(date -u +%F)"
+    bash "$work/tree/tools/changes.sh" bump
+    git -C "$work/tree" add -A
+    git -C "$work/tree" commit -q -m "release: v$next" || failed "the release commit was not made"
+    git -C "$work/tree" push -q origin "HEAD:refs/heads/$branch" || failed "$branch was not pushed; run again"
+fi
+url="$(gh pr create --base main --head "$branch" --title "release: v$next" --body "The release of v$next: CHANGELOG.md from the fragments in changes/, and the version files (tools/release-next.sh). Its wording may be edited here. Once it is merged and the full gate is green on its commit, \`make release\` tags that commit (docs/release.md).")" ||
+    failed "$branch is pushed, but its pull request was not opened; run again"
+waiting "opened the release pull request of v$next: $url. Once it is merged, run make release again"

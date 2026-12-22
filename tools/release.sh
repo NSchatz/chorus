@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `make release VERSION=<x.y.z>`: the artifacts of one chorus release, built from
+# `make release-dry [VERSION=<x.y.z>]`: the artifacts of one chorus release, built from
 # a clean checkout of a commit on origin/main, into dist/v<x.y.z>/.
 #
 #   chorus-server-v<ver>-x86_64-unknown-linux-musl   the static server binary
@@ -75,9 +75,8 @@ if [ "${1:-}" = --list ]; then
     exit 0
 fi
 
-VER="${1:-${VERSION:-}}"
-[ -n "$VER" ] || { echo "release: REFUSED: no version (make release VERSION=x.y.z)"; exit 2; }
 CARGO_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+VER="${1:-${VERSION:-$CARGO_VER}}"
 [ "$VER" = "$CARGO_VER" ] || { echo "release: REFUSED: VERSION=$VER but Cargo.toml says $CARGO_VER"; exit 2; }
 # Asked here, not after the images are built: step 3 needs it.
 if [ -z "${IDF_PATH:-}" ]; then

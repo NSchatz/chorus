@@ -145,7 +145,7 @@ and a `# shellcheck shell=bash` line.
 `.github/workflows/*.yml` are clean under `actionlint`, and every tracked YAML file under
 `yamllint -s` with the repository's `.yamllint` (both pinned). CI calls only make targets, so
 nothing in a workflow can drift from a local run (R12): `make gate-changed` on a pull request,
-`make gate` nightly, `make release` on a release tag, `make image` and `make soloist-image` to
+`make gate` nightly, `make release-dry` on a release tag, `make image` and `make soloist-image` to
 publish the images.
 
 ## 9. Shared fixtures

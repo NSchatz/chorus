@@ -178,13 +178,30 @@ decode-fixtures:
 endpoint-packages: tools-executable
 	$(BUILD_RUNNER) bash tools/endpoint-package.sh $(ARCHES)
 
-# The artifacts of one release into dist/v$(VERSION)/ (tools/release.sh;
-# docs/release.md says how a release is cut). Publishes nothing.
-# A release takes no ESP-IDF path from this file: CHORUS_IDF_ENV's default above is one
-# machine's, so it is dropped here and tools/release.sh refuses by name when nobody set it.
-release: CHORUS_IDF_ENV := $(if $(filter file,$(origin CHORUS_IDF_ENV)),,$(CHORUS_IDF_ENV))
+# The next unfinished step of a release (tools/release-next.sh; docs/release.md says how one is
+# cut): the release pull request, or the tag and the workflow it starts. Safe to run again. The
+# script exits 0 done, 1 failed, 3 waiting; make says "Error 3" and exits 2 itself. VERSION is
+# only for 1.0.0. release-status only reads, and fails while a release is unfinished.
 release: tools-executable
+	@bash tools/release-next.sh $(VERSION)
+
+release-status: tools-executable
+	@bash tools/release-next.sh --status
+
+# A published release, checked from outside: make release-verify VERSION=x.y.z
+# (tools/release-verify.sh). Only reads.
+release-verify: tools-executable
+	@bash tools/release-verify.sh $(VERSION)
+
+# The artifacts of one release into dist/v<x.y.z>/, built and checked (tools/release.sh), of
+# Cargo.toml's version. Publishes nothing. release.yml runs it, and so does a dry run.
+# It takes no ESP-IDF path from this file: CHORUS_IDF_ENV's default above is one
+# machine's, so it is dropped here and tools/release.sh refuses by name when nobody set it.
+release-dry: CHORUS_IDF_ENV := $(if $(filter file,$(origin CHORUS_IDF_ENV)),,$(CHORUS_IDF_ENV))
+release-dry: tools-executable
 	$(RELEASE_RUNNER) bash tools/release.sh $(VERSION)
+
+.PHONY: release-dry release-status release-verify
 
 # check, build and test: the whole workspace's build and tests, which CI runs and a development
 # host does not (CLAUDE.md); the host's loop is `make one ARGS='-p <crate> --test <name>'`.
@@ -219,6 +236,7 @@ verify: tools-executable
 	bash tools/gate-targets-test.sh
 	bash tools/changes-test.sh
 	bash tools/release-path-test.sh
+	bash tools/release-next-test.sh
 	bash tools/full-gate-green-test.sh
 	bash tools/nextest-timeout-test.sh
 	bash tools/test-goals-retired.sh
