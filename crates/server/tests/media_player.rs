@@ -1909,3 +1909,46 @@ fn a_busy_player_cannot_be_stolen_and_is_released_when_its_group_plays_something
     // The player is free again, for anyone.
     assert_eq!(rig.house.players.acquire("room:study"), Some(0));
 }
+
+/// An alarm's stream ends and the alarm is dismissed before anyone has read
+/// the report of that end. The next to take the player is a renderer, and the
+/// end it then reads is not its own.
+#[test]
+fn a_held_plays_unread_end_does_not_end_the_renderers_session_that_follows() {
+    let rig = Rig::new(48_000);
+    let (sessions, _log) = sessions(&rig);
+    let serve = |path: &str, frames: usize| {
+        let body = wav(48_000, &ramp(0, frames));
+        rig.media.serve(path, body, "audio/wav", Kind::File)
+    };
+    let short = serve("/short.wav", 14_400);
+    let long = serve("/long.wav", 240_000);
+
+    // The rig's kitchen plays the player already, as an alarm's room would.
+    let alarm = PlayRequest {
+        epoch: sessions.held_epoch(),
+        ..request("alarm:a", "kitchen", &short)
+    };
+    assert_eq!(sessions.play_held(&alarm, &mut |_| Ok(())), Ok(0));
+    pump(&sessions, &rig, "Started", |e| matches!(e, Event::Started));
+    wait("the alarm's stream has ended", || {
+        rig.handle.state() == PlayerState::Stopped
+    });
+    assert!(sessions.release_held("alarm:a"));
+    // Idle only once the player's thread took the unload, which is after it
+    // reported the end: the report is waiting now.
+    wait("the player is idle", || rig.handle.is_idle());
+
+    assert_eq!(
+        sessions.play(&request("room:kitchen", "kitchen", &long)),
+        Ok(0)
+    );
+    pump(&sessions, &rig, "the alarm's Ended", |e| {
+        matches!(e, Event::Ended { .. })
+    });
+    assert!(sessions.in_session("room:kitchen"));
+    assert_eq!(
+        rig.house.state.player_group("p0").as_deref(),
+        Some("kitchen")
+    );
+}
