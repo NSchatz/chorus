@@ -2,8 +2,8 @@
 
 A chorus release is a `v<x.y.z>` tag on a squash-merge commit of `main` plus a GitHub
 release on NSchatz/chorus with its artifacts attached (K41). Versions are SemVer `0.x`
-until the program's finale says otherwise. The images are pushed to
-ghcr.io by CI, `.github/workflows/publish-images.yml` (below; decided by the owner 2026-10-06).
+until the program's finale says otherwise. The same workflow pushes the images to ghcr.io,
+`.github/workflows/release.yml` (below; CI publishing them was decided by the owner 2026-10-06).
 
 ## What a release carries
 
@@ -30,12 +30,12 @@ Soloist (conventions rule 24).
 ## Cutting one
 
 CI cuts it (ADR 0235): `.github/workflows/release.yml` runs `make release` on a GitHub runner
-with the pinned toolchains, as `nightly.yml` provisions them, and creates the release. Nothing
-is built on a workstation or the agent host.
+with the pinned toolchains, as `nightly.yml` provisions them, pushes the images and creates the
+release. Nothing is built on a workstation or the agent host.
 
-1. `main` is green: the last nightly `make gate` on `main` passed
-   (`.github/workflows/nightly.yml`), and no pull request merged since has a red
-   `make gate-changed`; the nightly workflow can also be run by hand on `main`'s tip.
+1. The full gate is green on the very commit to be released ("Which run counts", below). If the
+   nightly did not run on it, run it by hand while it is `main`'s tip:
+   `gh workflow run nightly.yml --ref main`.
 2. The workspace version in `Cargo.toml` is the release's version (a PR changes it first
    if needed).
 3. Optionally, a dry run of `main` first (its tip, so run it before anything else merges): it builds the release with `Cargo.toml`'s
@@ -52,20 +52,67 @@ is built on a workstation or the agent host.
    git tag -a v<ver> -m "chorus v<ver>" <sha> && git push origin v<ver>
    ```
 
-   The tag push runs `make release VERSION=<ver>` on the tagged commit. `tools/release.sh`
-   refuses by name on a dirty tree, a commit not on `origin/main`, a version that differs from
-   `Cargo.toml`, or an ESP-IDF that is not the pinned one, and holds `dist/v<ver>/` to
-   `tools/release.sh --list`. A second job, the only one with `contents: write` and one that
-   runs no build script, then runs `gh release create v<ver> --verify-tag` with
-   `dist/v<ver>/NOTES.md` as the notes and every other file in that directory attached, and
-   fails unless the release lists exactly those assets. The same tag push has
-   `publish-images.yml` push the images (below).
-5. If the release job failed after the tag was pushed, fix forward on `main` only when the
-   tagged commit itself is wrong (a new version and tag); otherwise run it again on the tag:
-   `gh workflow run release.yml --ref v<ver> -f dry-run=false`. If the failure was in
-   `gh release create` itself, delete the release or draft it left behind first
-   (`gh release delete v<ver>`, which keeps the tag).
+   The tag starts `release.yml` and nothing else. Its jobs run in this order, each only when
+   every one before it succeeded:
+
+   | Job | Token | Does |
+   |---|---|---|
+   | `gate` | read-only | `tools/full-gate-green.sh` refuses unless the full gate is green on the tagged commit |
+   | `build` | read-only | `make release VERSION=<ver>` on the tagged commit. `tools/release.sh` refuses by name on a dirty tree, a commit not on `origin/main`, a version that differs from `Cargo.toml`, no ESP-IDF environment named (`CHORUS_IDF_ENV` or `IDF_PATH`; the job sets the first), or an ESP-IDF that is not the pinned one, and holds `dist/v<ver>/` to `tools/release.sh --list`; the directory is the workflow artifact `chorus-v<ver>` |
+   | `images` | `packages: write` | `tools/push-images.sh` pushes the two image tarballs of that directory, the very ones the build tested, as `ghcr.io/nschatz/chorus-server:<ver>` and `ghcr.io/nschatz/chorus-soloist:<ver>` |
+   | `release` | `contents: write` | `tools/publish-release.sh` creates the GitHub release: `NOTES.md` and the pushed `image@digest` lines as the notes, every other file attached. It stays a draft until it holds exactly those files by sha256 |
+
+   Just before the images are pushed, and again just before the release is published,
+   `tools/release-tag-check.sh` reads the tag from origin and refuses if it no longer names the
+   built commit, or cannot be read. The two jobs that can write run no build script. The GitHub release comes last, so it exists
+   only when every step before it worked.
+5. If a job failed, finish the same run: `gh run rerun <run id> --failed`. That keeps the build's
+   files (30 days, as long as GitHub re-runs a run), and each job does only what is missing: an
+   image whose tag the registry has with the same digest is done, one it has with another digest
+   is refused and never replaced, a draft is completed, and a published release that already
+   holds these files is left alone. `gh workflow run release.yml --ref v<ver> -f dry-run=false`
+   runs the whole path for the tag again with a new build; if an image is public already and the
+   new build's digest differs, it refuses. When the tagged commit itself is wrong, fix forward on
+   `main` with a new version and tag.
 6. `gh release view v<ver>` lists the assets; the table below records the tag's commit.
+
+### Which run counts as the green full gate
+
+A run of `nightly.yml`, scheduled or by hand, whose head commit is exactly the released commit.
+The newest such run decides, by when it last started (a re-run counts as its new result), and it
+must have succeeded with its `make gate-full` step run. Nothing else counts:
+
+- a run of `ci.yml` on a push to `main` is the changed-only gate;
+- a pull request labelled `full-gate` runs the full gate on GitHub's test merge of the branch,
+  which is not the commit the squash merge makes;
+- a green run on an earlier or a later commit says nothing certain about this one;
+- a `nightly.yml` run by hand with `soak_step` runs no gate, and is passed over once its soak passed or
+  failed; a run cancelled or lost midway is not, and refuses like any run that is not green.
+
+`tools/full-gate-green.sh <sha>` answers it (`GH_REPO=NSchatz/chorus`, read-only, so it can be
+asked before tagging), and refuses by name when there is no run, one is in progress, the newest
+is red, or GitHub answers with an error. A dry run asks too, and only warns.
+
+If the tag is pushed first and the commit has no green run, the release stops before it builds.
+Run the gate on the tag, `gh workflow run nightly.yml --ref v<ver>` (for when `main` has
+moved on), and when it is green re-run the release's failed jobs.
+
+## Going back
+
+Never delete, move or replace a tag, a release or an image, a bad one included: something may
+already pin it. Going back is pinning the previous version, and the fix is a new version.
+
+- **Server and receivers**: set the stack's `image:` to the previous release's `image@digest`.
+  Releases after v0.2.0 list both in their notes; for an earlier image,
+  `crane digest ghcr.io/nschatz/<image>:<ver>` prints it.
+- **The server's state**: copy the state file before an update. A server refuses to start on a
+  state file with a section or field it does not know (`crates/control/src/persist.rs`), so an
+  older one may need the copy taken before the update.
+- **Linux endpoints**: install the previous release's `.deb`.
+- **ESP32-S3 speakers**: install the previous release's image; no build has anti-rollback
+  (`docs/firmware-updates.md`).
+
+Each of these on a real host or speaker is the owner's action.
 
 ## Releases so far
 
@@ -143,9 +190,9 @@ before: the snapshot pointer only. Its source is the v0.2.0 release's
 
 ## Pushing the images to a registry
 
-CI pushes them (decided by the owner 2026-10-06, ADR 0222).
-`.github/workflows/publish-images.yml` builds `make image` and `make soloist-image` from a commit
-on `main`, unpacks each tarball to its OCI layout and pushes it unchanged with `crane` (the tool
+CI pushes them (decided by the owner 2026-10-06, ADR 0222), with `tools/push-images.sh` in a job
+that builds nothing. It unpacks each tarball `make image` and `make soloist-image` made to its OCI
+layout and pushes it unchanged with `crane` (the tool
 `tools/image.sh` pins, `aqua:google/go-containerregistry` 0.22.1), so the manifest digest the
 build prints is the digest the registry serves ("If the PATH is a directory, it will be read as
 an OCI image layout", crane push reference,
@@ -153,16 +200,21 @@ https://github.com/google/go-containerregistry/blob/main/cmd/crane/doc/crane_pus
 2026-09-30). It authenticates with the job's own `GITHUB_TOKEN` (`packages: write`); no personal
 registry credential exists here and none is created (K4, K41).
 
-- A pushed release tag `v<ver>` publishes `ghcr.io/nschatz/chorus-server:<ver>` and
-  `ghcr.io/nschatz/chorus-soloist:<ver>`.
-- By hand, for a commit that has no release (a homelab pin such as `g17-a835a5f`):
+Before pushing anything it asks the registry about both tags. A tag that is there with the same
+digest is done, one with another digest refuses, and so does any answer other than a digest or
+"no such manifest". A version is never pushed over.
+
+- A release's images are pushed by `release.yml`, after the whole build (above).
+- By hand, for a commit on `main` that has no release (a homelab pin such as `g17-a835a5f`),
+  `publish-images.yml` builds and pushes both:
 
   ```
   gh workflow run publish-images.yml -f ref=<sha> -f tag=<tag> \
       -f server-digest=<pinned digest> -f soloist-digest=<pinned digest>
   ```
 
-  With the digests given, the run fails before pushing anything if a build differs from them.
+  A release's version (`x.y.z` or `vx.y.z`) is refused as `tag`: `release.yml` alone publishes
+  one, after its gate. With the digests given, the run fails before pushing anything if a build differs from them.
   The job summary lists each pushed image as `<repo>:<tag>@<digest>`; the homelab stacks pin
   `image:` to that digest.
 
