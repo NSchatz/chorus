@@ -203,7 +203,8 @@ g commit -q --allow-empty -m built
 BUILT="$(g rev-parse HEAD)"
 g tag -a v1.2.3 -m v1.2.3
 g tag v1.2.4
-g commit -q --allow-empty -m later
+log_says() { printf '# Changelog\n\n## v1.3.0 (2026-01-02)\n\n%s\n' "$1" > "$T/clone/CHANGELOG.md" && g add CHANGELOG.md && g commit -q -m later && g push -q origin HEAD:refs/heads/main; }
+log_says "- x"
 MOVED="$(g rev-parse HEAD)"
 g push -q origin v1.2.3 v1.2.4
 # tag_to <commit>: v1.2.3 on origin, annotated, moved there.
@@ -231,6 +232,19 @@ n=tag_check_refuses_an_unreadable_origin
 git clone -q "$T/clone" "$T/lost" 2> /dev/null
 git -C "$T/lost" remote set-url origin "$T/no-such.git"
 CLONE="$T/lost" expect "$n" 1 "could not read v1.2.3 from origin" in_clone release-tag-check.sh v1.2.3 "$BUILT" && pass "$n"
+
+n=tag_check_refuses_a_version_given_up
+ok=1
+log_says "v1.2.3 was never released; its changes are here."
+expect "$n" 1 "v1.2.3 was given up" in_clone release-tag-check.sh v1.2.3 "$BUILT" || ok=0
+expect "$n" 0 "is the built commit" in_clone release-tag-check.sh v1.2.4 "$BUILT" || ok=0
+# So a run of its workflow started again by hand pushes no image, and publishes no draft.
+registry
+RELEASE_COMMIT="$BUILT" expect "$n" 1 "nothing pushed" push_release && same "$n" "$REG/log" "" || ok=0
+g rm -q CHANGELOG.md && g commit -q -m gone && g push -q origin HEAD:refs/heads/main
+expect "$n" 1 "could not read CHANGELOG.md on origin's main" in_clone release-tag-check.sh v1.2.3 "$BUILT" || ok=0
+log_says "- x"
+[ "$ok" = 0 ] || pass "$n"
 
 n=push_of_a_release_needs_its_tag
 registry
@@ -294,6 +308,11 @@ printf 'T=%q\ntag_to %q\n' "$T" "$MOVED" >> "$REL/after-upload"
 expect "$n" 1 "is $MOVED, but $BUILT was built" publish && same "$n" "$REL/state" draft && pass "$n"
 tag_to "$BUILT"
 
+n=release_of_a_version_given_up_stays_a_draft
+release
+log_says "v1.2.3 was never released; its changes are here."
+expect "$n" 1 "v1.2.3 was given up" publish && same "$n" "$REL/state" draft && pass "$n"
+
 # --- tools/release.sh: the ESP-IDF environment -------------------------------
 
 # In a directory that is no repository, so whatever gets past the refusal stops at once.
@@ -349,7 +368,7 @@ g clone -q "$T/origin.git" "$T/unlisted/repo" 2> /dev/null
     printf '# Changelog\n\n## v1.2.2 (2026-01-01)\n\n- x\n' > CHANGELOG.md
     git add -A
     git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m x
-    git push -q origin main
+    git push -q -f origin main
 )
 expect "$n" 2 "CHANGELOG.md has no section for v1.2.3" env IDF_PATH="$T" bash "$T/unlisted/repo/tools/release.sh" && pass "$n"
 

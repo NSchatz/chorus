@@ -26,31 +26,28 @@ unset MAKEFLAGS MAKELEVEL VERSION
 # --- stubs -------------------------------------------------------------------
 
 mkdir "$T/bin"
-# $GH holds: release (published or draft), runs (one "<id> <status> <conclusion> <attempt>" a
-# line, one per question, the last one staying; a line ending in "publishes" makes the release),
+# $GH holds: published and draft (the tags that have such a release), runs (one "<id> <status>
+# <conclusion>" a line, one per question, the last one staying; one ending in "publishes" publishes),
 # pr (the open pull request's branch), log (every call that writes), and no-<verb> for a failure.
 cat > "$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
     "release view")
         [ ! -e "$GH/no-view" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
-        [ -e "$GH/release" ] || { echo "release not found" >&2; exit 1; }
-        if [ -e "$GH/release.json" ]; then cat "$GH/release.json"; exit 0; fi
-        jq -n --arg s "$(cat "$GH/release")" '{isDraft: ($s == "draft")}'
+        if grep -q -x "$3" "$GH/published" 2> /dev/null; then draft=false
+        elif grep -q -x "$3" "$GH/draft" 2> /dev/null; then draft=true
+        else echo "release not found" >&2; exit 1; fi
+        if [ -e "$GH/release.json" ]; then cat "$GH/release.json"; else echo "{\"isDraft\": $draft}"; fi
         ;;
     "release download") cp "$GH"/files/* "$5" ;;
     "run list")
         [ ! -e "$GH/no-runs" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
         line="$(head -n 1 "$GH/runs" 2> /dev/null)"
         [ "$(wc -l < "$GH/runs" 2> /dev/null || echo 0)" -le 1 ] || sed -i 1d "$GH/runs"
-        [[ "$line" != *publishes ]] || echo published > "$GH/release"
-        read -r id status conclusion attempt _ <<< "$line"
-        jq -n --arg i "$id" --arg s "$status" --arg c "$conclusion" --arg a "$attempt" 'if $i == "" then [] else
-            [{databaseId: ($i | tonumber), status: $s, conclusion: (if $c == "none" then "" else $c end), attempt: ($a | tonumber)}] end'
-        ;;
-    "run rerun")
-        [ ! -e "$GH/no-rerun" ] || exit 1
-        echo "rerun $3 $4" >> "$GH/log"
+        [[ "$line" != *publishes ]] || echo "$6" >> "$GH/published"
+        read -r id status conclusion _ <<< "$line"
+        jq -n --arg i "$id" --arg s "$status" --arg c "$conclusion" 'if $i == "" then [] else
+            [{databaseId: ($i | tonumber), status: $s, conclusion: (if $c == "none" then "" else $c end)}] end'
         ;;
     "pr list")
         if [[ " $* " == *" --state merged "* ]]; then
@@ -115,7 +112,7 @@ world() {
     git -C "$R" tag -a v0.2.0 -m v0.2.0
     push
     git -C "$R" push -q origin v0.2.0
-    echo published > "$GH/release"
+    echo v0.2.0 > "$GH/published"
 }
 frag() {
     printf -- '- %s\n' "$2" > "$R/changes/$1"
@@ -133,7 +130,7 @@ merge_release() {
 merged_at_head() {
     C="$(git -C "$R" rev-parse HEAD)"
     echo "$(cat "$GH/pr") $C" >> "$GH/merged"
-    rm -f "$GH/pr" "$GH/release"
+    rm -f "$GH/pr"
 }
 # to_merged: v0.3.0's release pull request is merged and untagged.
 to_merged() {
@@ -209,7 +206,7 @@ is "$(cat "$GH/log")" "pr release/v0.3.0"
 merge_release
 step 3 "missing: the tag v0.3.0" next --status
 is "$(on_origin refs/tags/v0.3.0)" ""
-printf '%s\n' "90 queued none 1" "90 in_progress none 1" "90 completed success 1 publishes" > "$GH/runs"
+printf '%s\n' "90 queued none" "90 in_progress none" "90 completed success publishes" > "$GH/runs"
 step 0 "v0.3.0 is done" next
 is "$(on_origin 'refs/tags/v0.3.0^{}')" "$C"
 is "$(git -C "$R" cat-file -t v0.3.0)" tag
@@ -229,7 +226,7 @@ echo 3 > "$GH/gate"
 step 3 "git push origin $C:refs/heads/gate/v0.3.0" next
 is "$(tail -n 1 "$GH/asked")" "gate? $C"
 echo 0 > "$GH/gate"
-echo "90 completed success 1 publishes" > "$GH/runs"
+echo "90 completed success publishes" > "$GH/runs"
 step 0 "v0.3.0 is done" next
 is "$(on_origin 'refs/tags/v0.3.0^{}')" "$C"
 [ "$(on_origin refs/heads/main)" != "$C" ] || is main moved
@@ -271,7 +268,7 @@ is "$(cat "$GH/log")" "pr release/v0.2.1"
 # With another fragment on main since, the branch is not the release any more.
 rm "$GH/pr"
 frag b.fix.md y
-step 1 "release/v0.2.1 is on origin from before main's fragments changed; delete it" next
+step 1 "release/v0.2.1 is on origin from before main's fragments changed. Delete the branch" next
 git -C "$R" push -q origin :refs/heads/release/v0.2.1
 step 3 "opened the release pull request of v0.2.1" next
 end
@@ -282,7 +279,7 @@ printf '#!/bin/sh\nexit 1\n' > "$W/origin.git/hooks/pre-receive"
 chmod +x "$W/origin.git/hooks/pre-receive"
 step 1 "the tag v0.3.0 was not pushed; run again" next
 rm "$W/origin.git/hooks/pre-receive"
-echo "90 completed success 1 publishes" > "$GH/runs"
+echo "90 completed success publishes" > "$GH/runs"
 step 0 "v0.3.0 is done" next
 end
 
@@ -295,44 +292,35 @@ end
 
 begin a_failed_run
 to_merged
-printf '%s\n' "90 in_progress none 1" "90 completed failure 1" > "$GH/runs"
+printf '%s\n' "90 in_progress none" "90 completed failure" > "$GH/runs"
 step 1 "run 90 of release.yml ended as failure" next
+frag fix.fix.md "The fix."
+# Again, with a fragment waiting: the same answer, and the two ways on.
+step 1 "To try again: gh run rerun 90 --failed, then make release. To give v0.3.0 up for a new version: make release VERSION=0.3.1" next
 step 3 "missing: a finished run of release.yml" next --status
-# Again: its failed jobs once more; the old attempt still shows at first.
-printf '%s\n' "90 completed failure 1" "90 completed failure 1" "90 queued none 2" "90 completed failure 2" > "$GH/runs"
-step 1 "ended as failure" next
-printf '%s\n' "90 completed failure 2" "90 completed success 3 publishes" > "$GH/runs"
+is "$(cat "$GH/log" 2> /dev/null)" ""
+printf '%s\n' "90 in_progress none" "90 completed success publishes" > "$GH/runs"
 step 0 "v0.3.0 is done" next
-is "$(cat "$GH/log")" "rerun 90 --failed
-rerun 90 --failed
-verify 0.3.0"
-end
-
-begin a_run_that_cannot_be_rerun
-to_merged
-echo "90 completed cancelled 1" > "$GH/runs"
-touch "$GH/no-rerun"
-step 1 "run 90 could not be re-run" next
 end
 
 begin a_run_that_never_starts_or_never_ends
 to_merged
 step 3 "no run of release.yml has started on v0.3.0" next
-echo "90 in_progress none 1" > "$GH/runs"
+echo "90 in_progress none" > "$GH/runs"
 step 3 "run 90 of release.yml is still going" next
 end
 
 begin a_green_run_that_published_nothing
 to_merged
-echo "90 completed success 1" > "$GH/runs"
+echo "90 completed success" > "$GH/runs"
 step 1 "is green but the release v0.3.0 is absent" next
-echo draft > "$GH/release"
+echo v0.3.0 > "$GH/draft"
 step 1 "is green but the release v0.3.0 is draft" next
 end
 
 begin a_release_that_does_not_check_out
 to_merged
-echo "90 completed success 1 publishes" > "$GH/runs"
+echo "90 completed success publishes" > "$GH/runs"
 touch "$GH/no-verify"
 step 1 "is published, but does not check out" next
 step 1 "is published, but does not check out" next
@@ -350,22 +338,42 @@ step 1 "could not fetch main" next --status
 to_merged
 touch "$GH/no-runs"
 step 1 "could not read release.yml's runs" next
+step 1 "could not read release.yml's runs" next --status
+to_merged
+echo 2 > "$GH/gate"
+step 1 "the full gate's answer could not be read; run again" next
+! grep -q VERSION= "$T/out" || is "an unreadable answer" "offers to give up"
+step 1 "release: FAILED" next --status
+touch "$GH/no-merged"
+step 1 "could not read the merged release pull request" next --status
 end
 
-# --- a version that can never be released ------------------------------------
+# --- giving a version up ------------------------------------------------------
 
 # origin_changelog <branch>: its CHANGELOG.md, without the title and the dates.
 origin_changelog() { git -C "$W/origin.git" show "$1:CHANGELOG.md" | sed -n -e '/^## /,$ { s/ (.*)$//; /./p }'; }
+# to_given_up: v0.3.0's gate is red, and the release pull request of v0.3.1 is open.
+to_given_up() {
+    to_merged
+    echo 1 > "$GH/gate"
+    frag fix.fix.md "The fix."
+    step 3 "opened the release pull request of v0.3.1" next 0.3.1
+    echo 0 > "$GH/gate"
+}
 
-begin a_red_gate_gives_the_version_up_for_the_next
+begin a_red_gate_gives_nothing_up_by_itself
 to_merged
 echo 1 > "$GH/gate"
-step 1 "ask for it: make release VERSION=0.3.1" next
-step 3 "or a new version in its place" next --status
-is "$(on_origin refs/heads/release/v0.3.1)" ""
-frag fix.fix.md "The fix."
-step 3 "opened the release pull request of v0.3.1" next
-grep -q "a new version takes its place, and CHANGELOG.md will say there that v0.3.0 was never released" "$T/out" || is "$(cat "$T/out")" said
+step 1 "To try again: gh workflow run nightly.yml --ref main. To give v0.3.0 up for a new version: make release VERSION=0.3.1" next
+frag fix.feature.md "More."
+step 1 "make release VERSION=0.4.0" next
+step 3 "missing: a green full gate" next --status
+is "$(git -C "$R" ls-remote --heads origin 'refs/heads/release/v0.[34].[01]' | grep -c -v 'v0.3.0$')" 0
+end
+
+begin a_version_given_up_by_name
+to_given_up
+grep -q "To undo that before the merge: gh pr close https://example.invalid/pull/7 --delete-branch" "$T/out" || is "$(cat "$T/out")" undo
 is "$(origin_changelog release/v0.3.1)" "## v0.3.1
 v0.3.0 was never released; its changes are here.
 ### Features
@@ -374,21 +382,26 @@ v0.3.0 was never released; its changes are here.
 - The fix.
 ## v0.2.0
 - Two."
-is "$(on_origin refs/tags/v0.3.0)" ""
-step 3 "GitHub release v0.3.0: it is given up for v0.3.1" next --status
+step 3 "GitHub release v0.3.0; #7 would give it up" next --status
 step 3 "for the release pull request #7 to merge" next
 merge_release
-echo 0 > "$GH/gate"
-echo "91 completed success 1 publishes" > "$GH/runs"
+echo "91 completed success publishes" > "$GH/runs"
 step 0 "v0.3.1 is done" next
 is "$(on_origin 'refs/tags/v0.3.1^{}')" "$C"
 is "$(on_origin refs/tags/v0.3.0)" ""
 end
 
-begin a_red_gate_with_no_fragment_needs_the_version_by_name
+begin giving_up_is_undone_by_closing_its_pull_request
+to_given_up
+rm "$GH/pr"
+git -C "$R" push -q origin :refs/heads/release/v0.3.1
+echo "90 completed success publishes" > "$GH/runs"
+step 0 "v0.3.0 is done" next
+end
+
+begin only_the_next_version_gives_one_up
 to_merged
-echo 1 > "$GH/gate"
-step 1 "not VERSION=0.5.0" next 0.5.0
+step 1 "the next version is v0.3.1, not VERSION=0.5.0" next 0.5.0
 step 3 "opened the release pull request of v0.3.1" next 0.3.1
 is "$(origin_changelog release/v0.3.1)" "## v0.3.1
 v0.3.0 was never released; its changes are here.
@@ -396,23 +409,67 @@ v0.3.0 was never released; its changes are here.
 - A feature.
 ## v0.2.0
 - Two."
+to_merged
+step 3 "opened the release pull request of v1.0.0" next 1.0.0
 end
 
-begin a_tagged_build_that_never_passes_is_given_up
+begin a_tagged_version_given_up_keeps_its_tag
 to_merged
-echo "90 completed failure 1" > "$GH/runs"
-frag fix.fix.md "The fix."
-# The first failure is re-run, whatever waits.
-printf '%s\n' "90 completed failure 1" "90 completed failure 2" > "$GH/runs"
+echo "90 completed failure" > "$GH/runs"
 step 1 "ended as failure" next
 TAG="$(on_origin refs/tags/v0.3.0)"
+step 3 "opened the release pull request of v0.3.1" next 0.3.1
+is "$(on_origin refs/tags/v0.3.0)" "$TAG"
+end
+
+begin what_is_running_published_or_unread_is_not_given_up
+to_merged
+echo "90 completed failure" > "$GH/runs"
+step 1 "ended as failure" next
+echo "90 in_progress none" > "$GH/runs"
+step 1 "still running on v0.3.0, so it is not given up" next 0.3.1
+touch "$GH/no-runs"
+step 1 "could not read release.yml's runs, so v0.3.0 is not given up" next 0.3.1
+rm "$GH/no-runs"
+touch "$GH/no-view"
+step 1 "could not tell whether GitHub has the release v0.3.0" next 0.3.1
+rm "$GH/no-view"
+# Published while the run was being asked about, then before.
+echo "90 completed success publishes" > "$GH/runs"
+step 1 "v0.3.0 is published now, so it is not given up" next 0.3.1
+step 1 "nothing to release as 0.3.1" next 0.3.1
+is "$(on_origin refs/heads/release/v0.3.1)" ""
+end
+
+begin a_version_published_after_all_stops_the_open_release
+to_given_up
+touch "$GH/no-view"
+step 1 "could not tell whether GitHub has the release v0.3.0" next
+rm "$GH/no-view"
+echo v0.3.0 >> "$GH/published"
+step 1 "v0.3.0 is published, but CHANGELOG.md for v0.3.1 calls it never released. Close it (gh pr close 7 --delete-branch)" next
+# Closed with its branch kept: the branch is not used.
+rm "$GH/pr"
+git -C "$R" tag -a v0.3.0 -m x "$C"
+git -C "$R" push -q origin v0.3.0
+step 1 "calls it never released. Delete the branch" next
+git -C "$R" push -q origin :refs/heads/release/v0.3.1
 step 3 "opened the release pull request of v0.3.1" next
-grep -q "its tag stays where it is" "$T/out" || is "$(cat "$T/out")" said
-is "$(on_origin refs/tags/v0.3.0)" "$TAG"
+is "$(origin_changelog release/v0.3.1 | head -n 3)" "## v0.3.1
+### Fixes
+- The fix."
+end
+
+begin a_version_published_after_all_stops_the_tag
+to_given_up
 merge_release
-echo "91 completed success 1 publishes" > "$GH/runs"
-step 0 "v0.3.1 is done" next
-is "$(on_origin refs/tags/v0.3.0)" "$TAG"
+echo v0.3.0 >> "$GH/published"
+step 1 "v0.3.0 is published, but CHANGELOG.md for v0.3.1 calls it never released. Give v0.3.1 up too" next
+is "$(on_origin refs/tags/v0.3.1)" ""
+step 3 "opened the release pull request of v0.3.2" next 0.3.2
+is "$(origin_changelog release/v0.3.2 | head -n 3)" "## v0.3.2
+v0.3.0 was released after all; its changes are here too.
+v0.3.1 was never released; its changes are here."
 end
 
 begin a_fragment_that_lands_beside_an_open_release
@@ -421,11 +478,12 @@ frag a.fix.md "A fix."
 step 3 "opened the release pull request of v0.2.1" next
 frag big.major.md "A major change."
 step 3 "gh pr close 7 --delete-branch" next
-# Merged all the same: never tagged, and the next version counts it.
+# Merged all the same: never tagged, and the version that takes over counts it.
 merge_release
-step 3 "cannot be released: its commit" next --status
-step 3 "opened the release pull request of v0.3.0" next
+step 3 "still holds fragments" next --status
+step 1 "make release VERSION=0.3.0" next
 is "$(on_origin refs/tags/v0.2.1)" ""
+step 3 "opened the release pull request of v0.3.0" next 0.3.0
 is "$(origin_changelog release/v0.3.0)" "## v0.3.0
 v0.2.1 was never released; its changes are here.
 ### Major changes
@@ -461,7 +519,7 @@ commit "release: better words"
 push
 merged_at_head
 frag later.fix.md "Later."
-echo "90 completed success 1 publishes" > "$GH/runs"
+echo "90 completed success publishes" > "$GH/runs"
 step 0 "v0.2.1 is done" next
 is "$(on_origin 'refs/tags/v0.2.1^{}')" "$C"
 [ "$FIRST" != "$C" ] || is one-commit two
@@ -527,7 +585,7 @@ end
 begin one_point_zero_only_when_asked
 world
 frag a.major.md x
-step 1 "the fragments make v0.3.0, not VERSION=0.4.0" next 0.4.0
+step 1 "the next version is v0.3.0, not VERSION=0.4.0" next 0.4.0
 step 3 "opened the release pull request of v1.0.0" next 1.0.0
 step 1 "VERSION=0.3.0 is not it" next 0.3.0
 world
@@ -535,8 +593,6 @@ frag a.major.md x
 step 3 "opened the release pull request of v0.3.0" next
 world
 step 1 "nothing to release as 1.0.0" next 1.0.0
-to_merged
-step 1 "v0.3.0 is under way" next 1.0.0
 end
 
 begin make_passes_the_step_on
@@ -557,6 +613,7 @@ verified() {
     local ver="$1" name
     world
     V="$ver"
+    echo "v$ver" >> "$GH/published"
     git -C "$R" tag -f -a "v$ver" -m x > /dev/null
     git -C "$R" push -q -f origin "v$ver"
     C="$(git -C "$R" rev-parse HEAD)"
@@ -603,7 +660,7 @@ done <<'DAMAGE'
 a_missing_tag|origin has no tag|git -C "$R" push -q origin :refs/tags/v0.3.0
 a_lightweight_tag|not annotated|git -C "$R" push -q -f origin "$C:refs/tags/v0.3.0"
 a_tag_on_another_commit|built from the tag's commit|commit x; git -C "$R" tag -f -a v0.3.0 -m x > /dev/null; git -C "$R" push -q -f origin v0.3.0
-a_missing_release|GitHub gives no release|rm "$GH/release"
+a_missing_release|GitHub gives no release|rm "$GH/published"
 a_draft|a draft|sed -i 's/"isDraft": false/"isDraft": true/' "$GH/release.json"
 an_extra_file|not the expected ones|echo x > "$GH/files/extra"; describe
 a_missing_file|not the expected ones|rm "$GH/files/chorus.bin"; describe

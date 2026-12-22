@@ -52,29 +52,36 @@ checkout of a commit on `main`, and does one of these:
    merged at, the last of a rebase merge), wherever `main` is by then, and follows the workflow the tag starts to its end.
    Then it checks the release from outside. The full gate is not started for you: when it has not
    run on that commit, the step stops and prints the command.
-3. **The workflow had failed:** it re-runs the failed jobs and follows them.
-4. **The version can never be released:** below.
-5. **Nothing waits:** it checks the newest release from outside.
+3. **Nothing waits:** it checks the newest release from outside.
 
-### When a version cannot be released
+### When a version is stuck
 
-Its pull request is merged, and then the full gate is red on its commit; or its tagged build
-failed, and failed again when re-run; or its commit still holds fragments; or the tag is not the
-one `make release` would have made. Do not revert the release pull request: `CHANGELOG.md` only
-goes forward, and the check refuses it. Fix `main`, and run `make release`:
+The full gate is red on its commit; or its tagged build failed; or its commit cannot be tagged (it
+still holds fragments, or the tag on origin is not the one `make release` would have made). Then
+`make release` exits 1 with what failed, and does nothing else until one of these is done:
 
-- With a fragment waiting (any one, the fix's own as a rule), it opens the release pull request of
-  the next version, counted from the lost one: v0.3.0 is followed by v0.3.1 for a `fix`. With
-  none, it does so when that version is asked for: `make release VERSION=0.3.1`.
-- The lost number is not used again, tagged or not. A tag stays where it is, and an image that was
-  already pushed stays too.
-- `CHANGELOG.md` then has no section for the lost version. The new one begins "v0.3.0 was never
-  released; its changes are here." and holds both versions' changes.
-- `make release-status` names what is wrong with the lost version until the new pull request is
-  open, says then that it is given up for the new one, and after the merge shows the new one alone.
+- **Try again.** Run the gate again on that commit, or the build's failed jobs
+  (`gh run rerun <run id> --failed`), then `make release`. This does not help a commit that cannot
+  be tagged.
+- **Give the version up**, by asking for the next one by name: `make release VERSION=<next>`, with
+  the version it prints, or 1.0.0. Nothing else gives a version up. It is refused when the version
+  is published, when `release.yml` is still running on its tag, and when either cannot be read.
 
-When only the gate's run was at fault, run the gate again on that commit before `make release`: a
-waiting fragment, whatever it is about, is otherwise enough to give the version up.
+Giving v0.3.0 up opens the release pull request of v0.3.1 (or v0.4.0: the waiting fragments count
+from the lost number, and a fix of `main` may be among them). `CHANGELOG.md` then has no section
+for v0.3.0: the new one begins "v0.3.0 was never released; its changes are here." and holds both
+versions' changes. The number is not used again; its tag, and an image already pushed, stay.
+
+- **To undo it before the merge**, close that pull request with its branch
+  (`gh pr close <n> --delete-branch`): `make release` goes on with v0.3.0.
+- **After the merge it cannot be undone.** `tools/release-tag-check.sh` reads `main`'s
+  `CHANGELOG.md` just before the images are pushed and again just before the release is published,
+  so a run of v0.3.0 started again by hand publishes nothing.
+- Were v0.3.0 published while the pull request was still open, `make release` refuses to go on with it, and says
+  to close it. Were it merged all the same, v0.3.1 is not tagged: give it up too, and the next
+  section says that v0.3.0 was released after all.
+
+Do not revert a release's pull request: `CHANGELOG.md` only goes forward, and the check refuses it.
 
 `tools/release-next.sh` exits 0 when done or when there is nothing to do, 1 when a step failed,
 and 3 when it waits: for the pull request, the full gate or a run. `make` itself exits 2 for both
@@ -105,7 +112,7 @@ Just before the images are pushed, and again just before the release is publishe
 built commit, or cannot be read. The two jobs that can write run no build script. The GitHub release comes last, so it exists
 only when every step before it worked.
 
-If a job failed, `make release` finishes the same run, with `gh run rerun <run id> --failed`. That keeps the build's
+If a job failed, finish the same run with `gh run rerun <run id> --failed`; `make release` then follows it. That keeps the build's
 files (30 days, as long as GitHub re-runs a run), and each job does only what is missing: an
 image whose tag the registry has with the same digest is done, one it has with another digest
 is refused and never replaced, a draft is completed, and a published release that already

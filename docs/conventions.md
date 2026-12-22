@@ -495,7 +495,7 @@ release's pull request turns the fragments into `CHANGELOG.md`, and no other one
 `check-changes.sh` refuses a malformed fragment anywhere (raw HTML included), and on a pull request (CI passes its
 number, base and branch) a missing one, naming the file to add, the removal of
 another one's, an edit of `CHANGELOG.md` that is not a release, and a release that would leave a
-fragment behind. It holds the list of paths that change nothing for a user: docs, tests, and
+fragment behind or has a heading the next one could not take over. It holds the list of paths that change nothing for a user: docs, tests, and
 tools, CI and conventions. A change elsewhere that a user cannot notice says
 `No-user-change: <why>` on a line of a commit message instead. Of the pull requests open
 when the rule was written, #292, #293, #295, #296 and #297 are not asked for one. `tools/changes-test.sh` (`make verify`)

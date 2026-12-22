@@ -11,6 +11,7 @@
 #   bash tools/changes.sh assemble <x.y.z> <date> fold
 #                                                   the same, with the newest section, of a version that
 #                                                   was never released, folded into the new one
+#   bash tools/changes.sh foldable <x.y.z>          that section has only headings that fold reads
 #   bash tools/changes.sh agree                     every file that states the version says the newest
 #   bash tools/changes.sh bump                      write the newest version into those files
 #
@@ -86,13 +87,17 @@ next() {
     fi
 }
 
+foldable() {
+    ! section "$1" | grep '^#' | grep -v -x -e '### Major changes' -e '### Features' -e '### Fixes' ||
+        refuse "v$1 has a heading in CHANGELOG.md that no kind of change writes (above); use ### Major changes, ### Features or ### Fixes"
+}
+
 assemble() {
     local ver="$1" date="$2" fold="${3:-}" kind title files f out was="" text=""
     if [ -n "$fold" ]; then
         was="$(newest)"
         text="$(section "$was")"
-        ! grep '^#' <<< "$text" | grep -v -x -e '### Major changes' -e '### Features' -e '### Fixes' ||
-            refuse "v$was has a heading in CHANGELOG.md that no kind of change writes (above)"
+        foldable "$was"
     fi
     out="$(mktemp)"
     {
@@ -176,7 +181,8 @@ case "${1:-}" in
         newest > /dev/null
         assemble "$2" "$3" "${4:-}"
         ;;
+    foldable) is_version "${2:-}" && foldable "$2" ;;
     agree) agree ;;
     bump) bump ;;
-    *) refuse "usage: tools/changes.sh check | agree | bump | name <branch> | newest | section <x.y.z> | next <x.y.z> | assemble <x.y.z> <date> [fold]" ;;
+    *) refuse "usage: tools/changes.sh check | foldable <x.y.z> | agree | bump | name <branch> | newest | section <x.y.z> | next <x.y.z> | assemble <x.y.z> <date> [fold]" ;;
 esac

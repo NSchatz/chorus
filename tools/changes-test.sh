@@ -342,10 +342,26 @@ expect a_fold_keeps_the_sections_before 1 "release's own pull request alone" che
 tree
 sed -i '/^## v0.2.0/,/^- Two/d' "$R/CHANGELOG.md"
 commit "a: revert"
-expect a_reverted_release_is_told_what_to_do 1 "make release opens the one after it" check
+expect a_reverted_release_is_told_what_to_do 1 "give it up for the next one" check
 tree
 sed -i 's/^- Two\.$/### Notes\n\n- Two./' "$R/CHANGELOG.md"
 expect a_fold_of_an_unknown_heading_is_refused 1 "that no kind of change writes" changes assemble 0.3.0 2026-12-21 fold
+
+release_tree
+sed -i 's/^### Features$/### New/' "$R/CHANGELOG.md"
+commit "release: v0.3.0"
+expect a_release_heading_that_cannot_be_folded_is_refused 1 "could not take this heading over" check
+# v0.3.0, which had v0.2.0 folded in, folded into v0.3.1: both stay named.
+tree
+changes assemble 0.3.0 2026-12-21 fold
+commit "release: v0.3.0"
+BASE="$(git -C "$R" rev-parse HEAD)"
+changes assemble 0.3.1 2026-12-21 fold
+commit "release: v0.3.1"
+expect a_second_fold_names_both 0 "this is the release of v0.3.1" check
+sed -i '/^v0.2.0 was/d' "$R/CHANGELOG.md"
+commit "release: v0.3.1"
+expect a_second_fold_that_forgets_the_first_is_refused 1 "release's own pull request alone" check
 
 n=ci_passes_the_branch
 # shellcheck disable=SC2016 # the workflow's own text

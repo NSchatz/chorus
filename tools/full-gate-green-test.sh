@@ -56,7 +56,7 @@ jobs() {
         {name: "Check out", conclusion: "success"}, {name: "make gate-full", conclusion: c($g)},
         {name: "Emulator soak", conclusion: c($s)}]}]}' > "$API/jobs-$1.json"
 }
-# expect <case> <0|1|3> <text> [<commit>]
+# expect <case> <0|1|2|3> <text> [<commit>]
 expect() {
     local got=0
     PATH="$T/bin:$PATH" GH_REPO=o/r bash tools/full-gate-green.sh "${4-$SHA}" > "$T/out" 2>&1 || got=$?
@@ -149,24 +149,24 @@ expect a_run_without_the_gate_step_refuses 1 "make gate-full: absent"
 
 api
 rm "$API/runs.json"
-expect api_error_on_the_runs_refuses 1 "GitHub API error listing"
+expect api_error_on_the_runs_refuses 2 "GitHub API error listing"
 
 api "10 completed success $D1 schedule $SHA"
-expect api_error_on_the_jobs_refuses 1 "GitHub API error reading the jobs of run 10"
+expect api_error_on_the_jobs_refuses 2 "GitHub API error reading the jobs of run 10"
 
 api
 echo '{"message": "rate limited"}' > "$API/runs.json"
-expect an_unreadable_list_refuses 1 "does not read"
+expect an_unreadable_list_refuses 2 "does not read"
 echo '<html>' > "$API/runs.json"
-expect a_list_that_is_not_json_refuses 1 "does not read"
+expect a_list_that_is_not_json_refuses 2 "does not read"
 : > "$API/runs.json"
-expect an_empty_answer_refuses 1 "REFUSED"
+expect an_empty_answer_refuses 2 "REFUSED"
 
 api "10 completed success $D1 schedule $SHA"
 echo '{"message": "rate limited"}' > "$API/jobs-10.json"
-expect unreadable_jobs_refuse 1 "does not read"
+expect unreadable_jobs_refuse 2 "does not read"
 : > "$API/jobs-10.json"
-expect empty_jobs_refuse 1 "REFUSED"
+expect empty_jobs_refuse 2 "REFUSED"
 
 expect a_short_sha_refuses 1 "is not a full commit SHA" abc123
 

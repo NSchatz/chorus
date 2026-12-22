@@ -59,11 +59,17 @@ if ! git diff --quiet "$base"...HEAD -- CHANGELOG.md && git cat-file -e "$base:C
     elif bash tools/changes.sh section "$now" | grep -q -x -F "v$was was never released; its changes are here." &&
         [[ "$new" == *$'\n'"$older" ]]; then
         kept=1
+        # The versions it had folded in itself stay named: release-tag-check.sh reads that.
+        while read -r v; do
+            bash tools/changes.sh section "$now" | grep -q "^$v was " || kept=0
+        done < <(git show "$base:CHANGELOG.md" | awk '/^## / {n++} n == 1' | grep -o -E '^v[0-9.]+ was ' | cut -d' ' -f1)
     fi
     if [ "$now" = "$was" ] || [ "$top" != "$now" ] || [ "$kept" = 0 ]; then
-        fail "$rule" "CHANGELOG.md is written by the release's own pull request alone (make release); undo the edit and put the change in a file in changes/. A release that cannot be finished is not reverted: make release opens the one after it (docs/release.md)"
+        fail "$rule" "CHANGELOG.md is written by the release's own pull request alone (make release); undo the edit and put the change in a file in changes/. A release that cannot be finished is not reverted: give it up for the next one (docs/release.md)"
         exit 1
     fi
+    bash tools/changes.sh foldable "$now" ||
+        { fail "$rule" "should v$now have to be given up, the next release could not take this heading over"; exit 1; }
     left="$(git ls-tree --name-only HEAD changes/ | grep -v -x changes/README.md || true)"
     if [ -n "$left" ]; then
         printf '%s\n' "$left"
