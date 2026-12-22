@@ -236,6 +236,7 @@ verify: tools-executable
 	bash tools/bench/e2e-test.sh
 	bash tools/gate-targets-test.sh
 	bash tools/changes-test.sh
+	bash tools/open-pr-test.sh
 	bash tools/release-path-test.sh
 	bash tools/release-next-test.sh
 	bash tools/full-gate-green-test.sh

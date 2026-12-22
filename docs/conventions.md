@@ -290,9 +290,11 @@ its URL and the date read.
 
 `docs/decisions/NNNN-<slug>.md`. **The number is the number of the pull request that adds the
 record**, zero-padded to four digits, so parallel branches can never claim the same "next"
-number (the old duplicates of 0012 and 0021 came from that). Draft as `0000-<slug>.md` and
-rename once the PR exists. A record starts `# NNNN: <title>`, carries `- Status:` (proposed,
-decided, accepted, superseded by ...), and is listed in the index `docs/decisions/README.md`.
+number (the old duplicates of 0012 and 0021 came from that). Draft as `0000-<slug>.md`; `bash
+tools/open-pr.sh "<area>: <summary>" <body-file>` runs the quick text checks and the identity
+one, opens the PR, and gives the record its number before the first CI run has got anywhere. A
+record starts `# NNNN: <title>`, carries `- Status:` (proposed, decided, accepted, superseded by
+...), and is listed in the index `docs/decisions/README.md`.
 The records numbered before this rule are a closed set, exactly 0001-0027, each once: the
 duplicates became 0022-0024 on 2026-09-30 (decided 2026-09-29 by the owner, K48, audit B-19) and
 0025-0027 record three decisions made before the program (audit B-8). A new file numbered below
