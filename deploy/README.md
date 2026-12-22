@@ -22,9 +22,10 @@ at `/var/lib/chorus`; `rtprio` 20, `memlock` 64 MiB and one CPU.
   (exit 9); endpoints use their static fallback address.
 
 No production host runs chorus today: the owner's homelab repo carried a copy of
-`compose.yaml` and has removed it. A deploy there is again a PR to that repo, in
-its own conventions, which the owner merges and applies (K28). Nothing here
-deploys anything.
+`compose.yaml` and removed it on 2026-11-18. A deploy there is again a PR to that
+repo, in its own conventions (a bind mount instead of the named volume, the
+control plane bound to the proxy bridge only, a healthcheck, the image pinned by
+digest), which the owner merges and applies (K28). Nothing here deploys anything.
 
 ## Identity and adoption (protocol v2)
 
