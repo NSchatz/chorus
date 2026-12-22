@@ -1,0 +1,1 @@
+- When two things change at the same moment, every app and page ends up showing the house as it is. Before, one could keep showing the older state until the next change.
