@@ -38,11 +38,13 @@ missing_prerequisite() {
     exit 3
 }
 
+# build_once [<cargo target options>]: the workspace built, every target of it unless a caller that
+# runs only the programs says --bins.
 build_once() {
     if [ "${CHORUS_SKIP_BUILD:-0}" = "1" ]; then
         return
     fi
-    (cd "$REPO_ROOT" && cargo build --quiet --workspace --all-targets)
+    (cd "$REPO_ROOT" && cargo build --quiet --workspace "${@:---all-targets}")
 }
 
 # A value from config/verification.conf.

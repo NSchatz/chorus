@@ -259,3 +259,20 @@ is work, not waiting. One run of each is one sample.
 
 `fmt` and `clippy` stay as they were, after them: `clippy` uses every processor itself. No other
 step is run beside another; those that are graded on time still have the host to themselves.
+
+## Note, 2026-12-22: the firmware check is a part of its own
+
+`app` was the longest part of the full gate: 694 s in its first run, where the next two are 583 s.
+`firmware-check`, 148 s of it, needs nothing the steps before it leave, so it is now the part
+`endpoint`, the eighth job. The images and the packages stayed: `app` saves the build cache, and
+they are half of what is in it.
+
+Three of its scripts run the real server and built every test program of the workspace first; they
+now build the programs alone (`build_once --bins`), here and in a pull request that touches
+`firmware/`.
+
+Measured on the pull request's own run, 50988917744, green: `endpoint` 212 s, `app` 542 s and not
+694, and the longest part now `emulator` at 618 s (568 s in the first run: the runners differ by
+that much). The run took 14 min 22 s, no less than before, because the parts waited up to 2 min 26 s
+for a runner while other pull requests' full gates held them. Its longest chain, `checks`, `emulator`
+and `verdict`, is 12 min 35 s of work. One run is one sample.
