@@ -241,3 +241,21 @@ that is not graded on time only makes the chain longer.
   the room playing inside a 3 s track); and both OpenHome tests without audio (each counts, once,
   the search answers that arrive within 1.1 s).
 - A moved test that fails once because the host was busy goes back into the group.
+
+## Note, 2026-12-22: the conventions checks run side by side
+
+Every pull request waits for the conventions checks, and they ran one after another: 54 s of the
+`checks` job of run 50983462125, of which `shell` is 18.5 s and `cppcheck` 11.1 s. `tools/gate.sh` now
+runs them side by side, one for each processor, the two longest first, and reports them in the
+order they had. Every check runs and is judged as before. They may share a host because each only
+reads the tree, writes in a scratch directory of its own and is graded on no time: all of them at
+once, three times, gave the same verdicts and left no file in the tree. A check that is killed
+before it can say how it ended is red.
+
+Measured on the pull request's own run, 50987241866: the conventions checks took about 41 s and not
+54, the gate step 63 s and not 77, the job 97 s and not 110. It is no more than that because
+`shell` already runs eight shellchecks at a time and the runner has four processors: what is left
+is work, not waiting. One run of each is one sample.
+
+`fmt` and `clippy` stay as they were, after them: `clippy` uses every processor itself. No other
+step is run beside another; those that are graded on time still have the host to themselves.

@@ -13,7 +13,9 @@
 #                              embeds web/dist), the Home Assistant integration (integrations/),
 #                              the ESP32-S3 endpoint (firmware/)
 # A file under fixtures/, config/ or third_party/, or a root .conf, touches every crate and tree
-# that names its path. The workspace manifest, the lock file, the toolchain pin and the nextest
+# that names its path. A test that reads a file of a tree its manifest does not name is
+# followed by hand (READ BY TESTS below), and selects its own crate alone, not what depends on
+# it. The workspace manifest, the lock file, the toolchain pin and the nextest
 # configuration touch every crate.
 #   step <name>                a full-gate step (tools/gate.sh) whose own script changed, with the
 #                              steps it needs before it (P15, decided by the owner 2026-12-21;
@@ -31,7 +33,7 @@
 #                                                build firmware-esp32s3-qemu ota-qemu
 #     tools/endpoint-package.sh                  endpoint-packages
 #   (tools/web.sh prints `web`, as web/ does, without chorus-server's tests.)
-# Anything else (docs, other tools, workflows) prints nothing: the conventions checks, which the
+# Anything else (other docs and tools, workflows) prints nothing: the conventions checks, which the
 # changed-only gate always runs, are what hold those. tools/gate.sh, tools/changed.sh,
 # tools/lib.sh and tools/firmware-image.sh feed nearly every step; their test is the full gate,
 # which a pull request labelled `full-gate` runs (.github/workflows/ci.yml).
@@ -60,12 +62,26 @@ fi
 mapfile -t files < <(printf '%s\n' "$listed" | sed '/^$/d' | sort -u)
 
 dirs=()
+tests=()
 all=0
 web=0
 ha=0
 firmware=0
 steps=()
 for f in "${files[@]}"; do
+    # READ BY TESTS: files the tests of another tree open by path.
+    case "$f" in
+        crates/client-linux/src/sync.rs) firmware=1 ;;               # firmware/tests/test_playout.c
+        crates/server/src/metrics.rs) ha=1 ;;                        # tests/aiochorus/test_metrics.py
+        docs/chorusctl.md) tests+=(chorus-ctl) ;;                    # tests/docs.rs
+        docs/mqtt.md) tests+=(chorus-mqtt) ;;                        # tests/payloads.rs
+        docs/measurements/low-latency-budget-sim.md | docs/measurements/latency-growth-sim.md)
+            tests+=(chorus-sync) ;;                                  # tests/{lowlat_budget,latency_growth}.rs
+        docs/measurements/rig3-*.md) tests+=(chorus-measure) ;;      # tests/report_shape.rs
+        deploy/endpoint/chorus-client.service) tests+=(chorus-client-linux) ;; # endpoint_package_config.rs
+        docs/control-page.md) dirs+=(crates/server) ;;               # control.rs embeds it
+        docs/control-plane.md | docs/chimes.md | docs/decisions/0103-*) web=1 ;; # web/test
+    esac
     # A gate step's own script: that step and the steps it needs before it (the table above).
     case "$f" in
         tools/image.sh | tools/zig-musl-cc.sh | deploy/compose.yaml)
@@ -85,11 +101,18 @@ for f in "${files[@]}"; do
     esac
     case "$f" in
         Cargo.toml | Cargo.lock | rust-toolchain.toml | .config/nextest.toml) all=1 ;;
-        crates/*/*) d="${f#crates/}"; dirs+=("crates/${d%%/*}") ;;
+        crates/*/*)
+            d="${f#crates/}"
+            dirs+=("crates/${d%%/*}")
+            # crates/audio-path/src/scan.rs reads the source of every crate.
+            [[ "$f" != *.rs ]] || tests+=(chorus-audio-path)
+            ;;
         # chorus-server embeds web/dist (crates/server/build.rs) and its tests read it.
         web/*) web=1; dirs+=("crates/server") ;;
         integrations/*) ha=1 ;;
-        firmware/*) firmware=1 ;;
+        # crates/protocol/tests/firmware_session.rs builds the endpoint from firmware/ and holds
+        # a session with it.
+        firmware/*) firmware=1; tests+=(chorus-protocol) ;;
         fixtures/* | config/* | third_party/* | *.conf)
             # The path's first two components (fixtures/dsp, config/sync.conf), as the
             # code names them.
@@ -104,7 +127,7 @@ for f in "${files[@]}"; do
             while IFS= read -r hit; do
                 case "$hit" in
                     crates/*) d="${hit#crates/}"; dirs+=("crates/${d%%/*}") ;;
-                    firmware/*) firmware=1 ;;
+                    firmware/*) firmware=1; tests+=(chorus-protocol) ;;
                     web/*) web=1 ;;
                     integrations/*) ha=1 ;;
                 esac
@@ -114,7 +137,7 @@ for f in "${files[@]}"; do
 done
 
 if [ "$only" = rust ]; then
-    if [ "$all" = 1 ] || [ "${#dirs[@]}" -gt 0 ]; then echo rust; fi
+    if [ "$all" = 1 ] || [ "${#dirs[@]}" -gt 0 ] || [ "${#tests[@]}" -gt 0 ]; then echo rust; fi
     exit 0
 fi
 
@@ -132,10 +155,10 @@ done
 [ "$web" = 1 ] && echo web
 [ "$ha" = 1 ] && echo ha
 [ "$firmware" = 1 ] && echo firmware
-[ "$all" = 0 ] && [ "${#dirs[@]}" -eq 0 ] && exit 0
+[ "$all" = 0 ] && [ "${#dirs[@]}" -eq 0 ] && [ "${#tests[@]}" -eq 0 ] && exit 0
 
 cargo metadata --no-deps --format-version 1 --locked |
-    CHANGED_ALL="$all" CHANGED_DIRS="${dirs[*]:-}" ROOT="$(pwd)" python3 -c '
+    CHANGED_ALL="$all" CHANGED_DIRS="${dirs[*]:-}" CHANGED_TESTS="${tests[*]:-}" ROOT="$(pwd)" python3 -c '
 import json, os, sys
 meta = json.load(sys.stdin)
 root = os.environ["ROOT"]
@@ -157,6 +180,8 @@ while todo:
             want.add(u)
             todo.append(u)
 want |= {t for n in want for t in testers[n]}
+# Read by its tests alone, so nothing that depends on it can differ.
+want |= set(os.environ["CHANGED_TESTS"].split())
 for n in sorted(want):
     lib = any("lib" in t["kind"] or "rlib" in t["kind"] for t in pkgs[n]["targets"])
     print("crate", n, "lib" if lib else "bin")

@@ -96,3 +96,30 @@ and `full-verdict`), the same parts as `nightly.yml`'s, and the changed-only job
 wait of decision 4 is an estimated 15 minutes and not 45 (0112's note of the same day has the
 parts and the times). `tools/gate-targets-test.sh` now compares the two workflows' jobs, so a
 change to one that is not in both fails.
+
+## Note, 2026-12-22: reads no manifest shows
+
+The review of the note above found tests that read files of a tree they do not depend on, so a pull
+request that broke them was green and the nightly was not. `tools/changed.sh` now names them:
+
+- any crate's Rust source selects `chorus-audio-path`, whose tests scan all of them for a settable
+  clock on the audio path. It has no dependency, so this costs seconds;
+- `firmware/` selects `chorus-protocol`, whose `firmware_session` holds a session with the
+  endpoint built from that tree, and so does a shared file `firmware/` names (its longest test
+  took 48 s in CI). A firmware pull request ran no Rust test before;
+- `crates/client-linux/src/sync.rs` selects the firmware's host suites, one of which compares its
+  constants, and `crates/server/src/metrics.rs` the Home Assistant suites, which parse it;
+- the documents and the unit file that tests compare with the program: `docs/chorusctl.md`,
+  `docs/mqtt.md`, the two generated
+  `docs/measurements/*-sim.md`, the `rig3-*.md` reports beside them, `docs/control-page.md` (the
+  server embeds it), `docs/control-plane.md`, `docs/chimes.md`, ADR 0103 and
+  `deploy/endpoint/chorus-client.service`.
+
+The crates picked this way are picked alone: their tests read the files, they do not contain them.
+
+**Left to the nightly:** three suites of `chorus-server` also build the endpoint (`adoption`,
+`firmware_install` and `metrics_scrape`). Selecting the server for every firmware change would
+add its whole suite, over 4 minutes on three runners, to reach them. So are the four
+capture scripts under `tools/` that `chirp_pairs_with_lag` reads, for the same reason, and a
+server change against `firmware/tests/{session-outage,identity-session,dsp-session}.sh`, which
+run in `firmware-check`.
