@@ -366,6 +366,19 @@ fn encode_record(record: &Record, out: &mut Vec<u8>) -> Result<(), WireError> {
     Ok(())
 }
 
+/// The fewest bytes a question takes: a root name, a type and a class.
+const MIN_QUESTION_LEN: usize = 5;
+
+/// The fewest bytes a record takes: a root name, a type, a class, a time to
+/// live and a data length of zero.
+const MIN_RECORD_LEN: usize = 11;
+
+/// How many entries to reserve for: what the header counts, but never more
+/// than fit in the bytes that are `left`.
+fn room_for(count: usize, left: usize, least: usize) -> usize {
+    count.min(left / least)
+}
+
 /// Decode a message.
 pub fn decode(bytes: &[u8]) -> Result<Message, WireError> {
     if bytes.len() < 12 {
@@ -382,7 +395,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message, WireError> {
         u16::from_be_bytes([bytes[10], bytes[11]]) as usize,
     ];
     let mut at = 12usize;
-    let mut questions = Vec::with_capacity(counts[0]);
+    let mut questions = Vec::with_capacity(room_for(counts[0], bytes.len() - at, MIN_QUESTION_LEN));
     for _ in 0..counts[0] {
         let name = read_name(bytes, &mut at)?;
         let qtype = read_u16(bytes, &mut at)?;
@@ -395,7 +408,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message, WireError> {
     }
     let mut sections: Vec<Vec<Record>> = Vec::with_capacity(3);
     for count in &counts[1..] {
-        let mut records = Vec::with_capacity(*count);
+        let mut records = Vec::with_capacity(room_for(*count, bytes.len() - at, MIN_RECORD_LEN));
         for _ in 0..*count {
             records.push(read_record(bytes, &mut at)?);
         }
@@ -835,6 +848,22 @@ mod tests {
         // Counts of zero read nothing of what follows.
         let empty = decode(&message_of([0; 4], b"\xFF\xFF")).unwrap();
         assert_eq!(empty.records().count() + empty.questions.len(), 0);
+    }
+
+    #[test]
+    fn room_is_reserved_for_no_more_than_the_message_can_hold() {
+        // The smallest entries there are, so a fit is exact.
+        let question = [0, 0, 12, 0, 1];
+        let record = record_of(&[0], 99, 0, &[]);
+        assert_eq!(question.len(), MIN_QUESTION_LEN);
+        assert_eq!(record.len(), MIN_RECORD_LEN);
+        assert!(decode(&message_of([3, 0, 0, 0], &question.repeat(3))).is_ok());
+        assert!(decode(&message_of([0, 3, 0, 0], &record.repeat(3))).is_ok());
+
+        assert_eq!(room_for(usize::from(u16::MAX), 0, MIN_RECORD_LEN), 0);
+        assert_eq!(room_for(usize::from(u16::MAX), 32, MIN_RECORD_LEN), 2);
+        assert_eq!(room_for(3, 33, MIN_RECORD_LEN), 3);
+        assert_eq!(room_for(1, 9000, MIN_RECORD_LEN), 1);
     }
 
     #[test]
