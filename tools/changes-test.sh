@@ -178,6 +178,29 @@ expect assembling_nothing_is_refused 1 "no fragment waits" changes assemble 0.4.
 sed -i 's/^## v0.3.0 .*/## 0.3.0/' "$R/CHANGELOG.md"
 expect a_heading_of_another_form_is_refused 1 "first '## ' heading" changes newest
 
+# --- the files that state the version ----------------------------------------
+
+tree
+expect the_version_files_agree 0 "version: 0.2.0 in" changes agree
+for f in Cargo.toml Cargo.lock firmware/src/session.c; do
+    tree
+    sed -i '0,/0\.2\.0/ s/0\.2\.0/0.2.1/' "$R/$f"
+    expect "a_version_that_differs_is_named: $f" 1 "says '0.2.1', CHANGELOG.md says 0.2.0" changes agree
+done
+tree
+sed -i 's/^## v0.2.0/## v0.3.0/' "$R/CHANGELOG.md"
+expect the_changelog_ahead_is_refused 1 "firmware/src/session.c says '0.2.0'" changes agree
+n=bump_writes_them_all_and_no_dependency
+if changes bump > /dev/null && [ "$(grep -c 0.3.0 "$R/Cargo.toml" "$R/Cargo.lock" | paste -sd' ' -)" = "$R/Cargo.toml:1 $R/Cargo.lock:1" ] &&
+    grep -A1 '"other"' "$R/Cargo.lock" | grep -q '"0.2.0"' && grep -q 'other = { version = "0.2.0"' "$R/Cargo.toml"; then
+    pass "$n"
+else
+    fail "$n" "$(cat "$R/Cargo.toml" "$R/Cargo.lock")"
+fi
+tree
+: > "$R/firmware/src/session.c"
+expect a_file_that_states_none_is_refused 1 "firmware/src/session.c says ''" changes agree
+
 # --- which pull requests are asked for a fragment ----------------------------
 
 check() {

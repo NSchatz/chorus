@@ -8,6 +8,8 @@
 #   bash tools/changes.sh section <x.y.z>           that version's part of CHANGELOG.md
 #   bash tools/changes.sh next <x.y.z>              the version the fragments make after that one
 #   bash tools/changes.sh assemble <x.y.z> <date>   the fragments into CHANGELOG.md, then removed
+#   bash tools/changes.sh agree                     every file that states the version says the newest
+#   bash tools/changes.sh bump                      write the newest version into those files
 #
 # Exit 0, or 1 with the reason.
 set -euo pipefail
@@ -103,6 +105,43 @@ assemble() {
     while IFS= read -r -d '' f; do rm -- "$f"; done < <(entries)
 }
 
+# The files that state chorus's version: the workspace in Cargo.toml (every crate takes it from
+# there), the workspace's crates in Cargo.lock (the packages with no source), and what the
+# firmware calls itself in its hello.
+agree() {
+    local want got rc=0 name crates=0
+    want="$(newest)"
+    # say <file> <version it states>
+    say() {
+        [ "$2" = "$want" ] && return 0
+        echo "version: $1 says '$2', CHANGELOG.md says $want"
+        rc=1
+    }
+    got="$(sed -n '/^\[workspace\.package\]$/,/^\[/ s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+    say Cargo.toml "$got"
+    while read -r name got; do
+        crates=$((crates + 1))
+        say "Cargo.lock's $name" "$got"
+    done < <(awk -F'"' 'function out() {if (name != "" && !src) print name, ver; name = ""; src = 0}
+        /^\[\[package\]\]/ {out()} /^name = / {name = $2} /^version = / {ver = $2} /^source = / {src = 1} END {out()}' Cargo.lock)
+    [ "$crates" -gt 0 ] || say Cargo.lock "no crate of this workspace"
+    got="$(sed -n 's/^#define CHORUS_SESSION_SOFTWARE "chorus-endpoint \(.*\)"$/\1/p' firmware/src/session.c)"
+    say firmware/src/session.c "$got"
+    [ "$rc" = 0 ] && echo "version: $want in CHANGELOG.md, Cargo.toml, Cargo.lock ($crates crates) and firmware/src/session.c"
+    return "$rc"
+}
+
+bump() {
+    local want
+    want="$(newest)"
+    sed -i '/^\[workspace\.package\]$/,/^\[/ s/^version = ".*"$/version = "'"$want"'"/' Cargo.toml
+    awk -v v="$want" 'function out(  i) {for (i = 1; i <= n; i++) {if (!src && l[i] ~ /^version = /) l[i] = "version = \"" v "\""; print l[i]} n = 0; src = 0}
+        /^\[\[package\]\]/ {out(); pkg = 1} !pkg {print; next} /^source = / {src = 1} {l[++n] = $0} END {out()}' Cargo.lock > Cargo.lock.new
+    mv Cargo.lock.new Cargo.lock
+    sed -i 's/^\(#define CHORUS_SESSION_SOFTWARE "chorus-endpoint \).*"$/\1'"$want"'"/' firmware/src/session.c
+    agree
+}
+
 case "${1:-}" in
     check) check ;;
     name) printf '%s\n' "${2:?a branch}" | sed -e 's/[^A-Za-z0-9_-]/-/g' -e 's/^-*//' -e 's/^$/change/' ;;
@@ -117,5 +156,7 @@ case "${1:-}" in
         newest > /dev/null
         assemble "$2" "$3"
         ;;
-    *) refuse "usage: tools/changes.sh check | name <branch> | newest | section <x.y.z> | next <x.y.z> | assemble <x.y.z> <date>" ;;
+    agree) agree ;;
+    bump) bump ;;
+    *) refuse "usage: tools/changes.sh check | agree | bump | name <branch> | newest | section <x.y.z> | next <x.y.z> | assemble <x.y.z> <date>" ;;
 esac

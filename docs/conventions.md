@@ -54,6 +54,7 @@ How the rules work:
 | 25 | The Home Assistant integration | `tools/conventions/check-ha-integration.sh`; `tools/conventions/check-ha-export.sh` (the pinned install copy is reproducible); gate step `ha-test`: `make ha-test` (ruff, `mypy --strict`, the tests under the pinned harness with coverage, the no-unauthenticated-endpoint test; a run narrowed with `HA_TEST_ARGS` is the inner loop, not this step); gate step `ha-hassfest`: `make ha-hassfest` (Home Assistant's own hassfest from the pinned core checkout); gate step `ha-live`: `make ha-live` (the integration against the built `chorus-server` on loopback, full tier); each of the three runs or is red, never `SKIPPED` |
 | 26 | The parity checklist | `tools/conventions/check-parity.sh` |
 | 27 | Change fragments | `tools/conventions/check-changes.sh` |
+| 28 | One version | `tools/conventions/check-version.sh` |
 
 The rest of this file is each rule in full, in table order.
 
@@ -500,3 +501,11 @@ rule was written, #292 to #297, are not asked for one. `tools/changes-test.sh` (
 tests the check. **Review-only (no check):** a line is true, says what the change means for a user, and has
 the right kind; a `No-user-change` is right; and a change under `tools/` that alters what is
 shipped has a fragment though none is asked for.
+
+## 28. One version
+
+`CHANGELOG.md`'s first `## vX.Y.Z (YYYY-MM-DD)` heading is chorus's version, and only a release's
+pull request changes it (rule 27). `check-version.sh` fails when the workspace version in
+`Cargo.toml`, a crate of the workspace in `Cargo.lock` or the name the firmware gives itself
+(`CHORUS_SESSION_SOFTWARE` in `firmware/src/session.c`) says another. The Home Assistant
+integration's own version, in its manifest, is separate.
