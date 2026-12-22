@@ -9,6 +9,9 @@ Every session here is the owner's (brief §0.6); each is an owner step of its ow
 in the owner's agent harness). How a bench script turns a run into a report and a
 pull request is `docs/bench.md`.
 
+**Start with `docs/first-sound.md`** (2026-12-22): the owner chose one real room first, and it is
+the shortest buy list and session that makes a sound. This packet is what follows it.
+
 Nothing in this file is a measurement. Every expected result below is a criterion or an
 `ASSUMED` estimate, and only a report under `docs/measurements/` with `Source: hardware` is timing
 evidence (BRIEF.md section 3.1 rule 3).

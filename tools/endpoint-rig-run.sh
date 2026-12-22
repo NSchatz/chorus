@@ -170,8 +170,13 @@ read -r -a SERVER_EXTRA_ARGS <<< "${CHORUS_SERVER_EXTRA_ARGS:-}"
 mkdir -p "$LOG_DIR"
 
 say "chorus: starting the server; both endpoints join the SAME stream"
+# The ESP32-S3 keeps this server's key, so it is the bench machine's lasting one. The server in
+# turn keeps every endpoint's, so the Linux endpoint, whose key is this run's only, has an id
+# that is this run's only too.
+IDENTITY_DIR="$(bench_identity_dir)"
+LINUX_ENDPOINT_ID="endpoint-rig-linux-$(date +%s)"
 "$BIN_DIR/chorus-server" \
-    --ephemeral-identity \
+    --identity-dir "$IDENTITY_DIR" \
     --listen "0.0.0.0:$PORT" \
     --source chirp \
     --measure-config "$REPO_ROOT/config/measure.conf" \
@@ -204,7 +209,7 @@ case "$SERVER_REPLY" in
 esac
 
 say "chorus: starting the Linux endpoint on $CHORUS_SECOND_ENDPOINT"
-REMOTE_COMMAND="chorus-client --ephemeral-identity --endpoint-id endpoint-rig-linux --server ${SERVER_HOST}:${PORT} \
+REMOTE_COMMAND="chorus-client --ephemeral-identity --endpoint-id $LINUX_ENDPOINT_ID --server ${SERVER_HOST}:${PORT} \
 --device ${CHORUS_SECOND_DEVICE:-default} \
 --delay-log endpoint-rig-linux.log \
 --min-us $(conf min_us) --max-us $(conf max_us) \
