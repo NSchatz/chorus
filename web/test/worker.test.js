@@ -14,7 +14,7 @@ const SCOPE = `${ORIGIN}/app/`;
 const SHELL = ["", "assets/app-7ZM4XPDE.css", "assets/main-65UAVUNQ.js", "manifest.webmanifest", "icons/icon-192.png"];
 
 // The server's API routes the app or any page of this origin may ask for
-// (crates/server/src/control.rs): the state, the command, the artwork and
+// (crates/server/src/control/routes.rs): the state, the command, the artwork and
 // every event stream.
 const API = [
   ["GET", "/api/state"],

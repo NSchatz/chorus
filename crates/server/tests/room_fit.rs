@@ -732,7 +732,7 @@ fn the_code_that_holds_a_recording_opens_no_file_and_prints_only_the_outcomes_li
             word
         );
     }
-    let control = include_str!("../src/control.rs");
+    let control = include_str!("../src/control/routes.rs");
     let start = control.find("fn serve_room_fit").expect("the route");
     let route = &control[start..];
     let route = &route[..route.find("\n}\n").expect("the route's end")];

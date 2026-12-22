@@ -9,7 +9,7 @@
 //!
 //! This is the layer underneath. A peer that stops draining its TCP receive
 //! window - rather than closing - used to block the worker holding its stream
-//! inside `write`, until `crates/server/src/control.rs::WRITE_TIMEOUT` gave the
+//! inside `write`, until `crates/server/src/control/http.rs::WRITE_TIMEOUT` gave the
 //! slot back. Every stream is now written by ONE thread, the event writer
 //! (`crates/server/src/events.rs`), on non-blocking sockets, so the hazard is
 //! a different one and so is the demonstration, over real sockets against the
@@ -49,7 +49,7 @@ const WORKERS: usize = 1;
 /// a write to the stalled peer holding the writer for [`WRITE_TIMEOUT`].
 const PROMPT: Duration = Duration::from_secs(2);
 
-/// `crates/server/src/control.rs::WRITE_TIMEOUT`.
+/// `crates/server/src/control/http.rs::WRITE_TIMEOUT`.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long step 4 may take. The write timeout plus room for a loaded machine;
