@@ -948,8 +948,9 @@ Clarified in goal 11 (ADR 0079, the server accepting a line-in):
 - The input's session ending is the input going: whatever plays it stops.
 - One started input per session: neither `stream_format` nor a chunk names its
   `source_id`, so a server cannot tell two inputs' streams apart on one
-  session. An endpoint offers one input (ADR 0066, source id 1); a second one
-  needs a `source_id` on the upstream stream first.
+  session. The server does not check for a second start; the Linux client
+  offers one input (ADR 0066, source id 1). Playing two at once needs a
+  `source_id` on the upstream stream first.
 
 ## The voice role
 
