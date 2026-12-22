@@ -566,7 +566,8 @@ cargo build --release -p chorus-server -p chorus-client-linux
 ./target/release/chorus-client --server 127.0.0.1:4010 --device default --ephemeral-identity
 ```
 
-- `--source` also takes a file, `chirp` (the rig's test signal) or `fifo:<path>`. A FIFO is a
+- `--source` also takes `silence` (what a server for a house is given: an idle room hears its
+  source), a file, `chirp` (the rig's test signal) or `fifo:<path>`. A FIFO is a
   named pipe the server holds open, so a player can write PCM into it. An underrun plays as
   silence.
 - `--allow-non-realtime --allow-unlocked-memory` are for a development machine. Without them the

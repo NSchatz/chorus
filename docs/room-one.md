@@ -20,7 +20,9 @@ session, which has to stay on while music plays:
 ```
 
 - **The same identity directory as before**: the speaker knows this server by it.
-- `--zone living` makes one room; add one `--zone` and raise `--slots` for each further room.
+- `--zone living` makes one room. Rooms are read from here at the **first start only**; after that
+  the state file holds them. For more rooms, name them all before the first start (one `--zone`
+  each, and `--slots` as many), or stop the server, delete `zones.state` and set the rooms up again.
 - `--source` is what a room hears while nothing plays in it. `tone` here would be a hum all day.
 - A firewall must let in TCP 4010 (speakers), 4020 (the app) and 4030 (phone apps), and UDP 1900
   (how phone apps find the room). There is no login: keep it to the home network.
@@ -32,7 +34,7 @@ Open `http://ADDRESS:4020/app/` on a phone or computer, with the server's addres
 1. **Turn the room down first.** A new room starts at 100 %. Set it to about 20 % on its card.
 2. Open "Speakers". The prototype is listed as new and "Connected"; if it is not, use its console
    as in the first session (`server ADDRESS:4010`). Give it a name, and choose the room.
-3. Under "Rename", the room can be called what the household calls it.
+3. "Rename", on the room's card on the home screen, calls the room what the household calls it.
 4. "Limits", on the room's card, holds the loudest it may ever play. Set it once the speaker has
    been heard at a level that is loud enough.
 
@@ -63,10 +65,45 @@ owner supplies:
 3. **A computer with Docker and a network cable.** Each receiver needs an address of its own on
    the home network, which Wi-Fi usually refuses.
 
-The setup is `docs/soloist.md`, "Running the receivers", with one receiver for one room:
-`CHORUS_SOLOIST_RECEIVERS=1`. There the server runs as a container too, which keeps its identity in
-its own volume. Bring the prototype along by copying `server.key` and `adopted-endpoints` from the
-bench identity directory into that volume before the first start; otherwise the speaker refuses
-the new server until it is made to forget the old one (`docs/first-sound.md`, step 5).
+First do steps 1 to 4 of `docs/soloist.md`, "Running the receivers" (the network, the directories,
+the program and the key). The server then runs as a container beside the receiver. Stop the one of
+section 1, and take its rooms, its identity and the speaker's along, or the speaker refuses the
+new server:
+
+```
+sudo install -d -o 65532 -g 65532 -m 700 /srv/chorus/state
+sudo cp ~/.local/state/chorus-bench/zones.state ~/.local/state/chorus-bench/identity/server.key \
+    ~/.local/state/chorus-bench/identity/adopted-endpoints /srv/chorus/state/
+sudo chown -R 65532:65532 /srv/chorus/state
+```
+
+Save this as `room-one.compose.yaml` in a checkout of the release. It keeps the phone apps of
+section 3, which the repository's own compose files leave off:
+
+```yaml
+services:
+  chorus-server:
+    volumes:
+      - type: bind
+        source: /srv/chorus/state
+        target: /var/lib/chorus
+    command: [--listen, "0.0.0.0:4010", --control-listen, "0.0.0.0:4020",
+      --state-file, /var/lib/chorus/zones.state, --source, silence, --serve-forever,
+      --slots, "1", --players, "1", --upnp,
+      --soloist-dir, /run/chorus/soloist, --soloist-receivers, "1"]
+```
+
+Then, with the release's version for `VERSION`:
+
+```
+export CHORUS_IMAGE=ghcr.io/nschatz/chorus-server:VERSION
+export CHORUS_SOLOIST_IMAGE=ghcr.io/nschatz/chorus-soloist:VERSION
+export CHORUS_SOLOIST_RECEIVERS=1
+docker compose -f deploy/soloist/compose.yaml up -d
+docker compose -f deploy/compose.yaml -f deploy/soloist/server.compose.yaml \
+    -f room-one.compose.yaml up -d
+```
+
+The room and the speaker must show in the app as before.
 
 Then the room's name shows in the Spotify app's list of devices.
