@@ -196,6 +196,122 @@ wake   ringing  06:45  mon,tue,wed,thu,fri  bedroom  chime:bell  0.300
 }
 
 #[test]
+fn sound_get_from_the_rich_state() {
+    assert_eq!(
+        printed("v2/state-rich", &["sound", "get", "living"]),
+        "\
+bass: 3 dB
+treble: -2 dB
+loudness: on
+night: off
+speech: on
+tv-upmix: ambient
+sub: crossover 100 Hz, level -3.50 dB, polarity inverted
+av-trim: 40 ms
+"
+    );
+    let kitchen = printed("v2/state-rich", &["sound", "get", "kitchen"]);
+    assert!(
+        kitchen.contains("polarity normal (no sub in the room's bonded set)\n"),
+        "{}",
+        kitchen
+    );
+    assert_eq!(
+        cut_out_of("v2/state-rich", &["sound", "get", "living"]),
+        cut_out_of("v2/state-rich", &["rooms", "show", "living"])
+    );
+}
+
+#[test]
+fn bonds_list_from_the_rich_state() {
+    assert_eq!(
+        printed("v2/state-rich", &["bonds", "list"]),
+        "\
+ROOM    MEMBERS
+living  endpoint-a:FL endpoint-b:FR endpoint-c:LFE
+"
+    );
+    let json = printed("v2/state-rich", &["bonds", "list", "--json"]);
+    assert!(
+        json.starts_with(r#"[{"id":"living","bond":[{"endpoint":"endpoint-a","role":"FL"},"#)
+            && json.contains(r#"{"id":"kitchen","bond":[]}"#),
+        "{}",
+        json
+    );
+}
+
+#[test]
+fn sleep_list_says_the_time_left_where_the_server_does() {
+    assert_eq!(
+        printed("v2/state-facts", &["sleep", "list"]),
+        "\
+TARGET   MINUTES  LEFT
+bedroom  30       18 min
+kitchen  45       45 min
+"
+    );
+    assert_eq!(
+        printed("v2/state-rich", &["sleep", "list"]),
+        "TARGET  MINUTES  LEFT\nlive-1  45       -\n"
+    );
+    cut_out_of("v2/state-facts", &["sleep", "list"]);
+}
+
+#[test]
+fn quiet_list_from_a_room_inside_its_window_and_one_switched_off() {
+    assert_eq!(
+        printed("v2/state-rich", &["quiet", "list"]),
+        "\
+ROOM     NOW     DAYS  HOURS        LIMIT
+bedroom  active  fri   22:00-07:00  0.200
+"
+    );
+    assert_eq!(
+        printed("v2/state-quiet-disabled", &["quiet", "list"]),
+        "\
+ROOM     NOW  DAYS  HOURS        LIMIT
+bedroom  off  fri   22:00-07:00  0.200
+"
+    );
+    assert_eq!(
+        printed("v2/state-quiet-disabled", &["quiet", "list", "--json"]),
+        concat!(
+            r#"[{"id":"bedroom","quiet":[{"days":["fri"],"start":"22:00","end":"07:00","#,
+            r#""limit":0.200,"active":true}],"quiet_enabled":false}]"#,
+            "\n"
+        )
+    );
+}
+
+#[test]
+fn announcements_play_lists_the_new_one_and_how_the_last_ended() {
+    let state = vector("v2/state-empty").replacen(
+        r#""inputs":[]"#,
+        concat!(
+            r#""inputs":[],"announcements":[{"id":7,"target":"kitchen","rooms":["kitchen"],"#,
+            r#""state":"failed","reason":"http status 404"},{"id":8,"target":"downstairs","#,
+            r#""rooms":["living","kitchen"],"state":"playing"}]"#
+        ),
+        1,
+    );
+    let fake = Fake::answering(&[("200 OK", &state)]);
+    let url = "http://ha.example:8123/a.mp3";
+    let outcome = ctl(&fake.address, &["announcements", "play", "downstairs", url]);
+    assert_eq!(
+        (outcome.code, outcome.stdout.as_str()),
+        (
+            0,
+            "\
+ID  TARGET      ROOMS           STATE    REASON
+7   kitchen     kitchen         failed   http status 404
+8   downstairs  living,kitchen  playing  -
+"
+        )
+    );
+    fake.requests();
+}
+
+#[test]
 fn endpoints_list_and_show_from_the_speakers_state() {
     assert_eq!(
         printed("v2/state-speakers", &["endpoints", "list"]),
@@ -304,6 +420,10 @@ fn an_empty_state_says_so_and_its_json_is_empty_arrays() {
             "{\"groups\":[],\"saved_groups\":[]}\n",
         ),
         (vec!["inputs", "list"], "no inputs\n", "[]\n"),
+        (vec!["bonds", "list"], "no bonded sets\n", "[]\n"),
+        (vec!["sleep", "list"], "no sleep timers\n", "[]\n"),
+        (vec!["quiet", "list"], "no quiet hours\n", "[]\n"),
+        (vec!["announcements", "list"], "no announcements\n", "[]\n"),
         (
             vec!["endpoints", "list"],
             "no speakers or endpoints\n",

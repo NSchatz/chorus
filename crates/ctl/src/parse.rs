@@ -9,12 +9,19 @@
 //! A mutating verb becomes a typed catalog [`Command`]; the bytes sent are that
 //! command's own `encode()`, so they are the catalog's by construction.
 
+use std::fmt::Display;
+use std::str::FromStr;
 use std::time::Duration;
 
 use chorus_control::rooms::{
-    Alarm, ClockTime, Days, InputId, InputLabel, InputRole, PlaybackAction, Source, StoredKind,
-    StoredSource, ALARM_SOURCE_SPELLINGS, MAX_DURATION_MIN, MAX_RAMP_S, MAX_SNOOZE_MIN,
+    Alarm, BondMember, ClockTime, Days, InputId, InputLabel, InputRole, PlaybackAction,
+    QuietWindow, Role, Source, StoredKind, StoredSource, ALARM_SOURCE_SPELLINGS, MAX_DURATION_MIN,
+    MAX_RAMP_S, MAX_SLEEP_MIN, MAX_SNOOZE_MIN,
 };
+use chorus_control::sound::{
+    FixedPoint, Polarity, SoundSettings, CROSSOVER_HZ, SUB_LEVEL_CDB, TONE_DB,
+};
+use chorus_control::theater::{TvUpmix, AV_TRIM_MS};
 use chorus_control::{Command, Volume};
 
 use crate::grammar::{
@@ -41,6 +48,10 @@ pub enum View {
     Groups,
     /// The volume of a room or a group.
     Volume(Target),
+    /// How a room sounds.
+    Sound(String),
+    /// The bonded sets.
+    Bonds,
     /// The inputs.
     Inputs,
     /// The labelled inputs.
@@ -50,6 +61,12 @@ pub enum View {
     /// What a snooze asked for. The server answers before its schedule has
     /// recorded the snooze, so the state it answers cannot show one.
     Snooze(String),
+    /// The sleep timers.
+    Sleep,
+    /// The quiet hours.
+    Quiet,
+    /// The announcements.
+    Announcements,
     /// The stored sources.
     Sources,
     /// The speakers and the endpoints.
@@ -249,8 +266,14 @@ fn step(text: &str, line: &str) -> Result<i32, Usage> {
 }
 
 /// Whole `what`, `min` to `max`.
-fn whole(what: &str, text: &str, min: u32, max: u32, line: &str) -> Result<u32, Usage> {
-    match text.parse::<u32>() {
+fn whole<T: FromStr + PartialOrd + Display>(
+    what: &str,
+    text: &str,
+    min: T,
+    max: T,
+    line: &str,
+) -> Result<T, Usage> {
+    match text.parse::<T>() {
         Ok(n) if (min..=max).contains(&n) => Ok(n),
         _ => Err(usage(
             format!("'{}' is not whole {}, {} to {}", text, what, min, max),
@@ -259,11 +282,14 @@ fn whole(what: &str, text: &str, min: u32, max: u32, line: &str) -> Result<u32, 
     }
 }
 
+/// What `daily` stands for.
+const EVERY_DAY: &str = "mon,tue,wed,thu,fri,sat,sun";
+
 /// An alarm's days: `once`, `daily`, or day names in week order.
 fn days(text: &str, line: &str) -> Result<Days, Usage> {
     let named = match text {
         "once" => return Ok(Days::NONE),
-        "daily" => "mon,tue,wed,thu,fri,sat,sun",
+        "daily" => EVERY_DAY,
         named => named,
     };
     Days::from_names(named.split(',')).map_err(|problem| {
@@ -275,6 +301,178 @@ fn days(text: &str, line: &str) -> Result<Days, Usage> {
             line.to_string(),
         )
     })
+}
+
+/// The windows of `quiet set`, three operands each.
+fn windows(operands: &[String], line: &str) -> Result<Vec<QuietWindow>, Usage> {
+    let wrong = |problem: String| {
+        usage(
+            format!(
+                "{}; a window is <days> <start>-<end> <limit>, for example \
+                 mon,tue 22:00-07:00 0.250, or daily for the days",
+                problem
+            ),
+            line.to_string(),
+        )
+    };
+    if operands.is_empty() {
+        return Err(wrong("no window is given".to_string()));
+    }
+    operands
+        .chunks(3)
+        .map(|window| {
+            let mut words = window.to_vec();
+            if words[0] == "daily" {
+                words[0] = EVERY_DAY.to_string();
+            }
+            QuietWindow::from_persisted(&words.join(" ")).map_err(wrong)
+        })
+        .collect()
+}
+
+/// The `<setting> <value>` pairs of `sound set` and `sound sub`: at least one,
+/// each setting one of `names` and given once.
+fn settings<'a>(
+    operands: &'a [String],
+    names: &[&str],
+    line: &str,
+) -> Result<Vec<(&'a str, &'a str)>, Usage> {
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    for pair in operands.chunks(2) {
+        let name = pair[0].as_str();
+        let problem = if !names.contains(&name) {
+            format!(
+                "'{}' is not a setting: the settings are {}",
+                name,
+                names.join(", ")
+            )
+        } else if pairs.iter().any(|(given, _)| *given == name) {
+            format!("'{}' is given twice", name)
+        } else if let Some(value) = pair.get(1) {
+            pairs.push((name, value.as_str()));
+            continue;
+        } else {
+            format!("'{}' needs a value", name)
+        };
+        return Err(usage(problem, line.to_string()));
+    }
+    if pairs.is_empty() {
+        return Err(usage(
+            format!("no setting is given: the settings are {}", names.join(", ")),
+            line.to_string(),
+        ));
+    }
+    Ok(pairs)
+}
+
+/// The value of a setting that is one of a few words.
+fn word<T>(name: &str, text: &str, read: Option<T>, are: &str, line: &str) -> Result<T, Usage> {
+    read.ok_or_else(|| {
+        usage(
+            format!("'{}' is not a value of {}: it is {}", text, name, are),
+            line.to_string(),
+        )
+    })
+}
+
+/// `sound set`: only the settings the line names are sent.
+fn sound_set(zone: String, operands: &[String], line: &str) -> Result<Command, Usage> {
+    let (mut bass, mut treble, mut tv_upmix) = (None, None, None);
+    let (mut loudness, mut night, mut speech) = (None, None, None);
+    let names = ["bass", "treble", "loudness", "night", "speech", "tv-upmix"];
+    for (name, text) in settings(operands, &names, line)? {
+        let tone = || {
+            let what = format!("dB of {}", name);
+            whole(&what, text, TONE_DB.0, TONE_DB.1, line).map(Some)
+        };
+        let switch = || {
+            let read = match text {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            };
+            word(name, text, read, "on or off", line).map(Some)
+        };
+        match name {
+            "bass" => bass = tone()?,
+            "treble" => treble = tone()?,
+            "loudness" => loudness = switch()?,
+            "night" => night = switch()?,
+            "speech" => speech = switch()?,
+            _ => {
+                let read = TvUpmix::parse(text);
+                tv_upmix = Some(word(name, text, read, "off or ambient", line)?);
+            }
+        }
+    }
+    Ok(Command::Sound {
+        zone,
+        bass,
+        treble,
+        loudness,
+        night,
+        speech,
+        tv_upmix,
+    })
+}
+
+/// `sound sub`: only the settings the line names are sent.
+fn sound_sub(zone: String, operands: &[String], line: &str) -> Result<Command, Usage> {
+    let (mut crossover_hz, mut sub_level_cdb, mut sub_polarity) = (None, None, None);
+    for (name, text) in settings(operands, &["crossover", "level", "polarity"], line)? {
+        match name {
+            "crossover" => {
+                let (min, max) = CROSSOVER_HZ;
+                crossover_hz = Some(whole("Hz of crossover", text, min, max, line)?);
+            }
+            "level" => {
+                let read = FixedPoint::parse(text, 2)
+                    .and_then(|level| i16::try_from(level).ok())
+                    .filter(|level| (SUB_LEVEL_CDB.0..=SUB_LEVEL_CDB.1).contains(level));
+                let are = "-12.00 to 6.00 dB with at most two decimals, for example -3.50";
+                sub_level_cdb = Some(word(name, text, read, are, line)?);
+            }
+            _ => {
+                let read = Polarity::parse(text);
+                sub_polarity = Some(word(name, text, read, "normal or inverted", line)?);
+            }
+        }
+    }
+    Ok(Command::BassManagement {
+        zone,
+        crossover_hz,
+        sub_level_cdb,
+        sub_polarity,
+    })
+}
+
+/// One `<endpoint>:<role>` of `bonds set`.
+fn bond_member(text: &str, line: &str) -> Result<BondMember, Usage> {
+    text.split_once(':')
+        .and_then(|(endpoint, role)| {
+            Some(BondMember {
+                endpoint: endpoint.to_string(),
+                role: Role::parse(role)?,
+            })
+        })
+        .ok_or_else(|| {
+            usage(
+                format!(
+                    "'{}' is not a member of a set: it is <endpoint>:<role>, the role one of {}",
+                    text,
+                    Role::ALL.map(|r| r.name()).join(", ")
+                ),
+                line.to_string(),
+            )
+        })
+}
+
+/// The room a verb names first, and the operands after it.
+fn room_first<'a>(operands: &'a [String], line: &str) -> Result<(String, &'a [String]), Usage> {
+    match operands.split_first() {
+        Some((room, rest)) => Ok((room.clone(), rest)),
+        None => Err(usage("no room is named".to_string(), line.to_string())),
+    }
 }
 
 /// Exactly `N` operands, or a usage error that says what the verb takes.
@@ -415,6 +613,62 @@ fn build(
             let shows = View::Volume(Target::Room(zone.clone()));
             send(Command::Limit { zone, limit }, shows)
         }
+        ("sound", "get") => {
+            let [room] = exactly(operands, line)?;
+            Ok(Action::Read(View::Sound(room)))
+        }
+        ("sound", "set") => {
+            let (zone, rest) = room_first(operands, line)?;
+            let shows = View::Sound(zone.clone());
+            send(sound_set(zone, rest, line)?, shows)
+        }
+        ("sound", "reset") => {
+            let [zone] = exactly(operands, line)?;
+            let shows = View::Sound(zone.clone());
+            let flat = SoundSettings::default();
+            send(
+                Command::Sound {
+                    zone,
+                    bass: Some(flat.bass),
+                    treble: Some(flat.treble),
+                    loudness: Some(flat.loudness),
+                    night: Some(flat.night),
+                    speech: Some(flat.speech),
+                    tv_upmix: Some(flat.tv_upmix),
+                },
+                shows,
+            )
+        }
+        ("sound", "sub") => {
+            let (zone, rest) = room_first(operands, line)?;
+            let shows = View::Sound(zone.clone());
+            send(sound_sub(zone, rest, line)?, shows)
+        }
+        ("sound", "av-trim") => {
+            let [zone, text] = exactly(operands, line)?;
+            let av_trim_ms = whole("ms", &text, AV_TRIM_MS.0, AV_TRIM_MS.1, line)?;
+            let shows = View::Sound(zone.clone());
+            send(Command::AvTrim { zone, av_trim_ms }, shows)
+        }
+        ("bonds", "list") => exactly::<0>(operands, line).map(|_| Action::Read(View::Bonds)),
+        ("bonds", "set") => {
+            let (zone, rest) = room_first(operands, line)?;
+            if rest.is_empty() {
+                return Err(usage(
+                    "a bonded set names a room and its members".to_string(),
+                    line.to_string(),
+                ));
+            }
+            let members = rest
+                .iter()
+                .map(|text| bond_member(text, line))
+                .collect::<Result<_, _>>()?;
+            send(Command::Bond { zone, members }, View::Bonds)
+        }
+        ("bonds", "clear") => {
+            let [zone] = exactly(operands, line)?;
+            send(Command::Unbond { zone }, View::Bonds)
+        }
         ("inputs", "list") => exactly::<0>(operands, line).map(|_| Action::Read(View::Inputs)),
         ("inputs", "select") => {
             let [input, target] = exactly(operands, line)?;
@@ -541,6 +795,50 @@ fn build(
         ("alarms", "delete") => {
             let [alarm] = exactly(operands, line)?;
             send(Command::AlarmDelete { alarm }, View::Alarms)
+        }
+        ("sleep", "list") => exactly::<0>(operands, line).map(|_| Action::Read(View::Sleep)),
+        ("sleep", "set") => {
+            let [target, minutes] = exactly(operands, line)?;
+            let minutes = whole("minutes", &minutes, 1, MAX_SLEEP_MIN, line)?;
+            send(Command::Sleep { target, minutes }, View::Sleep)
+        }
+        ("sleep", "cancel") => {
+            let [target] = exactly(operands, line)?;
+            send(Command::Sleep { target, minutes: 0 }, View::Sleep)
+        }
+        ("quiet", "list") => exactly::<0>(operands, line).map(|_| Action::Read(View::Quiet)),
+        ("quiet", "set") => {
+            let (zone, rest) = room_first(operands, line)?;
+            let windows = windows(rest, line)?;
+            send(Command::QuietHours { zone, windows }, View::Quiet)
+        }
+        ("quiet", "clear") => {
+            let [zone] = exactly(operands, line)?;
+            let windows = Vec::new();
+            send(Command::QuietHours { zone, windows }, View::Quiet)
+        }
+        ("quiet", "off") | ("quiet", "on") => {
+            let [zone] = exactly(operands, line)?;
+            let enabled = verb.name == "on";
+            send(Command::QuietHoursEnabled { zone, enabled }, View::Quiet)
+        }
+        ("announcements", "list") => {
+            exactly::<0>(operands, line).map(|_| Action::Read(View::Announcements))
+        }
+        ("announcements", "play") => {
+            let [target, url] = exactly(operands, line)?;
+            let volume = match take(given, "--volume") {
+                Some(text) => Some(volume("volume", &text.unwrap_or_default(), line)?),
+                None => None,
+            };
+            send(
+                Command::Announce {
+                    target,
+                    url,
+                    volume,
+                },
+                View::Announcements,
+            )
         }
         ("sources", "list") => exactly::<0>(operands, line).map(|_| Action::Read(View::Sources)),
         ("sources", "store") => {
@@ -842,6 +1140,65 @@ mod tests {
     }
 
     #[test]
+    fn what_clears_a_setting_and_quiet_on_send_the_catalogs_own_clearing_value() {
+        for (line, body) in [
+            (
+                "sleep cancel bedroom",
+                r#"{"v":2,"t":"sleep","target":"bedroom","minutes":0}"#,
+            ),
+            (
+                "quiet clear bedroom",
+                r#"{"v":2,"t":"quiet_hours","zone":"bedroom","windows":[]}"#,
+            ),
+            (
+                "quiet on bedroom",
+                r#"{"v":2,"t":"quiet_hours_enabled","zone":"bedroom","enabled":true}"#,
+            ),
+            (
+                "sound reset living",
+                r#"{"v":2,"t":"sound","zone":"living","bass":0,"treble":0,"loudness":true,"night":false,"speech":false,"tv_upmix":"off"}"#,
+            ),
+        ] {
+            assert_eq!(sent(line), body, "{}", line);
+        }
+    }
+
+    #[test]
+    fn a_quiet_window_may_be_daily_and_a_setting_names_what_it_takes() {
+        assert_eq!(
+            sent("quiet set bedroom daily 22:00-07:00 0.25"),
+            r#"{"v":2,"t":"quiet_hours","zone":"bedroom","windows":[{"days":["mon","tue","wed","thu","fri","sat","sun"],"start":"22:00","end":"07:00","limit":0.250}]}"#
+        );
+        for (line, detail) in [
+            (
+                "sound set living base 3",
+                "'base' is not a setting: the settings are bass, treble, loudness, night, \
+                 speech, tv-upmix",
+            ),
+            (
+                "sound set living bass 11",
+                "'11' is not whole dB of bass, -10 to 10",
+            ),
+            (
+                "sound set living night yes",
+                "'yes' is not a value of night: it is on or off",
+            ),
+            (
+                "sound sub living level -12.01",
+                "'-12.01' is not a value of level: it is -12.00 to 6.00 dB with at most two \
+                 decimals, for example -3.50",
+            ),
+            (
+                "bonds set living endpoint-a:left",
+                "'endpoint-a:left' is not a member of a set: it is <endpoint>:<role>, the role \
+                 one of FL, FR, FC, LFE, BL, BR, SL, SR",
+            ),
+        ] {
+            assert_eq!(refused(line).detail, detail);
+        }
+    }
+
+    #[test]
     fn an_unknown_flag_noun_or_verb_names_the_closest_valid_one() {
         let e = refused("--jsn rooms list");
         assert!(e.detail.contains("unknown flag '--jsn'"), "{:?}", e);
@@ -911,6 +1268,49 @@ mod tests {
             "alarms snooze wake 1441",
             "alarms snooze wake soon",
             "alarms delete wake radio",
+            "sound get",
+            "sound set",
+            "sound set living",
+            "sound set living bass",
+            "sound set living bass 1.5",
+            "sound set living bass 1 bass 2",
+            "sound set living tv-upmix on",
+            "sound set living crossover 80",
+            "sound reset living bass",
+            "sound sub living",
+            "sound sub living crossover 39",
+            "sound sub living level 6.01",
+            "sound sub living level -3.505",
+            "sound sub living polarity off",
+            "sound av-trim living",
+            "sound av-trim living 201",
+            "bonds list living",
+            "bonds set",
+            "bonds set living",
+            "bonds set living endpoint-a",
+            "bonds set living endpoint-a:fl",
+            "bonds clear",
+            "sleep list bedroom",
+            "sleep set bedroom",
+            "sleep set bedroom 0",
+            "sleep set bedroom 721",
+            "sleep cancel",
+            "quiet list bedroom",
+            "quiet set",
+            "quiet set bedroom",
+            "quiet set bedroom mon 22:00-07:00",
+            "quiet set bedroom once 22:00-07:00 0.25",
+            "quiet set bedroom monday 22:00-07:00 0.25",
+            "quiet set bedroom mon 22:00-22:00 0.25",
+            "quiet set bedroom mon 22:00 0.25",
+            "quiet set bedroom mon 22:00-07:00 loud",
+            "quiet set bedroom mon 22:00-07:00 0.25 sat",
+            "quiet clear bedroom mon",
+            "quiet off",
+            "announcements list kitchen",
+            "announcements play kitchen",
+            "announcements play kitchen http://ha.example:8123/a.mp3 0.3",
+            "announcements play kitchen http://ha.example:8123/a.mp3 --volume 1.5",
             "sources store radio ftp Radio ftp://radio.example/a",
             "sources store radio url Radio file:///etc/passwd",
             "sources store wake spotify Wake https://open.spotify.example/playlist/a",
