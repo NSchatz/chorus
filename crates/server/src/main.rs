@@ -141,6 +141,7 @@ use chorus_control::zones::Zone;
 use chorus_discovery::dnssd::{Advertisement, AUDIO_SERVICE, CONTROL_SERVICE};
 use chorus_discovery::net::{advertisable_addresses, Advertiser};
 use chorus_hostctl::ThreadRegistry;
+use chorus_schedule_runtime::Runtime;
 use chorus_server::clients::ClientPool;
 use chorus_server::conductor::{self, CivilClock, Clocks, Conductor, Schedule};
 use chorus_server::config::{ServerConfig, ServerConfigError};
@@ -153,7 +154,6 @@ use chorus_server::hostreport::{
 use chorus_server::linein::LineIns;
 use chorus_server::playerport::PlayerPort;
 use chorus_server::router::Router;
-use chorus_server::schedule_runtime::Runtime;
 use chorus_server::serve::{serve_stream, ServeError, ServeParams, ServeReport};
 use chorus_server::session::{
     identity_source, load_identity, IdentitySource, Offer, OfferRefused, SessionContext,
@@ -735,7 +735,7 @@ fn main() -> ExitCode {
         // (ADR 0194) A schedule runtime runs over this model (the conductor
         // is given one whenever there is a control channel): the state lists
         // the chimes an alarm may name and counts each sleep timer down.
-        chorus_server::schedule_runtime::describe_in(&mut zones);
+        chorus_schedule_runtime::describe_in(&mut zones);
         let zone_count = zones.zones().len();
         let mut state = ControlState::new(zones, config.state_file.as_ref().map(|_| state_path));
         state.set_event_streams(config.event_streams);
