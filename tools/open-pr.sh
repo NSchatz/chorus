@@ -8,8 +8,9 @@
 # first CI run. This runs the quick text checks, pushes, opens the pull request, gives the drafted
 # docs/decisions/0000-<slug>.md its number (its name, its heading, its row in the index, and what
 # the branch calls ADR 0000), and pushes that at once: ci.yml cancels the first run for the second.
-# Stopped half way, it is run again: a pull request already open is used, not opened twice, and a
-# renumbering that did not finish is undone. It adds no rule and relaxes none: CI runs every check
+# Stopped half way, it is run again: a pull request already open is used, not opened twice.
+# The record is numbered in a throwaway worktree and this one is only fast-forwarded to the result,
+# so work done here meanwhile is neither lost nor published. It adds no rule and relaxes none: CI runs every check
 # whatever happened here. The repository is public, so addresses and secrets are looked for before
 # the push (check-identity.sh); its private term list is not on every machine, and where it is
 # missing that part is left to CI, after the push, and the output says so.
@@ -31,9 +32,11 @@ shift 2
 branch="$(git symbolic-ref --quiet --short HEAD)" || die "not on a branch"
 [ "$branch" != main ] || die "on main; a pull request has its own branch"
 [ -z "$(git status --porcelain)" ] || die "the worktree has uncommitted changes"
+# What is checked is what is pushed, whatever is committed here meanwhile.
+head="$(git rev-parse HEAD)"
 git fetch -q origin main
-base="$(git merge-base origin/main HEAD)"
-[ -n "$(git rev-list "$base..HEAD")" ] || die "nothing committed since origin/main"
+base="$(git merge-base origin/main "$head")"
+[ -n "$(git rev-list "$base..$head")" ] || die "nothing committed since origin/main"
 
 # The title becomes the squash merge's subject, which no check reads before it is on main.
 dash="$(printf '\342\200\224')"
@@ -49,13 +52,11 @@ mapfile -t drafts < <(git ls-files 'docs/decisions/0000-*.md')
 
 # The text checks that most often fail a pull request, and the identity one, together: about 10 s.
 logs="$(mktemp -d)"
-start=""
-undo() {
-    # Only this script's own renumbering: the tree was clean, and $start was its commit.
-    [ -z "$start" ] || git reset -q --hard "$start"
+clean() {
+    [ ! -d "$logs/numbered" ] || git worktree remove --force "$logs/numbered"
     rm -rf "$logs"
 }
-trap undo EXIT
+trap clean EXIT
 trap 'exit 130' INT TERM HUP
 checks=(adrs commits provenance em-dash conventions claude-md)
 pids=()
@@ -82,7 +83,8 @@ if [ "${#red[@]}" -gt 0 ]; then
     die "nothing was pushed; failed: ${red[*]}"
 fi
 
-git push -q -u origin "HEAD:refs/heads/$branch"
+git push -q origin "$head:refs/heads/$branch"
+git branch -q --set-upstream-to="origin/$branch"
 pr="$(gh pr list --head "$branch" --state open --json number,isCrossRepository \
     --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')"
 if [ -z "$pr" ]; then
@@ -96,7 +98,9 @@ if [ "${#drafts[@]}" = 1 ]; then
     num="$(printf '%04d' "$pr")"
     new="$num-${old#0000-}"
     [[ "$old" =~ ^0000-[a-z0-9.-]+$ ]] || die "#$pr is open, but ${drafts[0]} is not named 0000-<slug>.md; number it by hand"
-    start="$(git rev-parse HEAD)"
+    here="$PWD"
+    git worktree add -q --detach "$logs/numbered" "$head"
+    cd "$logs/numbered"
     git mv "docs/decisions/$old.md" "docs/decisions/$new.md"
     # Regular text files only, read NUL-separated: no symlink is followed or replaced.
     texts() { while IFS= read -r -d '' f; do if [ -f "$f" ] && [ ! -L "$f" ]; then printf '%s\0' "$f"; fi; done; }
@@ -111,10 +115,13 @@ if [ "${#drafts[@]}" = 1 ]; then
     git commit -q -a -m "docs: the decision record takes its pull request's number, $num"
     CHORUS_GATE_PR="$pr" CHORUS_GATE_BASE="$base" bash tools/conventions/check-adrs.sh > "$logs/adrs" 2>&1 || {
         cat "$logs/adrs" >&2
-        die "#$pr is open, but its record is not right; the renumbering is undone, so fix it and run this again"
+        die "#$pr is open, but its record is not right; fix it and run this again"
     }
-    start=""
     git push -q origin "HEAD:refs/heads/$branch"
+    numbered="$(git rev-parse HEAD)"
+    cd "$here"
     echo "open-pr: the record is docs/decisions/$new.md"
+    git merge -q --ff-only "$numbered" ||
+        die "#$pr is open and its record numbered, but this worktree changed meanwhile: git merge origin/$branch"
 fi
 echo "open-pr: #$pr is open"

@@ -28,6 +28,7 @@ case "$1 $2" in
 "pr create")
     echo x >> "$GH_STATE/open"
     printf '%s\n' "$@" > "$GH_STATE/args"
+    [ ! -f "$GH_STATE/meanwhile" ] || bash "$GH_STATE/meanwhile"
     echo "https://example.invalid/pull/7001" ;;
 *) echo "gh stand-in: $*" >&2; exit 64 ;;
 esac
@@ -107,9 +108,30 @@ test_a_second_run_finishes_the_first() {
     fi
 }
 
+# An edit or a commit made while the pull request is opened stays here and is not published.
+test_work_done_meanwhile_is_kept() {
+    setup; draft
+    echo 'echo mine >> docs/x.md' > "$tmp/state/meanwhile"
+    run "docs: a thing" "$tmp/body" || true
+    if [ "$(tail -n 1 "$tmp/repo/docs/x.md")" != mine ] || pushed docs/x.md | grep -q mine ||
+        ! pushed docs/decisions/7001-a-thing.md > /dev/null; then
+        fail "${FUNCNAME[0]}" "an edit was lost or published: $(cat "$tmp/out")"
+        return
+    fi
+    setup; draft
+    echo 'echo mine > docs/mine.md; git add docs/mine.md; git commit -qm "docs: mine"' > "$tmp/state/meanwhile"
+    run "docs: a thing" "$tmp/body" || true
+    if [ "$(git -C "$tmp/repo" log -1 --format=%s)" != "docs: mine" ] || pushed docs/mine.md > /dev/null ||
+        ! grep -q -F 'git merge origin/task/x' "$tmp/out" || [ "$(git -C "$tmp/repo" worktree list | wc -l)" != 1 ]; then
+        fail "${FUNCNAME[0]}" "a commit was lost or published: $(cat "$tmp/out")"
+        return
+    fi
+    pass "${FUNCNAME[0]}"
+}
+
 # A record that is still wrong once numbered is not pushed, the branch is as it was, and the same
 # command works once it is fixed.
-test_a_failed_renumbering_is_undone() {
+test_a_failed_renumbering_changes_nothing_here() {
     setup; draft
     local head
     # Main has the number already, so the renumbered record clashes with it.
@@ -190,7 +212,8 @@ test_refusals() {
 test_a_draft_takes_the_number
 test_no_record_is_one_push
 test_a_second_run_finishes_the_first
-test_a_failed_renumbering_is_undone
+test_a_failed_renumbering_changes_nothing_here
+test_work_done_meanwhile_is_kept
 test_the_renaming_keeps_to_the_record
 test_refusals
 
