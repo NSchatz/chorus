@@ -6,7 +6,11 @@
 
 mod common;
 
-use std::io::{Read, SeekFrom};
+use std::io::{ErrorKind, Read, SeekFrom, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use chorus_fetch::{open, FetchError, Policy};
 use common::pki::Authority;
@@ -205,5 +209,134 @@ fn a_server_that_does_not_speak_tls_is_a_tls_error() {
         open(&format!("https://{}/", plain.addr), &trusting),
         Err(FetchError::Tls(_) | FetchError::Io(_))
     ));
+    std::fs::remove_file(bundle).unwrap();
+}
+
+/// Which part of a TLS connection a dripping server sends a byte at a time.
+#[derive(Clone, Copy, PartialEq)]
+enum Dripped {
+    Handshake,
+    Head,
+}
+
+/// Sends what the connection has to send, a byte every 20 ms when `slowly`.
+/// `false` once the client is gone.
+fn send(tls: &mut rustls::ServerConnection, sock: &mut TcpStream, slowly: bool) -> bool {
+    let mut wire = Vec::new();
+    while tls.wants_write() {
+        tls.write_tls(&mut wire).unwrap();
+    }
+    if !slowly {
+        return sock.write_all(&wire).is_ok();
+    }
+    wire.iter().all(|byte| {
+        thread::sleep(Duration::from_millis(20));
+        sock.write_all(&[*byte]).is_ok()
+    })
+}
+
+/// A TLS server for one connection that drips one part of it. Either part is
+/// over 600 bytes, so more than 12 s of dripping.
+fn dripping_server(config: Arc<rustls::ServerConfig>, dripped: Dripped) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        sock.set_nodelay(true).unwrap();
+        let mut tls = rustls::ServerConnection::new(config).unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            if !matches!(tls.read_tls(&mut sock), Ok(1..)) {
+                return;
+            }
+            let Ok(state) = tls.process_new_packets() else {
+                return;
+            };
+            let mut plain = vec![0; state.plaintext_bytes_to_read()];
+            tls.reader().read_exact(&mut plain).unwrap();
+            request.extend_from_slice(&plain);
+            if !send(&mut tls, &mut sock, dripped == Dripped::Handshake) {
+                return;
+            }
+        }
+        let head = format!("HTTP/1.1 200 OK\r\nX-Pad: {}\r\n\r\n", "p".repeat(600));
+        tls.writer().write_all(head.as_bytes()).unwrap();
+        send(&mut tls, &mut sock, dripped == Dripped::Head);
+    });
+    addr
+}
+
+/// Every byte arrives well inside the read timeout, the record they make up
+/// does not: the handshake and the head are each held to it as a whole.
+#[test]
+fn a_tls_record_dripped_slowly_is_bounded_as_a_whole() {
+    let authority = Authority::new("chorus test root H");
+    let bundle = authority.bundle("dripped");
+    let impatient = Policy {
+        ca_bundle: Some(bundle.clone()),
+        read_timeout: Duration::from_secs(2),
+        ..policy()
+    };
+    for (dripped, why) in [
+        (
+            Dripped::Handshake,
+            "the tls handshake did not finish within the read timeout",
+        ),
+        (
+            Dripped::Head,
+            "the response headers did not arrive within the read timeout",
+        ),
+    ] {
+        let addr = dripping_server(authority.server(&[], &[[127, 0, 0, 1]]), dripped);
+        let began = Instant::now();
+        match open(&format!("https://{addr}/"), &impatient) {
+            Err(FetchError::Io(e)) => {
+                assert_eq!(e.kind(), ErrorKind::TimedOut);
+                assert_eq!(e.to_string(), why);
+            }
+            other => panic!("{why}: {:?}", other.map(|_| ())),
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(6),
+            "{why}: {:?}",
+            began.elapsed()
+        );
+    }
+    std::fs::remove_file(bundle).unwrap();
+}
+
+/// The head's deadline ends with the head: a body still arriving after it is
+/// read, over TLS and without.
+#[test]
+fn a_body_outlives_the_deadline_of_its_head() {
+    let authority = Authority::new("chorus test root I");
+    let bundle = authority.bundle("outlives");
+    let patience = Duration::from_millis(1_500);
+    let patient = Policy {
+        ca_bundle: Some(bundle.clone()),
+        read_timeout: patience,
+        ..policy()
+    };
+    let (go, gone) = mpsc::channel();
+    let gone = Mutex::new(gone);
+    let handler = move |_: &common::Request, out: &mut dyn Write| {
+        let _ = out.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nfirst half");
+        let _ = out.flush();
+        let _ = gone.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        let _ = out.write_all(b"other half");
+    };
+    let handler = Arc::new(handler);
+    let plainly = Arc::clone(&handler);
+    let secure = Server::start_tls(
+        authority.server(&[], &[[127, 0, 0, 1]]),
+        move |request, out| handler(request, out),
+    );
+    let plain = Server::start(move |request, out| plainly(request, out));
+    for url in [secure.https_url("/"), plain.url("/")] {
+        let mut stream = open(&url, &patient).unwrap();
+        thread::sleep(patience + Duration::from_millis(20));
+        go.send(()).unwrap();
+        assert_eq!(read_all(&mut stream).unwrap(), b"first halfother half");
+    }
     std::fs::remove_file(bundle).unwrap();
 }

@@ -485,3 +485,58 @@ fn other_playlists_and_segments_have_their_own_words() {
         Err(FetchError::Http(404))
     ));
 }
+
+#[test]
+fn a_playlist_that_is_not_utf8_or_never_ends_is_malformed() {
+    let server = Server::start(|request, out| {
+        let mut text = b"#EXTM3U\n".to_vec();
+        if request.target == "/bytes.m3u8" {
+            text.extend_from_slice(b"#EXT-X-TARGETDURATION:6\n#EXTINF:6,\xff\nseg0.mp3\n");
+        } else {
+            text.resize(1024 * 1024 + 1, b'#');
+        }
+        respond(out, PLAYLIST_TYPE, &text);
+    });
+    for (path, why) in [
+        ("/bytes.m3u8", "hls: a playlist that is not UTF-8"),
+        ("/long.m3u8", "hls: a playlist larger than 1048576 bytes"),
+    ] {
+        match open(&server.url(path), &policy()) {
+            Err(FetchError::Malformed(what)) => assert_eq!(what, why),
+            other => panic!("{path}: {:?}", other.map(|_| ())),
+        }
+    }
+}
+
+/// The first playlist is fine; the reload asks for a wait past the bound.
+#[test]
+fn a_target_duration_above_the_bound_is_refused_at_open_and_at_a_reload() {
+    let (wire, audio) = segment(0);
+    let loads = AtomicUsize::new(0);
+    let server = Server::start(move |request, out| {
+        let huge = "#EXTM3U\n#EXT-X-TARGETDURATION:18446744073709551615\n#EXTINF:6,\nseg0.mp3\n";
+        match request.target.as_str() {
+            "/huge.m3u8" => respond(out, PLAYLIST_TYPE, huge.as_bytes()),
+            "/index.m3u8" if loads.fetch_add(1, Ordering::SeqCst) > 0 => {
+                respond(out, PLAYLIST_TYPE, huge.as_bytes())
+            }
+            "/index.m3u8" => respond(
+                out,
+                PLAYLIST_TYPE,
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:0\n#EXTINF:0.1,\nseg0.mp3\n",
+            ),
+            _ => respond(out, "audio/mpeg", &wire),
+        }
+    });
+    let why = "hls: a target duration of 18446744073709551615 s (EXT-X-TARGETDURATION above 3600)";
+    assert_eq!(unsupported(open(&server.url("/huge.m3u8"), &policy())), why);
+    let mut stream = open(&server.url("/index.m3u8"), &policy()).unwrap();
+    let mut played = vec![0u8; audio.len()];
+    stream.read_exact(&mut played).unwrap();
+    assert_eq!(played, audio);
+    let err = stream.read(&mut played).unwrap_err();
+    assert!(
+        matches!(FetchError::in_io(&err), Some(FetchError::Unsupported(what)) if what == why),
+        "{err}"
+    );
+}
