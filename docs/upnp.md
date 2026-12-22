@@ -253,7 +253,7 @@ single device is listed twice, or not as OpenHome.
 
 An input is listed while the control state lists it, which is while its
 signal is present; its `SystemName` is `<endpoint>/<input>` and its `Name`
-the input's own name (or its label, once inputs carry labels).
+its label (`docs/inputs.md`) when it has one, else the input's own name.
 `SetSourceIndex`, `SetSourceIndexByName` and `SetSourceBySystemName` select;
 an unknown one is 801. `SourceIndex` follows what the rooms really play, so a
 source chosen in the app, by an alarm or by a speaker's button is evented to
