@@ -61,7 +61,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chorus_audio::MonotonicTimeline;
-use chorus_protocol::{decode_frame, encode, FrameOutcome, Message, TimeSync};
+use chorus_protocol::{decode_frame, encode, FrameOutcome, Message, MessageType, TimeSync};
 
 /// How far behind one client may fall before the group plays on without it,
 /// counted in outbound items.
@@ -101,6 +101,16 @@ pub enum Outbound {
     },
 }
 
+/// One client's queue, and whether a stream has ended since it attached.
+#[derive(Debug)]
+struct Subscriber {
+    id: u64,
+    out: SyncSender<Outbound>,
+    /// Set under the fanout's lock by the end of a stream, so attaching is
+    /// either before that end or after it and never neither.
+    ended: bool,
+}
+
 /// Every client currently attached to the stream.
 ///
 /// Each subscriber is held under an id, so that a session can be moved from
@@ -109,7 +119,7 @@ pub enum Outbound {
 /// two chunks. The queue is the session's own and outlives the move.
 #[derive(Debug, Default)]
 pub struct Fanout {
-    subscribers: Mutex<Vec<(u64, SyncSender<Outbound>)>>,
+    subscribers: Mutex<Vec<Subscriber>>,
     dropped: AtomicU64,
     /// Ids handed out by [`Fanout::subscribe`], counted down from the top so
     /// they never meet the router's, which count up from zero.
@@ -142,7 +152,11 @@ impl Fanout {
     /// at [`SUBSCRIBER_QUEUE_LIMIT`] by whoever made it), and the id names it
     /// for [`Fanout::detach`].
     pub fn attach(&self, id: u64, out: SyncSender<Outbound>) {
-        self.lock().push((id, out));
+        self.lock().push(Subscriber {
+            id,
+            out,
+            ended: false,
+        });
     }
 
     /// Stop broadcasting to the queue attached under `id`. Returns whether it
@@ -151,7 +165,7 @@ impl Fanout {
     pub fn detach(&self, id: u64) -> bool {
         let mut subscribers = self.lock();
         let before = subscribers.len();
-        subscribers.retain(|(i, _)| *i != id);
+        subscribers.retain(|s| s.id != id);
         subscribers.len() != before
     }
 
@@ -181,15 +195,47 @@ impl Fanout {
     /// dropped for it alone and counted in [`Fanout::dropped`], and it stays
     /// attached so that it can catch up if it starts reading again.
     pub fn broadcast(&self, item: Outbound) -> usize {
+        self.hand_out(item, false)
+    }
+
+    /// [`Fanout::broadcast`] for the frame that ends a stream: every client
+    /// attached at this instant is marked as having had its stream, under the
+    /// same lock that hands it the frame. A client that attaches after it is
+    /// not marked and was not handed it, so it is still owed a stream
+    /// ([`Fanout::owed_a_stream`]).
+    pub fn broadcast_end(&self, item: Outbound) -> usize {
+        self.hand_out(item, true)
+    }
+
+    /// Mark the end of a stream that announced none (its source held no whole
+    /// frame, so there was no final chunk to name): the clients attached now
+    /// have had their stream, such as it was. Without this, each client that
+    /// joined during it would have the source opened once more on its behalf.
+    pub fn end_unannounced(&self) {
+        for subscriber in self.lock().iter_mut() {
+            subscriber.ended = true;
+        }
+    }
+
+    /// Whether the client attached under `id` is still attached and no stream
+    /// has ended since it attached.
+    pub fn owed_a_stream(&self, id: u64) -> bool {
+        self.lock().iter().any(|s| s.id == id && !s.ended)
+    }
+
+    fn hand_out(&self, item: Outbound, ends: bool) -> usize {
         let mut subscribers = self.lock();
         let mut dropped = 0u64;
-        subscribers.retain(|(_, tx)| match tx.try_send(item.clone()) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_)) => {
-                dropped += 1;
-                true
+        subscribers.retain_mut(|s| {
+            s.ended |= ends;
+            match s.out.try_send(item.clone()) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_)) => {
+                    dropped += 1;
+                    true
+                }
+                Err(TrySendError::Disconnected(_)) => false,
             }
-            Err(TrySendError::Disconnected(_)) => false,
         });
         if dropped > 0 {
             self.dropped.fetch_add(dropped, Ordering::Relaxed);
@@ -197,7 +243,7 @@ impl Fanout {
         subscribers.len()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(u64, SyncSender<Outbound>)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Subscriber>> {
         match self.subscribers.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -205,10 +251,27 @@ impl Fanout {
     }
 }
 
+/// Wait for a client to start the next stream for, in the one-stream shape:
+/// the first arrival whose client is still attached to `fanout` and has not
+/// already been there for the end of a stream. `None` when nothing can send
+/// an arrival any more.
+///
+/// `arrivals` carries the id each session attached under, sent after it
+/// attached. Every other arrival is spent and is passed over: its client had
+/// its stream, whenever the arrival itself was sent, or it has left again and
+/// a stream would play into an empty room. The question is asked of the
+/// fanout as each arrival is taken and never answered by emptying the queue,
+/// because a client that attached just after a stream ended is in that queue
+/// too, was sent nothing, and has no other way to be noticed.
+pub fn next_listener(arrivals: &Receiver<u64>, fanout: &Fanout) -> Option<u64> {
+    arrivals.iter().find(|id| fanout.owed_a_stream(*id))
+}
+
 /// The fanout, wearing the [`Write`] the chunk emitter expects.
 ///
 /// The emitter writes one whole encoded frame per call, so one call is one
-/// message and no framing knowledge is needed here.
+/// message. The only thing read of it is its type byte: a `stream_end` also
+/// marks who was attached when the stream ended ([`Fanout::broadcast_end`]).
 #[derive(Debug, Clone)]
 pub struct FanoutSink(Arc<Fanout>);
 
@@ -221,7 +284,14 @@ impl FanoutSink {
 
 impl Write for FanoutSink {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.broadcast(Outbound::Frame(Arc::new(buf.to_vec())));
+        let ends =
+            buf.first().copied().and_then(MessageType::from_wire) == Some(MessageType::StreamEnd);
+        let frame = Outbound::Frame(Arc::new(buf.to_vec()));
+        if ends {
+            self.0.broadcast_end(frame);
+        } else {
+            self.0.broadcast(frame);
+        }
         Ok(buf.len())
     }
 
@@ -405,6 +475,133 @@ mod tests {
         assert_eq!(fanout.broadcast(frame.clone()), 2);
         assert_eq!(a.recv().unwrap(), frame);
         assert_eq!(b.recv().unwrap(), frame);
+    }
+
+    /// A client of the one-stream shape, up to its arrival: attached first,
+    /// as `crate::clients` does it. The receiver is its writer's end.
+    fn attached(fanout: &Fanout, id: u64) -> Receiver<Outbound> {
+        let (out, inbox) = mpsc::sync_channel(SUBSCRIBER_QUEUE_LIMIT);
+        fanout.attach(id, out);
+        inbox
+    }
+
+    fn chunk_frame() -> Vec<u8> {
+        encode(&Message::AudioChunk(chorus_protocol::AudioChunk {
+            timestamp_ns: 1,
+            sequence: 0,
+            sample_rate_hz: 48_000,
+            channels: 2,
+            sample_format: chorus_protocol::SampleFormat::PcmS16Le,
+            reserved: [0; chorus_protocol::RESERVED_LEN],
+            audio_data: vec![0; 4],
+        }))
+        .unwrap()
+    }
+
+    fn end_frame() -> Vec<u8> {
+        encode(&Message::StreamEnd(chorus_protocol::StreamEnd {
+            final_sequence: 0,
+            end_timestamp_ns: 20_000_001,
+        }))
+        .unwrap()
+    }
+
+    // In the tests below every arrival is queued and the sender dropped
+    // before the wait, so a wait that finds nobody returns `None` at once
+    // instead of blocking.
+
+    #[test]
+    fn a_client_that_attaches_just_after_the_end_starts_the_next_stream() {
+        let fanout = Arc::new(Fanout::new());
+        let mut sink = FanoutSink::new(Arc::clone(&fanout));
+        let (arrived, arrivals) = mpsc::channel();
+
+        let _first = attached(&fanout, 1);
+        arrived.send(1).unwrap();
+        assert_eq!(next_listener(&arrivals, &fanout), Some(1));
+        sink.write_all(&chunk_frame()).unwrap();
+        let _during = attached(&fanout, 2);
+        arrived.send(2).unwrap();
+        let at_the_end = attached(&fanout, 3);
+        sink.write_all(&end_frame()).unwrap();
+
+        // The supervisor has not looked at the queue yet, and a client's
+        // session comes up. Its arrival is behind that of client 2.
+        let late = attached(&fanout, 4);
+        arrived.send(4).unwrap();
+        // Client 3 attached before the end and says so only now.
+        arrived.send(3).unwrap();
+        drop(arrived);
+
+        assert!(at_the_end.try_recv().is_ok(), "client 3 had the end");
+        assert!(late.try_recv().is_err(), "client 4 was sent nothing");
+        assert_eq!(
+            next_listener(&arrivals, &fanout),
+            Some(4),
+            "the late client is the one the next stream is for"
+        );
+        assert_eq!(
+            next_listener(&arrivals, &fanout),
+            None,
+            "an arrival sent after the end is still spent if its client was there for it"
+        );
+    }
+
+    #[test]
+    fn a_late_client_that_has_left_again_starts_nothing() {
+        let fanout = Fanout::new();
+        let (arrived, arrivals) = mpsc::channel();
+        fanout.broadcast_end(Outbound::Frame(Arc::new(end_frame())));
+        let _gone = attached(&fanout, 1);
+        arrived.send(1).unwrap();
+        assert!(fanout.detach(1));
+        drop(arrived);
+        assert_eq!(
+            next_listener(&arrivals, &fanout),
+            None,
+            "a stream is not played into an empty room"
+        );
+    }
+
+    #[test]
+    fn several_late_clients_share_one_stream() {
+        let fanout = Fanout::new();
+        let (arrived, arrivals) = mpsc::channel();
+        let end = Outbound::Frame(Arc::new(end_frame()));
+        fanout.broadcast_end(end.clone());
+        let _inboxes: Vec<_> = (1..=3)
+            .map(|id| {
+                let inbox = attached(&fanout, id);
+                arrived.send(id).unwrap();
+                inbox
+            })
+            .collect();
+        drop(arrived);
+        fanout.detach(1);
+        assert_eq!(
+            next_listener(&arrivals, &fanout),
+            Some(2),
+            "one that left does not hide the ones that stayed"
+        );
+        fanout.broadcast_end(end);
+        assert_eq!(
+            next_listener(&arrivals, &fanout),
+            None,
+            "client 3 heard the stream client 2 started"
+        );
+    }
+
+    #[test]
+    fn a_stream_that_announced_no_end_is_not_repeated_for_the_same_client() {
+        let fanout = Fanout::new();
+        let (arrived, arrivals) = mpsc::channel();
+        let _here = attached(&fanout, 1);
+        arrived.send(1).unwrap();
+        fanout.end_unannounced();
+        let _late = attached(&fanout, 2);
+        arrived.send(2).unwrap();
+        drop(arrived);
+        assert_eq!(next_listener(&arrivals, &fanout), Some(2));
     }
 
     #[test]

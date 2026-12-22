@@ -8,6 +8,7 @@
 //! a timing claim (BRIEF.md section 3.1 rule 3).
 
 use std::fs;
+use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -28,7 +29,7 @@ fn read(path: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("{} is unreadable: {}", path.display(), e))
 }
 
-/// Every committed scenario, run once for all the tests here.
+/// Every committed scenario, run once for all the checks here.
 fn runs() -> &'static [(LowLatScenario, LowLatResult)] {
     static RUNS: OnceLock<Vec<(LowLatScenario, LowLatResult)>> = OnceLock::new();
     RUNS.get_or_init(|| {
@@ -51,7 +52,6 @@ fn named(name: &str) -> &'static (LowLatScenario, LowLatResult) {
         .unwrap_or_else(|| panic!("no scenario {}", name))
 }
 
-#[test]
 fn every_committed_scenario_is_listed_and_named_after_its_file() {
     let mut on_disk: Vec<String> = fs::read_dir(repo("config/sim-lowlat"))
         .expect("config/sim-lowlat exists")
@@ -84,7 +84,6 @@ fn the_default_plan_is_inside_its_range_and_above_its_floor() {
     );
 }
 
-#[test]
 fn at_or_above_the_floor_no_chunk_is_ever_late() {
     for (s, r) in runs() {
         assert!(s.plan.l_tv_ns >= s.plan.floor_ns(), "{}", s.name);
@@ -110,7 +109,6 @@ fn at_or_above_the_floor_no_chunk_is_ever_late() {
     }
 }
 
-#[test]
 fn below_the_floor_a_repaired_chunk_misses_its_playout_point() {
     // The floor rule's own negative control: the same independent loss with
     // L_tv 4 ms under the floor makes repaired chunks late.
@@ -127,13 +125,11 @@ fn below_the_floor_a_repaired_chunk_misses_its_playout_point() {
     assert!(below.residual() > r.fec.residual());
 }
 
-#[test]
 fn a_clean_wired_link_loses_nothing() {
     let (_, r) = named("wired-clean");
     assert_eq!((r.fec.residual(), r.control.residual()), (0, 0));
 }
 
-#[test]
 fn fec_removes_the_independent_loss_its_control_shows() {
     let (s, r) = named("wired-bernoulli");
     let (c, cr) = named("wired-bernoulli-nofec");
@@ -167,7 +163,6 @@ fn fec_removes_the_independent_loss_its_control_shows() {
     assert!(r.fec.up.recovered + r.fec.down.recovered > 0);
 }
 
-#[test]
 fn bursts_beat_a_single_parity_and_the_interleave_wins_some_back() {
     let (_, flat) = named("wired-bursts");
     let (_, deep) = named("wired-bursts-interleaved");
@@ -185,7 +180,6 @@ fn bursts_beat_a_single_parity_and_the_interleave_wins_some_back() {
     assert!(flat.fec.up.longest_burst >= 3);
 }
 
-#[test]
 fn the_lip_sync_verdicts_are_the_window_applied() {
     for (s, _) in runs() {
         let expected = !s.name.contains("game-mode");
@@ -202,13 +196,11 @@ fn the_lip_sync_verdicts_are_the_window_applied() {
     assert_eq!(s.lip_sync_ns(), -26_062_500);
 }
 
-#[test]
 fn a_run_repeats_exactly() {
     let (s, r) = named("wired-bursts");
     assert_eq!(&run_lowlat(s).unwrap(), r);
 }
 
-#[test]
 fn the_committed_report_is_what_the_generator_writes() {
     let committed = read("docs/measurements/low-latency-budget-sim.md");
     let generated = report(&"0".repeat(40), "", runs());
@@ -226,4 +218,46 @@ fn the_committed_report_is_what_the_generator_writes() {
     );
     assert!(committed.contains("\nSource: simulation\n"));
     assert!(committed.contains("NOT TIMING EVIDENCE"));
+}
+
+/// Each named check as its name and itself, so the two cannot differ.
+macro_rules! checks {
+    ($($check:ident),* $(,)?) => {
+        [$((stringify!($check), $check as fn())),*]
+    };
+}
+
+/// One test for every check that reads the simulated runs: nextest gives each
+/// test a process of its own, so a test per check would simulate every
+/// scenario again for each. Every check runs whatever the ones before it did,
+/// each failure is printed where it happened, and the end names them all.
+#[test]
+fn the_simulated_scenarios_pass_every_check() {
+    // First and alone, so scenarios that cannot run fail here once.
+    runs();
+    let checks = checks![
+        every_committed_scenario_is_listed_and_named_after_its_file,
+        at_or_above_the_floor_no_chunk_is_ever_late,
+        below_the_floor_a_repaired_chunk_misses_its_playout_point,
+        a_clean_wired_link_loses_nothing,
+        fec_removes_the_independent_loss_its_control_shows,
+        bursts_beat_a_single_parity_and_the_interleave_wins_some_back,
+        the_lip_sync_verdicts_are_the_window_applied,
+        a_run_repeats_exactly,
+        the_committed_report_is_what_the_generator_writes,
+    ];
+    let mut failed = Vec::new();
+    for (name, check) in checks {
+        println!("check: {name}");
+        if panic::catch_unwind(check).is_err() {
+            failed.push(name);
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {} checks failed (each one's own message is above): {}",
+        failed.len(),
+        checks.len(),
+        failed.join(", ")
+    );
 }

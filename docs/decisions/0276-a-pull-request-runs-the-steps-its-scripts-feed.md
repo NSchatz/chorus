@@ -78,3 +78,48 @@ At `origin/main` 90b976b, 2026-12-21: P15, `tools/changed.sh`, `tools/gate.sh`,
 `.github/workflows/nightly.yml`, `tools/conventions/check-adrs.sh`,
 `docs/decisions/0140-ci-is-the-gate.md` and `docs/working-agreement.md`; at `origin/main`
 be9b546, `docs/decisions/0283-a-merge-waits-for-its-pull-requests-ci.md`. No outside source.
+
+## Note, 2026-12-21: a dev-dependency is followed once
+
+`tools/changed.sh` followed every kind of dependency as far as it went. `chorus-control`'s tests
+use `chorus-server`, so a change to the server selected `chorus-control`, and through it the
+Linux client, the MQTT publisher, `chorusctl` and the Soloist crates, none of which can contain
+the changed code. It now follows normal and build dependencies as far as they go, then adds the
+crates whose tests use any of those. A `chorus-server` change selects 2 crates and not 8, a
+`chorus-ctl` one 2 and not 8, a `chorus-protocol` one 8 and not 13; a `chorus-control` one still
+selects 8. The nightly tests the whole workspace, as before.
+
+## Note, 2026-12-21: the full gate on a labelled pull request is parallel jobs
+
+A labelled pull request's full gate runs in jobs of its own in `ci.yml` (`full-checks`, `full-parts`
+and `full-verdict`), the same parts as `nightly.yml`'s, and the changed-only job is skipped. The
+wait of decision 4 is an estimated 15 minutes and not 45 (0112's note of the same day has the
+parts and the times). `tools/gate-targets-test.sh` now compares the two workflows' jobs, so a
+change to one that is not in both fails.
+
+## Note, 2026-12-22: reads no manifest shows
+
+The review of the note above found tests that read files of a tree they do not depend on, so a pull
+request that broke them was green and the nightly was not. `tools/changed.sh` now names them:
+
+- any crate's Rust source selects `chorus-audio-path`, whose tests scan all of them for a settable
+  clock on the audio path. It has no dependency, so this costs seconds;
+- `firmware/` selects `chorus-protocol`, whose `firmware_session` holds a session with the
+  endpoint built from that tree, and so does a shared file `firmware/` names (its longest test
+  took 48 s in CI). A firmware pull request ran no Rust test before;
+- `crates/client-linux/src/sync.rs` selects the firmware's host suites, one of which compares its
+  constants, and `crates/server/src/metrics.rs` the Home Assistant suites, which parse it;
+- the documents and the unit file that tests compare with the program: `docs/chorusctl.md`,
+  `docs/mqtt.md`, the two generated
+  `docs/measurements/*-sim.md`, the `rig3-*.md` reports beside them, `docs/control-page.md` (the
+  server embeds it), `docs/control-plane.md`, `docs/chimes.md`, ADR 0103 and
+  `deploy/endpoint/chorus-client.service`.
+
+The crates picked this way are picked alone: their tests read the files, they do not contain them.
+
+**Left to the nightly:** three suites of `chorus-server` also build the endpoint (`adoption`,
+`firmware_install` and `metrics_scrape`). Selecting the server for every firmware change would
+add its whole suite, over 4 minutes on three runners, to reach them. So are the four
+capture scripts under `tools/` that `chirp_pairs_with_lag` reads, for the same reason, and a
+server change against `firmware/tests/{session-outage,identity-session,dsp-session}.sh`, which
+run in `firmware-check`.

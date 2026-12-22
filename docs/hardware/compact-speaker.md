@@ -6,6 +6,12 @@ version: 2
   number here is a datasheet value or a calculation from datasheet values (CLAUDE.md rule 6:
   starting points, not truth); the first built box is measured before any number here is called
   confirmed.
+- **Parked, 2026-12-21.** The owner's devices repository, which is private and held the build
+  made from this file (the enclosure, the wiring, the parts list and the build log), no longer
+  holds it. Its last commit that does is `6893be624bd778f384a9243fcef8e61e380a26aa`, under
+  `projects/chorus-compact/v1/`. No build is planned. The design here stands on its own, and the
+  board profile is still built and tested. Where this file says "the devices repository's plan",
+  it means that one.
 - What this is: chorus's source of truth for the compact class's acoustics (K22, K67, K89, K90):
   the drivers, the box alignment and port, the baffle step, the crossover, the DSP EQ and the
   tolerances an enclosure must hold, with the priced budget and the PoE arithmetic. The
@@ -283,7 +289,7 @@ first.
   at 24 V into 4 ohms in that mode, so the woofer channel's power is bounded by the limits
   above and by the PoE supply, and its heat is a thing the first box measures.
 - **The enclosure path:** `docs/proposals/P12-enclosures.md` (ACCEPTED 2026-10-07 as written,
-  decision 0242): printed (ASA in P12, PETG in the devices repo for now), 8 mm walls with four
+  decision 0242): printed (ASA in P12, PETG in the parked build), 8 mm walls with four
   perimeters and 60% infill, ribbed to 80 mm, one body and one gasketed panel, net volume held
   to ± 2% and leakage to `ql` of 7 or better. Those are the tolerances the table above is
   computed against.

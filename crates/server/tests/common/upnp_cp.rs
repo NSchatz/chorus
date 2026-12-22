@@ -1,11 +1,12 @@
-//! The scripted control point's own tools, shared by the two test files that
+//! The scripted control point's own tools, shared by the three test files that
 //! drive the real server binary as a control point would
-//! (`upnp_control_point.rs` for UPnP AV, `openhome_control_point.rs` for the
-//! OpenHome services): raw HTTP, an in-test media server, signal builders, a
-//! room's captured audio, a GENA event listener, and `Home`, a running
-//! server with `--upnp` and the control point's sockets.
+//! (`upnp_control_point.rs` and `upnp_protocol.rs` for UPnP AV,
+//! `openhome_control_point.rs` for the OpenHome services): raw HTTP, an
+//! in-test media server, signal builders, a room's captured audio, a GENA
+//! event listener, and `Home`, a running server with `--upnp` and the control
+//! point's sockets.
 //!
-//! Each of the two includes this file as a module beside `common`
+//! Each of the three includes this file as a module beside `common`
 //! (`#[path = "common/upnp_cp.rs"] mod cp;`); it is not part of `common`
 //! itself, so the other test binaries do not compile it.
 

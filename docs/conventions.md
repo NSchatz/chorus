@@ -53,6 +53,8 @@ How the rules work:
 | 24 | No Soloist file is shipped | gate step `soloist-lists`: `make soloist-lists` (`tools/soloist-lists.py`, after gate steps `image` and `soloist-image` built what it lists) |
 | 25 | The Home Assistant integration | `tools/conventions/check-ha-integration.sh`; `tools/conventions/check-ha-export.sh` (the pinned install copy is reproducible); gate step `ha-test`: `make ha-test` (ruff, `mypy --strict`, the tests under the pinned harness with coverage, the no-unauthenticated-endpoint test; a run narrowed with `HA_TEST_ARGS` is the inner loop, not this step); gate step `ha-hassfest`: `make ha-hassfest` (Home Assistant's own hassfest from the pinned core checkout); gate step `ha-live`: `make ha-live` (the integration against the built `chorus-server` on loopback, full tier); each of the three runs or is red, never `SKIPPED` |
 | 26 | The parity checklist | `tools/conventions/check-parity.sh` |
+| 27 | Change fragments | `tools/conventions/check-changes.sh` |
+| 28 | One version | `tools/conventions/check-version.sh` |
 
 The rest of this file is each rule in full, in table order.
 
@@ -143,7 +145,7 @@ and a `# shellcheck shell=bash` line.
 `.github/workflows/*.yml` are clean under `actionlint`, and every tracked YAML file under
 `yamllint -s` with the repository's `.yamllint` (both pinned). CI calls only make targets, so
 nothing in a workflow can drift from a local run (R12): `make gate-changed` on a pull request,
-`make gate` nightly, `make release` on a release tag, `make image` and `make soloist-image` to
+`make gate` nightly, `make release-dry` on a release tag, `make image` and `make soloist-image` to
 publish the images.
 
 ## 9. Shared fixtures
@@ -288,9 +290,11 @@ its URL and the date read.
 
 `docs/decisions/NNNN-<slug>.md`. **The number is the number of the pull request that adds the
 record**, zero-padded to four digits, so parallel branches can never claim the same "next"
-number (the old duplicates of 0012 and 0021 came from that). Draft as `0000-<slug>.md` and
-rename once the PR exists. A record starts `# NNNN: <title>`, carries `- Status:` (proposed,
-decided, accepted, superseded by ...), and is listed in the index `docs/decisions/README.md`.
+number (the old duplicates of 0012 and 0021 came from that). Draft as `0000-<slug>.md`; `bash
+tools/open-pr.sh "<area>: <summary>" <body-file>` runs the quick text checks and the identity
+one, opens the PR, and gives the record its number before the first CI run has got anywhere. A
+record starts `# NNNN: <title>`, carries `- Status:` (proposed, decided, accepted, superseded by
+...), and is listed in the index `docs/decisions/README.md`.
 The records numbered before this rule are a closed set, exactly 0001-0027, each once: the
 duplicates became 0022-0024 on 2026-09-30 (decided 2026-09-29 by the owner, K48, audit B-19) and
 0025-0027 record three decisions made before the program (audit B-8). A new file numbered below
@@ -484,3 +488,27 @@ items, when a state is not one of `done`, `partial`, `deferred`, `dropped` and `
 a row names no evidence path in backticks or a path git does not track, or when a state other
 than `done` has no reason or follow-up. It prints the count per state. Whether a state is true
 is **Review-only (no check)**: the check holds the shape, a reviewer reads the evidence.
+
+## 27. Change fragments
+
+A pull request that changes what a user gets adds `changes/<branch>.<fix|feature|major>.md`, one
+`- ` line per change; [`changes/README.md`](../changes/README.md) is the rule in full. The
+release's pull request turns the fragments into `CHANGELOG.md`, and no other one edits that file.
+`check-changes.sh` refuses a malformed fragment anywhere (raw HTML included), and on a pull request (CI passes its
+number, base and branch) a missing one, naming the file to add, the removal of
+another one's, an edit of `CHANGELOG.md` that is not a release, and a release that would leave a
+fragment behind or has a heading the next one could not take over. It holds the list of paths that change nothing for a user: docs, tests, and
+tools, CI and conventions. A change elsewhere that a user cannot notice says
+`No-user-change: <why>` on a line of a commit message instead. Of the pull requests open
+when the rule was written, #292, #293, #295, #296 and #297 are not asked for one. `tools/changes-test.sh` (`make verify`)
+tests the check. **Review-only (no check):** a line is true, says what the change means for a user, and has
+the right kind; a `No-user-change` is right; and a change under `tools/` that alters what is
+shipped has a fragment though none is asked for.
+
+## 28. One version
+
+`CHANGELOG.md`'s first `## vX.Y.Z (YYYY-MM-DD)` heading is chorus's version, and only a release's
+pull request changes it (rule 27). `check-version.sh` fails when the workspace version in
+`Cargo.toml`, a crate of the workspace in `Cargo.lock` or the name the firmware gives itself
+(`CHORUS_SESSION_SOFTWARE` in `firmware/src/session.c`) says another. The Home Assistant
+integration's own version, in its manifest, is separate.

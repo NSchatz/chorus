@@ -1,6 +1,7 @@
 # 0222: CI publishes the chorus-server and chorus-soloist images to ghcr.io, from a commit on main, with the job's own token
 
-- Status: decided by the owner, 2026-10-06 (harness task 17, the homelab PR #237 deploy)
+- Status: decided by the owner, 2026-10-06 (harness task 17, the homelab PR #237 deploy); how a
+  release tag publishes (decision 2) amended by the note of 2026-12-21 in 0235
 - Recorded by: the owner's agent harness, in the pull request that adds this record
 - Implemented in: `.github/workflows/publish-images.yml`; `docs/release.md` ("Pushing the images
   to a registry"), `tools/image.sh` and `tools/soloist-image.sh` say the same

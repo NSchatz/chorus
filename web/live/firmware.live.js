@@ -223,8 +223,8 @@ test("the install action, pressed and confirmed, makes the server's firmware sta
     const held = await firmware();
     return [held.state, held.image, held.image_version, held.received, held.size, held.version];
   }, ["receiving", IMAGE, NEXT, HOLD_AT, IMAGE_BYTES, RUNS]); // prettier-ignore
-  assert.equal(offers(), 1, "one install action, one offer");
   await house.said(new RegExp(`firmware offer .*${SPEAKER}.*image=${IMAGE}`));
+  assert.equal(offers(), 1, "one install action, one offer");
   assert.equal(text(row().querySelector(":scope > [role=alert]")), "", "the install was not refused");
 
   // The screen shows the progress, and offers no second install while this one runs.

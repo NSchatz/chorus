@@ -27,6 +27,8 @@ path = "junit.xml"
 # Under `cargo test` each of their binaries ran with nothing else of the suite
 # beside it; here they run one test at a time, so no two of them ever share the
 # host's CPUs, and they start first so the longest chain starts at once.
+# A test that asserts no time stays out of it: upnp_protocol holds those of the scripted UPnP
+# control point (ADR 0112, the note of 2026-12-21).
 wall-clock = { max-threads = 1 }
 # The tests that run `make -f firmware/Makefile` into firmware/build (each also
 # takes the file lock firmware/build/.chorus-endpoint-session.lock).
@@ -36,7 +38,7 @@ firmware-build = { max-threads = 1 }
 filter = '''
 package(chorus-server) & (
     binary(tv_low_latency) | binary(tv_capture_rate_match) | binary(alarms_sleep_autoplay)
-    | binary(regress_0031_f1) | binary(dsp_end_to_end) | binary(front_panel)
+    | binary(dsp_end_to_end) | binary(front_panel)
     | binary(cec_tv) | binary(fifo_source) | binary(player_port) | binary(media_player)
     | binary(upnp_control_point) | binary(openhome_control_point)
     | (binary(line_in_sharing) & test(~a_second_group_sharing))
@@ -58,7 +60,7 @@ priority = 50
 # The tests that take over a third of the minute: each its own limit, 3x its time on the
 # nightly gate (the slower of the runs of 2026-10-21 and 2026-10-25), rounded up to 10 s
 # (docs/measurements/nextest-test-durations-ci.md,
-# docs/decisions/0000-a-test-past-its-limit-is-ended.md). These set only slow-timeout, so the
+# docs/decisions/0259-a-test-past-its-limit-is-ended.md). These set only slow-timeout, so the
 # test-group overrides above still apply: nextest takes each setting from the first override
 # that sets it.
 
@@ -102,11 +104,6 @@ slow-timeout = { period = "150s", terminate-after = 1 }
 filter = 'package(chorus-server) & binary(adoption) & test(=a_new_speaker_is_adopted_named_and_assigned_a_room)'
 slow-timeout = { period = "80s", terminate-after = 1 }
 
-# 20.723 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-server) & binary(regress_0031_f1) & test(=serve_forever_still_serves_a_second_client_after_the_first_stream_ends)'
-slow-timeout = { period = "70s", terminate-after = 1 }
-
 # 22.778 s.
 [[profile.default.overrides]]
 filter = 'package(chorus-server) & binary(soloist_receivers) & test(=an_alarm_whose_receiver_never_reports_playing_rings_the_chime_after_the_bound)'
@@ -127,72 +124,15 @@ slow-timeout = { period = "80s", terminate-after = 1 }
 filter = 'package(chorus-server) & binary(upnp_control_point) & test(=searches_are_answered_by_target_inside_mx_and_never_without_it)'
 slow-timeout = { period = "90s", terminate-after = 1 }
 
-# 55.838 s.
+# The two tests that run every committed simulation once and then each check of it (ADR 0259, the
+# note of 2026-12-21). Not yet timed on the nightly gate: 3x the slowest test that ran the same
+# simulations there, rounded up to 10 s, and 10 s more for the checks' own runs.
+# From 55.838 s.
 [[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(latency_growth) & test(=the_committed_report_is_what_the_generator_writes)'
-slow-timeout = { period = "170s", terminate-after = 1 }
+filter = 'package(chorus-sync) & binary(latency_growth) & test(=the_simulated_scenarios_pass_every_check)'
+slow-timeout = { period = "180s", terminate-after = 1 }
 
-# 55.577 s.
+# From 35.431 s.
 [[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(latency_growth) & test(=a_wired_room_joins_and_leaves_without_a_glitch)'
-slow-timeout = { period = "170s", terminate-after = 1 }
-
-# 55.150 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(latency_growth) & test(=a_run_reproduces)'
-slow-timeout = { period = "170s", terminate-after = 1 }
-
-# 54.592 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(latency_growth) & test(=the_scenarios_take_each_shared_number_from_its_one_copy)'
-slow-timeout = { period = "170s", terminate-after = 1 }
-
-# 53.749 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(latency_growth) & test(=the_naive_jump_fails_the_criterion_with_a_gap)'
-slow-timeout = { period = "170s", terminate-after = 1 }
-
-# 47.176 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(latency_growth) & test(=a_wifi_room_joins_when_the_buffer_is_deep_enough_and_the_playing_room_never_glitches)'
-slow-timeout = { period = "150s", terminate-after = 1 }
-
-# 35.431 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(lowlat_budget) & test(=below_the_floor_a_repaired_chunk_misses_its_playout_point)'
-slow-timeout = { period = "110s", terminate-after = 1 }
-
-# 35.307 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(lowlat_budget) & test(=a_run_repeats_exactly)'
-slow-timeout = { period = "110s", terminate-after = 1 }
-
-# 31.315 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(lowlat_budget) & test(=at_or_above_the_floor_no_chunk_is_ever_late)'
-slow-timeout = { period = "100s", terminate-after = 1 }
-
-# 30.773 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(lowlat_budget) & test(=every_committed_scenario_is_listed_and_named_after_its_file)'
-slow-timeout = { period = "100s", terminate-after = 1 }
-
-# 29.811 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(lowlat_budget) & test(=bursts_beat_a_single_parity_and_the_interleave_wins_some_back)'
-slow-timeout = { period = "90s", terminate-after = 1 }
-
-# 29.310 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(lowlat_budget) & test(=a_clean_wired_link_loses_nothing)'
-slow-timeout = { period = "90s", terminate-after = 1 }
-
-# 28.986 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(lowlat_budget) & test(=fec_removes_the_independent_loss_its_control_shows)'
-slow-timeout = { period = "90s", terminate-after = 1 }
-
-# 28.189 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-sync) & binary(lowlat_budget) & test(=the_committed_report_is_what_the_generator_writes)'
-slow-timeout = { period = "90s", terminate-after = 1 }
+filter = 'package(chorus-sync) & binary(lowlat_budget) & test(=the_simulated_scenarios_pass_every_check)'
+slow-timeout = { period = "120s", terminate-after = 1 }

@@ -67,3 +67,11 @@ light and microphone, which no profile carried keys for.
 - In this repository: `firmware/boards/brick-s3-wired.conf`, `firmware/config/endpoint.conf`,
   `firmware/src/endpoint_config.c`, `firmware/src/i2s.c`, `firmware/src/link.c`,
   `docs/hardware/compact-speaker.md` version 1, `docs/hardware/controls.md`, `tools/gate.sh`.
+
+## Note, 2026-12-21: the build is parked
+
+The owner's devices repository, which is private, no longer holds the compact speaker's build
+(`projects/chorus-compact/v1/`), whose plan chose these three modules. The last commit there that
+does is `6893be624bd778f384a9243fcef8e61e380a26aa`; the paths and pull requests this record names
+are to be read at it. No compact speaker is planned. The profile stays: it is built in the full
+gate, and its pins are written in it.

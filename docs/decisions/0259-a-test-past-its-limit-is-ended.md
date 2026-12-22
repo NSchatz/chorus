@@ -47,3 +47,13 @@ so the list is only what #259's own text and files name. `.config/nextest.toml`,
 slow timeout, `tools/nextest-timeout-test.sh`, and the per-test times in the logs of nightly runs
 40194545229 (f1fe36c, 2026-10-25) and 39606025523 (742a666, 2026-10-21), as
 `docs/measurements/nextest-test-durations-ci.md` cites them. #259 names no other source.
+
+## Simulations run once per file (2026-12-21)
+
+nextest gives every test its own process, so the `OnceLock` that `latency_growth` and
+`lowlat_budget` keep their simulated runs in was filled again by every test that read it. Each
+file now has one test, `the_simulated_scenarios_pass_every_check`, that runs the scenarios and
+then calls every former test of them as a named function; all of them run, and the failure names
+each that failed. The tests that need no simulation stay tests. The fourteen limits of the former
+tests are replaced by one per file. These are estimates, 3x the slowest former test rounded up to
+10 s plus 10 s, until a nightly run gives a time to apply this record's rule to.

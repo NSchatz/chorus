@@ -10,6 +10,7 @@
 //! statement is in the decision record and the report.
 
 use std::fs;
+use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -47,7 +48,7 @@ struct Loaded {
     naive: LatencyRun,
 }
 
-/// Every committed scenario, run once for all the tests here (they are the
+/// Every committed scenario, run once for all the checks here (they are the
 /// slow part, and they are deterministic).
 fn runs() -> &'static [Loaded] {
     static RUNS: OnceLock<Vec<Loaded>> = OnceLock::new();
@@ -95,7 +96,6 @@ fn every_committed_scenario_is_one_of_the_two_named_here() {
     assert_eq!(found, listed, "a scenario file this test does not grade");
 }
 
-#[test]
 fn the_scenarios_take_each_shared_number_from_its_one_copy() {
     let wired = &named("wired-join").scenario;
     let wifi = &named("wifi-join").scenario;
@@ -126,7 +126,6 @@ fn the_scenarios_take_each_shared_number_from_its_one_copy() {
     assert!(MAX_RATE_DEVIATION * 1e6 + servo_ppm < 0.002 * 1e6 / 2.0);
 }
 
-#[test]
 fn a_wired_room_joins_and_leaves_without_a_glitch() {
     let l = named("wired-join");
     let r = &l.stretch;
@@ -146,7 +145,6 @@ fn a_wired_room_joins_and_leaves_without_a_glitch() {
     assert!(r.glitch.max_rate_change_per_chunk < 2e-6);
 }
 
-#[test]
 fn a_wifi_room_joins_when_the_buffer_is_deep_enough_and_the_playing_room_never_glitches() {
     let l = named("wifi-join");
     let r = &l.stretch;
@@ -162,7 +160,6 @@ fn a_wifi_room_joins_when_the_buffer_is_deep_enough_and_the_playing_room_never_g
     assert!((r.chunks.last().expect("ran").offset_ns - 500e6).abs() < 1.0);
 }
 
-#[test]
 fn the_naive_jump_fails_the_criterion_with_a_gap() {
     for l in runs() {
         let n = &l.naive;
@@ -178,7 +175,6 @@ fn the_naive_jump_fails_the_criterion_with_a_gap() {
     }
 }
 
-#[test]
 fn a_run_reproduces() {
     let base = &named("wired-join").scenario;
     let mut short = base.clone();
@@ -193,7 +189,6 @@ fn a_run_reproduces() {
     assert_eq!(a.failures(), Vec::<String>::new());
 }
 
-#[test]
 fn the_committed_report_is_what_the_generator_writes() {
     let committed = read("docs/measurements/latency-growth-sim.md");
     let loaded = runs();
@@ -219,5 +214,44 @@ fn the_committed_report_is_what_the_generator_writes() {
         body(&committed),
         body(&generated),
         "regenerate docs/measurements/latency-growth-sim.md with chorus-sim-latency"
+    );
+}
+
+/// Each named check as its name and itself, so the two cannot differ.
+macro_rules! checks {
+    ($($check:ident),* $(,)?) => {
+        [$((stringify!($check), $check as fn())),*]
+    };
+}
+
+/// One test for every check that reads the simulated runs: nextest gives each
+/// test a process of its own, so a test per check would simulate every
+/// scenario again for each. Every check runs whatever the ones before it did,
+/// each failure is printed where it happened, and the end names them all.
+#[test]
+fn the_simulated_scenarios_pass_every_check() {
+    // First and alone, so scenarios that cannot run fail here once.
+    runs();
+    let checks = checks![
+        the_scenarios_take_each_shared_number_from_its_one_copy,
+        a_wired_room_joins_and_leaves_without_a_glitch,
+        a_wifi_room_joins_when_the_buffer_is_deep_enough_and_the_playing_room_never_glitches,
+        the_naive_jump_fails_the_criterion_with_a_gap,
+        a_run_reproduces,
+        the_committed_report_is_what_the_generator_writes,
+    ];
+    let mut failed = Vec::new();
+    for (name, check) in checks {
+        println!("check: {name}");
+        if panic::catch_unwind(check).is_err() {
+            failed.push(name);
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {} checks failed (each one's own message is above): {}",
+        failed.len(),
+        checks.len(),
+        failed.join(", ")
     );
 }

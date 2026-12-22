@@ -11,11 +11,12 @@ name: ci
 # fail. A change to a full-gate step's own script runs that step too, and the
 # steps it needs before it (tools/changed.sh prints them; P15, ADR 0276). The
 # full gate (`make gate-full`) runs nightly on main from
-# .github/workflows/nightly.yml, and in this job, with nightly.yml's setup,
-# instead of gate-quick on a pull request labelled `full-gate` (the lead labels
-# one that changes tools/gate.sh, tools/changed.sh, tools/lib.sh,
-# tools/firmware-image.sh or a workflow). Since ADR 0283 the merge waits for
-# that run as for any pull request run.
+# .github/workflows/nightly.yml, and here, in the same parallel jobs with the
+# same setup (full-checks, full-parts, full-verdict), instead of gate-quick on a
+# pull request labelled `full-gate` (the lead labels one that changes
+# tools/gate.sh, tools/changed.sh, tools/lib.sh, tools/firmware-image.sh or a
+# workflow). Since ADR 0283 the merge waits for that run as for any pull request
+# run.
 #
 # A pull request merges when its gate passes and one fresh-context reviewer has
 # read the diff; a red night gets a fix-forward task. A push to a pull request's
@@ -45,11 +46,21 @@ jobs:
   gate:
     name: make gate-quick
     if: >-
-      github.event.action != 'labeled'
-      || github.event.label.name == 'full-gate'
+      (github.event.action != 'labeled'
+      || github.event.label.name == 'full-gate')
+      && !contains(github.event.pull_request.labels.*.name, 'full-gate')
     # No CARGO_*, CMAKE_* or RUST* variable at the job level: rust-cache folds
     # them into its key, and this job restores nightly.yml's cache.
     runs-on: ubuntu-24.04
+    # The tests of a change that reaches chorus-server are split over these
+    # parts, each its own runner, since most of their time is the real-time
+    # tests that run one at a time (ADR 0112's note of 2026-12-21). Part 1 runs
+    # every other step too; for any other change the other parts run no test.
+    # Every part runs to its end, so a red run names every failing test.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       # Full history: the conventions checks read it, and the change is the
       # diff from the base.
@@ -66,9 +77,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          FULL_GATE: >-
-            ${{ contains(github.event.pull_request.labels.*.name,
-            'full-gate') }}
+          PART: ${{ matrix.part }}
         run: |
           base="${PR_BASE:-$PUSH_BEFORE}"
           if [ -z "$base" ] ||
@@ -76,30 +85,28 @@ jobs:
             base="$(git merge-base origin/main HEAD)"
           fi
           echo "CHORUS_GATE_BASE=$base" >> "$GITHUB_ENV"
-          # check-adrs.sh: a record this pull request adds takes its number.
+          # check-adrs.sh: a record this pull request adds takes its number;
+          # check-changes.sh: this pull request brings a change fragment.
           if [ -n "$PR_NUMBER" ]; then
             echo "CHORUS_GATE_PR=$PR_NUMBER" >> "$GITHUB_ENV"
           fi
           git diff --name-only "$base"...HEAD | sed 's/^/changed: /'
-          # A pull request labelled full-gate runs the full gate, which needs
-          # everything below.
-          if [ "$FULL_GATE" = true ]; then
-            echo "full gate: this pull request is labelled full-gate"
-            {
-              echo "full=1"
-              echo "firmware-tree=1"
-              echo "idf=1"
-              echo "qemu=1"
-            } >> "$GITHUB_OUTPUT"
+          # Whether the change touches a crate, as the gate itself will map it;
+          # the gate then decides whether chorus-server is one of them
+          # (CHORUS_TEST_PART).
+          rust="$(bash tools/changed.sh --rust "$base")"
+          if [ "$PART" != 1 ] && [ -z "$rust" ]; then
+            echo "part $PART: nothing to run; part 1 runs everything"
+            exit 0
           fi
+          echo "run=1" >> "$GITHUB_OUTPUT"
           # The firmware tree, and anything that runs chorus-server's or
           # chorus-protocol's tests (tools/changed.sh: a crate, a crate they
           # depend on, the workspace files, web/): those tests build the
           # real C endpoint, which needs the same sources.
-          tree='^(firmware/|fixtures/|third_party/|config/|[^/]*\.conf$)'
-          tree="$tree|^(crates/|web/|Cargo\.(toml|lock)$)"
-          tree="$tree|^(rust-toolchain\.toml|\.config/nextest\.toml)$"
-          if git diff --name-only "$base"...HEAD | grep -q -E "$tree"; then
+          tree='^(firmware/|fixtures/|third_party/|config/)|\.conf$'
+          if [ -n "$rust" ] ||
+            git diff --name-only "$base"...HEAD | grep -q -E "$tree"; then
             echo "firmware-tree=1" >> "$GITHUB_OUTPUT"
           fi
           # A changed step script's steps (tools/changed.sh --steps, no
@@ -120,29 +127,15 @@ jobs:
       # https://github.com/jdx/mise-action/releases/tag/v5.0.0, read
       # 2026-09-30).
       - name: Pinned tools
+        if: steps.plan.outputs.run == '1'
         uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5  # v5.0.0
         with:
           version: 2026.7.5
 
-      # The full gate's web steps run the two pins mise installed, as in
-      # nightly.yml: the runner's own node must not be the one on PATH.
-      - name: Node and pnpm
-        if: steps.plan.outputs.full == '1'
-        run: |
-          pin() { sed -n "s|^\"$1\" = \"\(.*\)\"\$|\1|p" mise.toml; }
-          echo "node $(node --version), pnpm $(pnpm --version)"
-          test "$(node --version)" = "v$(pin core:node)"
-          test "$(pnpm --version)" = "$(pin aqua:pnpm/pnpm)"
-
-      # The full gate's one browser test needs the pinned Chromium build, as
-      # in nightly.yml.
-      - name: Chromium for the browser smoke test
-        if: steps.plan.outputs.full == '1'
-        run: bash tools/web.sh smoke-install --with-deps
-
       # rust-toolchain.toml names the exact toolchain; rustup installs it on
       # first use.
       - name: Toolchain
+        if: steps.plan.outputs.run == '1'
         run: rustup show active-toolchain
 
       # The nightly full gate saves this cache from main; this job only
@@ -150,6 +143,7 @@ jobs:
       # https://github.com/Swatinem/rust-cache/releases/tag/v2.9.2 (read
       # 2026-10-06).
       - name: Rust build cache
+        if: steps.plan.outputs.run == '1'
         # Swatinem/rust-cache v2.9.2
         uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7
         with:
@@ -160,17 +154,29 @@ jobs:
       # endpoint (the plan step says which): its host build compiles
       # the crypto library (TF-PSA-Crypto) from the ESP-IDF v6.1 tree, pinned
       # by commit in firmware/Makefile, which refuses any other. The source
-      # tree alone; no toolchain is installed.
+      # tree alone; no toolchain is installed. The host build reads only the
+      # mbedtls submodule, so only that is fetched, unless a step below builds
+      # an image, which needs the whole tree.
       - name: ESP-IDF v6.1 crypto sources
         if: steps.plan.outputs.firmware-tree == '1'
+        env:
+          WHOLE_TREE: ${{ steps.plan.outputs.idf }}
         run: |
-          git clone --branch v6.1 --depth 1 --recursive --shallow-submodules \
-            https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          idf=https://github.com/espressif/esp-idf.git
+          if [ "$WHOLE_TREE" = 1 ]; then
+            git clone --branch v6.1 --depth 1 --recursive \
+              --shallow-submodules "$idf" "$HOME/esp-idf"
+          else
+            git clone --branch v6.1 --depth 1 --filter=blob:none --sparse \
+              "$idf" "$HOME/esp-idf"
+            git -C "$HOME/esp-idf" submodule update --init --recursive \
+              --depth 1 components/mbedtls/mbedtls
+          fi
           echo "CHORUS_IDF_V61_DIR=$HOME/esp-idf" >> "$GITHUB_ENV"
 
-      # Only for the full gate or a changed step script whose step builds the
-      # emulator's image: the ESP-IDF toolchain on the tree cloned above, and
-      # ccache, as in nightly.yml.
+      # Only for a changed step script whose step builds the emulator's image:
+      # the ESP-IDF toolchain on the tree cloned above, and ccache, as in
+      # nightly.yml.
       - name: ESP-IDF
         if: steps.plan.outputs.idf == '1'
         run: |
@@ -182,8 +188,7 @@ jobs:
           printf '. %s/export.sh\n' "$HOME/esp-idf" > "$HOME/idf-env.sh"
           echo "CHORUS_IDF_ENV=$HOME/idf-env.sh" >> "$GITHUB_ENV"
 
-      # Only for the full gate or the emulator steps: the pinned emulator, as
-      # in nightly.yml.
+      # Only for the emulator steps: the pinned emulator, as in nightly.yml.
       - name: Emulator
         if: steps.plan.outputs.qemu == '1'
         run: |
@@ -197,6 +202,7 @@ jobs:
       # the runner's temp directory, every term masked; a fork's pull request
       # has no secrets and the step prints SKIPPED there only.
       - name: Identity term list
+        if: matrix.part == 1
         env:
           TERMS: ${{ secrets.CHORUS_IDENTITY_TERMS_LIST }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -220,28 +226,21 @@ jobs:
           echo "CHORUS_IDENTITY_TERMS=$f" >> "$GITHUB_ENV"
 
       - name: make gate-quick
-        if: steps.plan.outputs.full != '1'
+        if: steps.plan.outputs.run == '1'
         env:
+          # check-changes.sh names the fragment to add after the branch.
+          CHORUS_GATE_BRANCH: ${{ github.head_ref }}
+          CHORUS_TEST_PART: ${{ matrix.part }}/${{ strategy.job-total }}
           IDF_PY_BUILD_JOBS: "2"
           CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: make gate-quick
-
-      # The build-parallelism variables as nightly.yml sets them.
-      - name: make gate-full
-        if: steps.plan.outputs.full == '1'
-        env:
-          IDF_PY_BUILD_JOBS: "2"
-          CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
-          CARGO_BUILD_JOBS: "2"
-          CMAKE_BUILD_PARALLEL_LEVEL: "2"
-        run: make gate-full
 
       - name: Gate logs
         if: failure()
         # actions/upload-artifact v4.6.2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: gate-logs
+          name: gate-logs-${{ matrix.part }}
           # The emulator runs keep their consoles, the server's log and the
           # emulator's own output in a directory each.
           path: |
@@ -251,3 +250,294 @@ jobs:
             target/gate/ota-qemu/*.log
             target/gate/ota-qemu/*.emulator
           retention-days: 7
+
+  # The full gate, on a pull request labelled full-gate: nightly.yml's jobs,
+  # with the build cache only restored. A change to one belongs in both
+  # (tools/gate-targets-test.sh compares them).
+  # The cheap steps: the conventions checks, fmt and clippy.
+  full-checks:
+    name: 'make gate-full: checks'
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'full-gate')
+      && (github.event.action != 'labeled'
+      || github.event.label.name == 'full-gate')
+    runs-on: ubuntu-24.04
+    # check-adrs.sh: a record this pull request adds takes its number.
+    env:
+      CHORUS_GATE_BASE: ${{ github.event.pull_request.base.sha }}
+      CHORUS_GATE_PR: ${{ github.event.pull_request.number }}
+      # check-changes.sh names the fragment to add after the branch.
+      CHORUS_GATE_BRANCH: ${{ github.head_ref }}
+    steps:
+      # Full history: the conventions checks read it (a report's build commit,
+      # the PR that added a decision record, every commit message since the
+      # conventions base). On a shallow clone those parts print SKIPPED.
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0
+
+      # The gate's pinned tools from mise.toml, checked against mise.lock's
+      # digests (gitleaks, cargo-deny, the linters, and the node and pnpm
+      # the web-test and web-build steps run web/ with). mise-action v5.0.0,
+      # https://github.com/jdx/mise-action/releases/tag/v5.0.0 (read
+      # 2026-09-30); mise itself pinned to the release this repository uses.
+      - name: Pinned tools
+        uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5  # v5.0.0
+        with:
+          version: 2026.7.5
+
+      # rust-toolchain.toml names the exact toolchain; rustup installs it on
+      # first use.
+      - name: Toolchain
+        run: rustup show active-toolchain
+
+      # Restored only; the app part of nightly.yml saves it.
+      # Swatinem/rust-cache v2.9.2,
+      # https://github.com/Swatinem/rust-cache/releases/tag/v2.9.2 (read
+      # 2026-10-06).
+      - name: Rust build cache
+        # Swatinem/rust-cache v2.9.2
+        uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7
+        with:
+          shared-key: chorus-gate
+          save-if: false
+
+      # The identity step's private term list comes from the repository
+      # secret CHORUS_IDENTITY_TERMS_LIST, written to the runner's temp
+      # directory and never into the workspace. Each term is masked before
+      # anything else runs, and check-identity.sh prints where a term is,
+      # never what. A fork's pull request gets no secrets, so there (and only
+      # there) the identity step prints SKIPPED; on this repository's own
+      # events an empty secret fails the job rather than skipping the check.
+      - name: Identity term list
+        env:
+          TERMS: ${{ secrets.CHORUS_IDENTITY_TERMS_LIST }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$TERMS" ]; then
+            if [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" != "$THIS_REPO" ]; then
+              echo "a fork's pull request has no secrets:" \
+                "the identity step prints SKIPPED"
+              exit 0
+            fi
+            echo "::error::the CHORUS_IDENTITY_TERMS_LIST secret is empty;" \
+              "the identity scan cannot run"
+            exit 1
+          fi
+          f="$RUNNER_TEMP/identity-terms.txt"
+          printf '%s\n' "$TERMS" > "$f"
+          while IFS= read -r t; do
+            if [ -n "$t" ]; then echo "::add-mask::$t"; fi
+          done < "$f"
+          echo "CHORUS_IDENTITY_TERMS=$f" >> "$GITHUB_ENV"
+          n="$(grep -c . "$f")"
+          echo "identity term list: $n term(s) from the repository secret"
+
+      - name: make gate-full
+        env:
+          CHORUS_GATE_PART: checks
+          CARGO_BUILD_JOBS: "2"
+        run: make gate-full
+
+      - name: Gate logs
+        if: always()
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-logs-checks
+          overwrite: true
+          # The emulator runs keep their consoles, the server's log and the
+          # emulator's own output in a directory each.
+          path: |
+            target/gate/summary.txt
+            target/gate/*.log
+            target/gate/qemu-boot/*.log
+            target/gate/qemu-boot/*.emulator
+            target/gate/ota-qemu/*.log
+            target/gate/ota-qemu/*.emulator
+          retention-days: 7
+
+  # The rest of the full gate, a runner each (tools/gate.sh, FULL_STEPS: which
+  # steps a part has and what they need). None starts when a cheap step failed,
+  # and each runs to its end, so a red run names every broken step.
+  full-parts:
+    name: 'make gate-full: ${{ matrix.part }}'
+    needs: full-checks
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app, test, determinism, firmware, emulator]
+    env:
+      IDF_PY_BUILD_JOBS: "2"
+      CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0
+
+      - name: Pinned tools
+        uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5  # v5.0.0
+        with:
+          version: 2026.7.5
+
+      # The web app's toolchain is the two pins the step above installed
+      # (mise.toml: core:node, aqua:pnpm/pnpm): the runner's own node must
+      # not be the one on PATH. tools/web.sh refuses any other version again
+      # when the gate runs it.
+      - name: Node and pnpm
+        if: matrix.part == 'app'
+        run: |
+          pin() { sed -n "s|^\"$1\" = \"\(.*\)\"\$|\1|p" mise.toml; }
+          echo "node $(node --version), pnpm $(pnpm --version)"
+          test "$(node --version)" = "v$(pin core:node)"
+          test "$(pnpm --version)" = "$(pin aqua:pnpm/pnpm)"
+
+      # The gate's one browser test (step web-smoke) runs the Chromium build
+      # that the pinned @playwright/test names: web/package.json fixes the
+      # version, web/pnpm-lock.yaml its digest, and that version's own list
+      # fixes the build. tools/web.sh installs the locked packages and then
+      # downloads that build alone (the headless shell); --with-deps has
+      # Playwright install the shared libraries and fonts it needs with apt.
+      # The gate step downloads nothing and fails when the build is absent.
+      - name: Chromium for the browser smoke test
+        if: matrix.part == 'app'
+        run: bash tools/web.sh smoke-install --with-deps
+
+      # alsa-null and the endpoint packages' probe load libasound.so.2 when
+      # they run. Without it they print SKIPPED under CI, which the full gate
+      # takes as red.
+      - name: ALSA library
+        if: matrix.part == 'app' || matrix.part == 'determinism'
+        run: |
+          sudo apt-get update && sudo apt-get install -y libasound2t64
+          ldconfig -p | grep 'libasound\.so\.2 '
+
+      # rust-toolchain.toml names the exact toolchain; rustup installs it on
+      # first use.
+      - name: Toolchain
+        run: rustup show active-toolchain
+
+      # Restored only; the app part of nightly.yml saves it.
+      # Swatinem/rust-cache v2.9.2,
+      # https://github.com/Swatinem/rust-cache/releases/tag/v2.9.2 (read
+      # 2026-10-06).
+      - name: Rust build cache
+        id: rust-cache
+        if: matrix.part != 'firmware'
+        # Swatinem/rust-cache v2.9.2
+        uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7
+        with:
+          shared-key: chorus-gate
+          save-if: false
+
+      # The endpoint's host build compiles its crypto library (TF-PSA-Crypto)
+      # from the ESP-IDF v6.1 tree, pinned by commit in firmware/Makefile,
+      # which refuses any other: the workspace tests and firmware-check. The
+      # source of that one submodule; no toolchain.
+      - name: ESP-IDF v6.1 crypto sources
+        if: matrix.part == 'app' || matrix.part == 'test'
+        run: |
+          git clone --branch v6.1 --depth 1 --filter=blob:none --sparse \
+            https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          git -C "$HOME/esp-idf" submodule update --init --recursive \
+            --depth 1 components/mbedtls/mbedtls
+          echo "CHORUS_IDF_V61_DIR=$HOME/esp-idf" >> "$GITHUB_ENV"
+
+      # The version and commit are firmware/config/endpoint.conf's pin; the gate
+      # refuses any other. ccache is for the image builds.
+      - name: ESP-IDF
+        if: matrix.part == 'firmware' || matrix.part == 'emulator'
+        run: |
+          sudo apt-get update && sudo apt-get install -y ccache
+          git clone --branch v6.1 --depth 1 --recursive --shallow-submodules \
+            https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          git -C "$HOME/esp-idf" rev-parse HEAD
+          "$HOME/esp-idf/install.sh" esp32s3
+          # cmake and ninja are installed on request in v6.1 (ADR 0042).
+          (cd "$HOME/esp-idf" && python3 tools/idf_tools.py install cmake ninja)
+          printf '. %s/export.sh\n' "$HOME/esp-idf" > "$HOME/idf-env.sh"
+          echo "CHORUS_IDF_ENV=$HOME/idf-env.sh" >> "$GITHUB_ENV"
+
+      # The emulator the gate boots the endpoint image on (goal 14): the pinned
+      # release and its pinned libraries, each checked against its sha256
+      # (tools/qemu/pins.conf, tools/qemu/libs.explicit.txt), rootless.
+      - name: Emulator
+        if: matrix.part == 'emulator'
+        run: |
+          echo "CHORUS_QEMU_HOME=$HOME/chorus-qemu" >> "$GITHUB_ENV"
+          echo "CHORUS_QEMU_LIBS=$HOME/chorus-qemu-libs" >> "$GITHUB_ENV"
+          export CHORUS_QEMU_HOME="$HOME/chorus-qemu"
+          export CHORUS_QEMU_LIBS="$HOME/chorus-qemu-libs"
+          bash tools/qemu-env.sh install
+
+      # The build-parallelism variables are here, not on the job: rust-cache
+      # folds CARGO_* and CMAKE_* into its key, which every job shares.
+      - name: make gate-full
+        env:
+          CHORUS_GATE_PART: ${{ matrix.part }}
+          CARGO_BUILD_JOBS: "2"
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+        run: make gate-full
+
+      # Always: the verdict job reads each part's summary and image logs, and
+      # a red run must explain itself (the job log shows only a failing
+      # step's last 15 lines). check-identity.sh never writes a term into
+      # them. A re-run of a failed part replaces its own.
+      - name: Gate logs
+        if: always()
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-logs-${{ matrix.part }}
+          overwrite: true
+          # The emulator runs keep their consoles, the server's log and the
+          # emulator's own output in a directory each.
+          path: |
+            target/gate/summary.txt
+            target/gate/*.log
+            target/gate/qemu-boot/*.log
+            target/gate/qemu-boot/*.emulator
+            target/gate/ota-qemu/*.log
+            target/gate/ota-qemu/*.emulator
+          retention-days: 7
+
+  # Red unless every part succeeded, and unless their logs show each step of the
+  # full gate run once and passed.
+  full-verdict:
+    name: 'make gate-full: verdict'
+    needs: [full-checks, full-parts]
+    if: >-
+      always()
+      && contains(github.event.pull_request.labels.*.name, 'full-gate')
+      && (github.event.action != 'labeled'
+      || github.event.label.name == 'full-gate')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - name: The parts' logs
+        # actions/download-artifact v4.3.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: gate-logs-*
+          path: target/gate-parts
+
+      - name: make gate-full
+        if: always()
+        env:
+          CHORUS_GATE_PART: verdict
+        run: make gate-full
+
+      - name: Every part succeeded
+        if: always()
+        env:
+          CHECKS: ${{ needs.full-checks.result }}
+          PARTS: ${{ needs.full-parts.result }}
+        run: |
+          echo "checks: $CHECKS; the other parts: $PARTS"
+          test "$CHECKS $PARTS" = "success success"
