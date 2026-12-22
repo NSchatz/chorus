@@ -322,6 +322,37 @@ for v in CHORUS_IDF_ENV="$T/idf.sh" IDF_PATH="$T"; do
 done
 if [ "${#bad[@]}" -eq 0 ]; then pass "$n"; else fail "$n" "${bad[*]}"; fi
 
+# The notes, from the script's own text: the version's section of CHANGELOG.md, then the generated
+# parts, the commit and the line on going back.
+n=release_notes_start_with_the_changelog
+# shellcheck disable=SC2016 # the script's own text
+notes="$(sed -n '/^cat > "$OUT\/NOTES.md" <<EOF$/,/^EOF$/p' tools/release.sh)"
+# shellcheck disable=SC2016 # the script's own text
+order="$(grep -n -x -E '\$CHANGES|chorus v\$VER, built from .*|Artifacts:|Going back: .*|SHA256SUMS:' <<< "$notes" | sed -E 's/^[0-9]+:(.{6}).*/\1/' | paste -sd'|' -)"
+# shellcheck disable=SC2016 # the script's own text
+if [ "$order" = 'chorus|$CHANG|Artifa|Going |SHA256' ] &&
+    grep -q '^CHANGES="$(bash tools/changes.sh section "$VER")" ||' tools/release.sh; then
+    pass "$n"
+else
+    fail "$n" "tools/release.sh's notes are, in order: $order"
+fi
+
+n=release_without_a_changelog_section_is_refused
+mkdir "$T/unlisted"
+g clone -q "$T/origin.git" "$T/unlisted/repo" 2> /dev/null
+(
+    cd "$T/unlisted/repo"
+    git checkout -q -B main "$BUILT"
+    mkdir tools
+    cp "$ROOT"/tools/{release,changes}.sh tools/
+    echo 'version = "1.2.3"' > Cargo.toml
+    printf '# Changelog\n\n## v1.2.2 (2026-01-01)\n\n- x\n' > CHANGELOG.md
+    git add -A
+    git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m x
+    git push -q origin main
+)
+expect "$n" 2 "CHANGELOG.md has no section for v1.2.3" env IDF_PATH="$T" bash "$T/unlisted/repo/tools/release.sh" && pass "$n"
+
 n=release_yml_sets_the_idf_environment
 # shellcheck disable=SC2016 # the workflow's own text
 if grep -q 'echo "CHORUS_IDF_ENV=$HOME/idf-env.sh" >> "$GITHUB_ENV"' .github/workflows/release.yml; then

@@ -105,6 +105,7 @@ hand in three places, and the tag was typed by hand, on whatever commit was name
    `make release`; decision 1).
 4. **`make release-status` and `make release-verify`** only read. The second checks a published
    release from outside, and says what the notes of v0.1.0 and v0.2.0 do not carry.
+5. **The notes begin with the version's section of `CHANGELOG.md`.**
 
 The rules and the tests are `tools/changes-test.sh` and `tools/release-next-test.sh` (`make
 verify`), against a git origin in a temporary directory and a stub `gh`: the pull request, the

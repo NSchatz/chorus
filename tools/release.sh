@@ -33,7 +33,10 @@
 # nothing (`make soloist-lists` reads it); a release's directory is held to the same list
 # before the digests are written, so the two cannot drift apart.
 #
+# The notes are CHANGELOG.md's section of the version, then the parts generated here.
+#
 # Refuses by name when: the version does not match Cargo.toml's workspace version,
+# CHANGELOG.md has no section for it,
 # no ESP-IDF environment is named (IDF_PATH, or CHORUS_IDF_ENV: the script that exports it),
 # the tree is dirty, HEAD is not on origin/main, or ESP-IDF is not the pinned one
 # (tools/firmware-image.sh's own refusal).
@@ -89,6 +92,8 @@ fi
 [ -z "$(git status --porcelain)" ] || { echo "release: REFUSED: the tree is not clean"; git status --short; exit 2; }
 git fetch -q origin main
 git merge-base --is-ancestor HEAD origin/main || { echo "release: REFUSED: HEAD $(git rev-parse --short HEAD) is not on origin/main"; exit 2; }
+
+CHANGES="$(bash tools/changes.sh section "$VER")" || { echo "release: REFUSED: CHANGELOG.md has no section for v$VER"; exit 2; }
 
 TD="${CARGO_TARGET_DIR:-$ROOT/target}"
 # The image builds' build directory (tools/build-dir.sh), named once and handed to both
@@ -199,6 +204,10 @@ chorus v$VER, built from \`$SHA\` by \`tools/release.sh\` (docs/release.md says 
 What this release is: a development snapshot. Nothing in it has been heard, flashed or
 deployed; every hardware criterion in \`docs/verification-record.md\` is NOT PASSED, and
 no timing claim rests on it (BRIEF.md section 3.1 rule 3).
+
+$CHANGES
+
+### The release
 
 Artifacts:
 - \`chorus-server-v$VER-$TARGET\`: the static server binary.
