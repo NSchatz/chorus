@@ -325,6 +325,10 @@ pub(crate) fn specs_of(state: &str) -> Option<(i64, Vec<Spec>)> {
 mod tests {
     use super::*;
 
+    use chorus_control::zones::{Zone, Zones};
+
+    use crate::control::ControlState;
+
     /// The labels are read as the control plane writes them: its own
     /// committed state vector.
     #[test]
@@ -389,5 +393,116 @@ mod tests {
         assert!(specs_of(r#"{"zones":[]}"#).is_none());
         assert!(specs_of("{").is_none());
         assert_eq!(specs_of(r#"{"serial":3}"#), Some((3, Vec::new())));
+    }
+
+    /// A house of three rooms, asked through its own commands: the states
+    /// read here are the ones the control plane writes.
+    fn house() -> ControlState {
+        let mut zones = Zones::new("127.0.0.1:4010");
+        for room in ["den", "kitchen", "study"] {
+            zones.add(Zone::new(room)).unwrap();
+        }
+        let state = ControlState::new(zones, None);
+        state.set_players(1);
+        state
+    }
+
+    fn after(house: &ControlState, commands: &[&str]) -> Vec<Spec> {
+        for command in commands {
+            house.apply(command).unwrap();
+        }
+        specs_of(&house.encoded_state()).unwrap().1
+    }
+
+    fn by<'a>(specs: &'a [Spec], key: &str) -> &'a Spec {
+        specs.iter().find(|s| s.key == key).unwrap()
+    }
+
+    fn groups(specs: &[Spec]) -> Vec<&str> {
+        specs
+            .iter()
+            .filter(|s| s.kind != Kind::Room)
+            .map(|s| s.key.as_str())
+            .collect()
+    }
+
+    const DEN_JOINS_KITCHEN: &str = r#"{"v":2,"t":"join","zone":"den","target":"kitchen"}"#;
+    const SAVE_UPSTAIRS: &str = concat!(
+        r#"{"v":2,"t":"group_save","group":"upstairs","name":"Upstairs","#,
+        r#""zones":["den","study"]}"#
+    );
+
+    #[test]
+    fn a_renamed_room_is_the_same_target_under_a_new_name_alone_and_in_its_group() {
+        let house = house();
+        after(&house, &[DEN_JOINS_KITCHEN]);
+        let specs = after(
+            &house,
+            &[r#"{"v":2,"t":"name","zone":"kitchen","name":"Galley"}"#],
+        );
+        let room = by(&specs, "room:kitchen");
+        assert_eq!(
+            (room.name.as_str(), room.take.as_str()),
+            ("Galley", "kitchen")
+        );
+        let live = by(&specs, "live:den+kitchen");
+        assert!(live.name.ends_with(" + Galley"), "{}", live.name);
+    }
+
+    #[test]
+    fn a_room_taken_out_of_a_group_of_two_ends_that_target_and_the_other_plays_on() {
+        let house = house();
+        let together = after(
+            &house,
+            &[
+                r#"{"v":2,"t":"take","target":"kitchen","source":"player:p0"}"#,
+                DEN_JOINS_KITCHEN,
+            ],
+        );
+        assert_eq!(groups(&together), ["live:den+kitchen"]);
+        let apart = after(&house, &[r#"{"v":2,"t":"take","target":"den"}"#]);
+        assert!(groups(&apart).is_empty());
+        assert_eq!(by(&apart, "room:kitchen").source, "player:p0");
+    }
+
+    #[test]
+    fn a_saved_group_is_one_target_whether_its_rooms_play_together_or_not() {
+        let house = house();
+        let apart = after(&house, &[SAVE_UPSTAIRS]);
+        assert_eq!(groups(&apart), ["group:upstairs"]);
+        let saved = by(&apart, "group:upstairs");
+        // Nothing is formed: no group volume to set, nothing playing.
+        assert_eq!((saved.group.as_deref(), saved.source.as_str()), (None, ""));
+
+        let take = format!(
+            r#"{{"v":2,"t":"take","target":"{}","source":"stream"}}"#,
+            saved.take
+        );
+        let formed = after(&house, &[&take]);
+        assert_eq!(groups(&formed), ["group:upstairs"]);
+        let saved = by(&formed, "group:upstairs");
+        assert_eq!(
+            (saved.group.as_deref(), saved.source.as_str()),
+            (Some("upstairs"), "stream")
+        );
+    }
+
+    #[test]
+    fn a_saved_group_deleted_while_it_plays_is_still_a_target_by_its_rooms() {
+        let house = house();
+        let specs = after(
+            &house,
+            &[
+                SAVE_UPSTAIRS,
+                r#"{"v":2,"t":"take","target":"upstairs","source":"stream"}"#,
+                r#"{"v":2,"t":"group_delete","group":"upstairs"}"#,
+            ],
+        );
+        assert_eq!(groups(&specs), ["live:den+study"]);
+        let live = by(&specs, "live:den+study");
+        assert_eq!(live.source, "stream");
+        // What it is taken by is what the control plane still calls it.
+        let take = format!(r#"{{"v":2,"t":"take","target":"{}"}}"#, live.take);
+        house.apply(&take).unwrap();
     }
 }
