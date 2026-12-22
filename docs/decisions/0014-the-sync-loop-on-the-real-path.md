@@ -420,6 +420,14 @@ would have made a documented flag on the deployment path a silent no-op, which
 is why `crates/server/tests/regress_0031_f1.rs` runs the real binary with
 `--serve-forever` and asks a second client for a second stream.
 
+Note, 2026-12-21: which arrivals count as new is decided by the fanout. The
+supervisor used to empty the arrival queue after each stream, which also threw
+away a client that attached after `stream_end` was sent and before the queue was
+emptied; it stayed connected and silent until somebody else came. The fanout now
+marks, under the lock that orders attaching against the end, every client that
+was there when a stream ended. An arrival starts a stream if its client is still
+attached and not marked (`next_listener` in `crates/server/src/stream.rs`).
+
 **One timeline for the process, not one per stream.** The old server built a
 fresh `MonotonicTimeline` for each connection, which cost nothing when a
 connection and a stream were the same thing. They are not any more: clients stay

@@ -17,10 +17,9 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use chorus_client_linux::config::ClientConfig;
@@ -85,18 +84,6 @@ fn drain(stream: TcpStream) -> usize {
     }
 }
 
-/// Wait until the server has said `what`, or has closed its output (it exited),
-/// or `limit` has passed. It asserts nothing: whether a second client is served
-/// is what the test asserts, whichever of the three it was.
-fn wait_until_said(said: &mpsc::Receiver<String>, what: &str, limit: Duration) {
-    let deadline = Instant::now() + limit;
-    while let Ok(line) = said.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        if line.contains(what) {
-            return;
-        }
-    }
-}
-
 struct Server(Child);
 
 impl Drop for Server {
@@ -109,7 +96,7 @@ impl Drop for Server {
 #[test]
 fn serve_forever_still_serves_a_second_client_after_the_first_stream_ends() {
     let port = free_port();
-    let mut server = Server(
+    let server = Server(
         Command::new(env!("CARGO_BIN_EXE_chorus-server"))
             .args([
                 "--listen",
@@ -127,19 +114,11 @@ fn serve_forever_still_serves_a_second_client_after_the_first_stream_ends() {
                 "--ephemeral-identity",
                 "--serve-forever",
             ])
-            .stdout(Stdio::piped())
+            .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("the server binary runs"),
     );
-    let (tx, said) = mpsc::channel();
-    let stdout = server.0.stdout.take().expect("the server's output");
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            // Read on when nobody listens, so the server never blocks on it.
-            let _ = tx.send(line);
-        }
-    });
 
     let first = connect_within(port, Duration::from_secs(10))
         .expect("the first client connects to a server that has just started");
@@ -150,14 +129,10 @@ fn serve_forever_still_serves_a_second_client_after_the_first_stream_ends() {
     );
 
     // The stream ended. `--serve-forever` says the server serves one client
-    // after another, so a second client gets a second stream. It comes once the
-    // server waits for it: an arrival between `stream_end` and that moment
-    // counts as one of the ended stream's clients (main.rs).
-    wait_until_said(
-        &said,
-        "stream ended, waiting for the next client",
-        Duration::from_secs(10),
-    );
+    // after another, so a second client gets a second stream. It connects as
+    // soon as the first has read `stream_end`, with no wait for the server to be
+    // ready for it: an arrival in that moment was once discarded with the ended
+    // stream's own, and its client left in silence.
     let second = connect_within(port, Duration::from_secs(10));
     let second = match second {
         Some(s) => s,
