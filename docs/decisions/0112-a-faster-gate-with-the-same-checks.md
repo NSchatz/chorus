@@ -167,3 +167,11 @@ that is not graded on time only makes the chain longer.
   the server says it waits for one: `main.rs` discards the arrivals of the stream that ended, and
   a client that connects between `stream_end` and that moment can be discarded with them. The
   timeouts left in it only bound a hang.
+- Nine tests of `upnp_control_point` that listen to no audio and assert no time moved, with their
+  helpers, to `upnp_protocol`, outside the group. Three single readings in two of them became
+  waits for the same condition, with the same assertions after. These stayed in the group: the
+  tests that capture a room's audio; the search and sixteen-renderer tests (answers inside MX, a
+  burst inside one second); eventing and pause/seek (intervals); the metadata test (it must see
+  the room playing inside a 3 s track); and both OpenHome tests without audio (each counts, once,
+  the search answers that arrive within 1.1 s).
+- A moved test that fails once because the host was busy goes back into the group.

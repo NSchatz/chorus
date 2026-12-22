@@ -47,7 +47,8 @@ chorus-fetch = { path = "../fetch" }
 # The UPnP AV media renderers' pure half (goal 16, docs/upnp.md, ADR 0121): discovery messages,
 # descriptions, SOAP, GENA, LastChange, DIDL-Lite and the AVTransport state machine. No socket,
 # no thread, no third-party dependency; src/upnp.rs is the sockets and the threads. The scripted
-# control point (tests/upnp_control_point.rs) is written with its `client` module.
+# control point (tests/upnp_control_point.rs, tests/upnp_protocol.rs) is written with its
+# `client` module.
 chorus-upnp = { path = "../upnp" }
 # The Soloist receivers' pure half (goal 17, docs/soloist.md, ADR 0130): the supervisor protocol,
 # the Soloist WebSocket API model, the receiver pool and the build-expiry arithmetic. No socket, no

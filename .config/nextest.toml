@@ -27,6 +27,8 @@ path = "junit.xml"
 # Under `cargo test` each of their binaries ran with nothing else of the suite
 # beside it; here they run one test at a time, so no two of them ever share the
 # host's CPUs, and they start first so the longest chain starts at once.
+# A test that asserts no time stays out of it: upnp_protocol holds those of the scripted UPnP
+# control point (ADR 0112, the note of 2026-12-21).
 wall-clock = { max-threads = 1 }
 # The tests that run `make -f firmware/Makefile` into firmware/build (each also
 # takes the file lock firmware/build/.chorus-endpoint-session.lock).
