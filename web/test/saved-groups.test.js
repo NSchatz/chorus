@@ -45,12 +45,13 @@ const DOWNSTAIRS = { id: "downstairs", name: "Downstairs", zones: ["kitchen", "d
 function groupsServer(places = PAIR, saved = [], more = {}) {
   let held = saved;
   const server = fakeServer(house(1, places, held, more));
+  server.places = places;
   server.answer = (body) => {
     const command = JSON.parse(body);
     held = held.filter((group) => group.id !== command.group);
     if (command.t === "group_save") held = [...held, { id: command.group, name: command.name, zones: command.zones }];
     held.sort((a, b) => (a.id < b.id ? -1 : 1));
-    server.snapshot = house(server.snapshot.serial + 1, places, held, more);
+    server.snapshot = house(server.snapshot.serial + 1, server.places, held, more);
     return { status: 200, body: JSON.stringify(server.snapshot) };
   };
   return server;
@@ -89,7 +90,8 @@ const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
 const part = (app, id, selector) => text(cardOf(app, id)?.shadowRoot.querySelector(selector));
 const formOf = (app, id = "live-1") => cardOf(app, id)?.shadowRoot.querySelector("chorus-name-form") ?? null;
 const field = (app, name = LIVE) => getByLabel(app, `Name to save ${name} under`);
-const goneLine = (app) => text(region(app).shadowRoot.querySelector("[data-gone]"));
+const said = (app) => text(region(app).shadowRoot.querySelector("[data-said]"));
+const describedBy = (control) => text(control.getRootNode().getElementById(control.getAttribute("aria-describedby")));
 
 async function click(app, label) {
   getByLabel(app, label).click();
@@ -211,28 +213,96 @@ test("the rooms saved are the ones in the group when Save is pressed, not when t
   assert.deepEqual(JSON.parse(server.commands[0]).zones, ["kitchen", "living", "den"]);
 });
 
-test("a group that goes while its name is typed says that nothing was saved, and sends nothing", async () => {
+test("a group that goes while its name is typed keeps its card, the text and the focus, and can still be saved", async () => {
+  const server = groupsServer();
+  const app = await mount(server);
+  await click(app, `Save ${LIVE} as a group`);
+  const input = field(app);
+  await type(app, "Party");
+  server.snapshot = house(5, {});
+  server.send(server.snapshot);
+  await rendered(app);
+  const card = cardOf(app, "live-1");
+  assert.equal(part(app, "live-1", "[data-kind]"), "No longer a group. Its rooms can still be saved.");
+  assert.equal(field(app), input);
+  assert.equal(input.value, "Party");
+  assert.equal(formOf(app).shadowRoot.activeElement, input);
+  // Nothing on it acts on a group that is not there.
+  assert.deepEqual(queryAllByLabel(app, `Group volume for ${LIVE}`), []);
+  assert.deepEqual(queryAllByLabel(app, `Remove Kitchen from ${LIVE}`), []);
+  assert.equal(card.closest("li").hasAttribute("data-drop"), false);
+  // It outlives further states, and goes once the name is saved.
+  server.places = {};
+  server.snapshot = house(6, {});
+  server.send(server.snapshot);
+  await rendered(app);
+  assert.equal(cardOf(app, "live-1"), card);
+  assert.deepEqual(server.commands, []);
+  await click(app, `Save ${LIVE} under this name`);
+  assert.deepEqual(JSON.parse(server.commands[0]).zones, ["kitchen", "living"]);
+  assert.deepEqual(cards(app).map(({ group }) => group.id), ["party"]);
+  assert.equal(said(app), "Saved as Party, listed with the saved groups.");
+});
+
+test("a kept card goes on Cancel, and a group with nothing being typed goes at once", async () => {
+  const server = groupsServer();
+  const app = await mount(server);
+  await click(app, `Save ${LIVE} as a group`);
+  server.send(house(5, {}));
+  await rendered(app);
+  await click(app, `Do not save ${LIVE}`);
+  assert.deepEqual(cards(app), []);
+  server.send(house(6, PAIR));
+  await rendered(app);
+  assert.equal(formOf(app), null, "a new group under the same id starts with no field open");
+  server.send(house(7, {}));
+  await rendered(app);
+  assert.deepEqual(cards(app), []);
+  assert.deepEqual(server.commands, []);
+});
+
+test("a save refused after its group has gone shows the refusal and keeps the text", async () => {
   const server = groupsServer();
   const app = await mount(server);
   await click(app, `Save ${LIVE} as a group`);
   await type(app, "Party");
+  // The answer waits until the group has gone.
+  const store = stores[0];
+  let answer;
+  const held = new Promise((resolve) => (answer = resolve));
+  server.answer = refuses("error-group-save-room-id.json");
+  const command = store.command;
+  store.command = async (body) => {
+    await held;
+    return command(body);
+  };
+  await click(app, `Save ${LIVE} under this name`);
   server.send(house(5, {}));
   await rendered(app);
-  assert.equal(cardOf(app, "live-1"), undefined);
-  assert.equal(goneLine(app), `${LIVE} is no longer a group, so it was not saved.`);
-  // The line outlives states that change no group, and goes with the next that does.
-  server.send(house(6, {}));
+  answer();
   await rendered(app);
-  assert.notEqual(goneLine(app), "");
-  server.send(house(7, PAIR));
-  await rendered(app);
-  assert.equal(goneLine(app), "");
-  assert.equal(formOf(app), null, "a new group under the same id starts with no field open");
-  // A group that goes with nothing being typed goes without a word.
-  server.send(house(8, {}));
-  await rendered(app);
-  assert.equal(goneLine(app), "");
-  assert.deepEqual(server.commands, []);
+  const { detail } = JSON.parse(fixture("error-group-save-room-id.json"));
+  assert.equal(text(formOf(app).shadowRoot.querySelector("[role=alert]")), `Refused: ${detail}`);
+  assert.equal(field(app).value, "Party");
+});
+
+test("Save group pressed again goes back to the field and loses nothing", async () => {
+  const app = await mount(groupsServer());
+  await click(app, `Save ${LIVE} as a group`);
+  await type(app, "Party");
+  const button = getByLabel(app, `Save ${LIVE} as a group`);
+  button.focus();
+  await click(app, `Save ${LIVE} as a group`);
+  assert.equal(field(app).value, "Party");
+  assert.equal(formOf(app).shadowRoot.activeElement, field(app));
+});
+
+test("a live group saved under a name that spells its own id is not turned into the saved one", async () => {
+  const server = groupsServer();
+  const app = await mount(server);
+  await saveAs(app, "Live 1");
+  assert.equal(JSON.parse(server.commands[0]).group, "live-1-2");
+  assert.equal(part(app, "live-1", "[data-kind]"), "Live group");
 });
 
 test("a group left with one room by a client of catalog 1 cannot be saved", async () => {
@@ -249,7 +319,10 @@ test("Delete asks first, and only Yes sends the command", async () => {
   assert.deepEqual(queryAllByLabel(app, "Save Downstairs as a group"), [], "a saved group is not saved again");
   await click(app, "Delete Downstairs");
   assert.equal(part(app, "downstairs", "[data-delete-question]"), "Delete Downstairs? Its rooms stay as they are and keep playing.");
+  const question = "Delete Downstairs? Its rooms stay as they are and keep playing.";
   assert.equal(cardOf(app, "downstairs").shadowRoot.activeElement, getByLabel(app, "Keep Downstairs"));
+  assert.equal(describedBy(getByLabel(app, "Keep Downstairs")), question, "the focused button is read with the question");
+  assert.equal(describedBy(getByLabel(app, "Yes, delete Downstairs")), question);
   await click(app, "Keep Downstairs");
   assert.equal(part(app, "downstairs", "[data-delete-question]"), "");
   assert.equal(cardOf(app, "downstairs").shadowRoot.activeElement, getByLabel(app, "Delete Downstairs"));
@@ -258,6 +331,13 @@ test("Delete asks first, and only Yes sends the command", async () => {
   await click(app, "Yes, delete Downstairs");
   assert.deepEqual(server.commands, [fixture("group_delete.json")]);
   assert.deepEqual(cards(app), []);
+  // The card took its focus with it: the line that says so has it.
+  assert.equal(said(app), "Downstairs is deleted.");
+  const line = region(app).shadowRoot.querySelector("[data-said]");
+  assert.equal(region(app).shadowRoot.activeElement, line);
+  line.blur();
+  await rendered(app);
+  assert.equal(said(app), "");
 });
 
 test("a saved group deleted while it plays goes on as a live group, with no question left open", async () => {
@@ -268,10 +348,11 @@ test("a saved group deleted while it plays goes on as a live group, with no ques
   await click(app, "Yes, delete Downstairs");
   assert.equal(part(app, "downstairs", "[data-kind]"), "Live group");
   assert.equal(part(app, "downstairs", "[data-delete-question]"), "");
-  // Saved again under its old name it is that same group again.
+  assert.equal(said(app), "Downstairs is deleted.");
+  // Saved again under its old name it is a group beside the live one.
   await saveAs(app, "Downstairs", "Kitchen + Den");
-  assert.equal(JSON.parse(server.commands.at(-1)).group, "downstairs");
-  assert.equal(part(app, "downstairs", "[data-kind]"), "Saved group, active");
+  assert.equal(JSON.parse(server.commands.at(-1)).group, "downstairs-2");
+  assert.equal(part(app, "downstairs", "[data-kind]"), "Live group");
 });
 
 test("a refused delete shows the server's words on the group's card", async () => {
@@ -299,6 +380,7 @@ test("a group an alarm or an autoplay rule plays in is not deleted: the question
     'Downstairs is still the place for the alarm "wake" and the autoplay rule of "Record Deck". Choose another place first, on the Alarms or the Autoplay screen, then delete it.',
   );
   assert.deepEqual(queryAllByLabel(app, "Yes, delete Downstairs"), []);
+  assert.match(describedBy(getByLabel(app, "Keep Downstairs")), /^Downstairs is still the place for/);
   // Moved elsewhere by another client, the open question becomes the ordinary one.
   server.send(house(5, {}, [DOWNSTAIRS]));
   await rendered(app);

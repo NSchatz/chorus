@@ -45,6 +45,10 @@ export class ChorusInputs extends LitElement {
     _removing: { state: true },
   };
 
+  // The input whose label was removed from here, until it is painted: it may
+  // have left the list, and the focus with it.
+  _removed = null;
+
   static styles = css`
     :host {
       display: block;
@@ -59,11 +63,15 @@ export class ChorusInputs extends LitElement {
       font-size: var(--heading-size);
       overflow-wrap: anywhere;
     }
+    h2:focus {
+      outline: none;
+    }
     h3 {
       font-size: var(--body-size);
     }
     p {
       margin: var(--reset-margin);
+      overflow-wrap: anywhere;
       color: var(--muted);
       font-size: var(--meta-size);
     }
@@ -153,6 +161,11 @@ export class ChorusInputs extends LitElement {
   // The list says what is chosen, after every update: an option's `selected`
   // is only where a list starts.
   updated() {
+    if (this._removed !== null && this._input(this._removed).name === null) {
+      const listed = this._listed().some((input) => input.id === this._removed);
+      this._removed = null;
+      if (!listed && !this.renderRoot.activeElement) this.renderRoot.querySelector("h2")?.focus({ preventScroll: true });
+    }
     for (const list of this.renderRoot.querySelectorAll("select[data-input]")) {
       const { role } = this._shown(this._input(list.dataset.input));
       if (list.value !== role) list.value = role;
@@ -250,7 +263,10 @@ export class ChorusInputs extends LitElement {
     if (remove === "yes") {
       const sent = this._drafts[id];
       this._ask(id, inputLabelCommand(id, ""), (accepted) => {
-        if (accepted && this._drafts[id] === sent) this._drop(id);
+        if (!accepted) return;
+        if (this._drafts[id] === sent) this._drop(id);
+        this._removed = id;
+        this.requestUpdate();
       });
     }
     await this.updateComplete;
@@ -270,15 +286,15 @@ export class ChorusInputs extends LitElement {
   _question({ id, name, role }) {
     if (name === null || this._removing !== id) return nothing;
     return html`
-      <p data-remove-question>
+      <p id="question-${id}" data-remove-question>
         Remove the label ${name}? The input is then called ${id}.
         ${role === "streamer" ? "With no autoplay rule, it no longer plays by itself when its signal appears." : nothing}
       </p>
       <div class="row">
-        <button type="button" data-input=${id} data-remove="yes" aria-label="Yes, remove the label ${name}" @click=${this._onRemove}>
+        <button type="button" data-input=${id} data-remove="yes" aria-label="Yes, remove the label ${name}" aria-describedby="question-${id}" @click=${this._onRemove}>
           Yes, remove it
         </button>
-        <button type="button" data-input=${id} data-remove="no" aria-label="Keep the label ${name}" @click=${this._onRemove}>
+        <button type="button" data-input=${id} data-remove="no" aria-label="Keep the label ${name}" aria-describedby="question-${id}" @click=${this._onRemove}>
           Keep it
         </button>
       </div>
@@ -340,7 +356,7 @@ export class ChorusInputs extends LitElement {
     if (this.inputs === null) return html`<p role="status" data-missing>Reading this server's inputs.</p>`;
     const inputs = this._listed();
     return html`
-      <h2>Inputs</h2>
+      <h2 tabindex="-1">Inputs</h2>
       <p>Name an input for what is plugged into it. The rooms, the groups, the alarms and autoplay then call it that.</p>
       ${inputs.length === 0
         ? html`<p role="status" data-none>This server offers no input now, and none has a label.</p>`

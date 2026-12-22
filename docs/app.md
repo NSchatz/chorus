@@ -95,20 +95,21 @@ Enter saves.
 | Control | What it is | What it sends |
 |---|---|---|
 | Rename (a room's card) | a field that starts from the room's name | `name` with the room's id. The id, which groups, alarms and addresses use, stays |
-| Save group (a live group's card) | a field that starts from what the group is called now ("Kitchen + Den"), under the rooms it will save | `group_save` with the rooms in the group when it is pressed and an id made from the name: lower-case letters, digits and hyphens, at most 32, with a number after it when a room, a saved group or a formed group has it. The live group goes on as it was; the saved one is listed beside it, and "Group these rooms" on it moves the rooms into it |
+| Save group (a live group's card) | a field that starts from what the group is called now ("Kitchen + Den"), under the rooms it will save | `group_save` with the rooms in the group when it is pressed and an id made from the name: lower-case letters, digits and hyphens, at most 32, with a number after it when a room, a saved group or a formed group, this one included, has it. The live group goes on as it was; the saved one is listed beside it, and "Group these rooms" on it moves the rooms into it |
 | Delete group (a saved group's card) | asks first: "Yes, delete it" or "Keep it" | `group_delete`, on "Yes" alone. The rooms stay as they are; a group that was playing goes on as a live group |
 
 - A name is 1 to 64 characters, without the spaces around it. One that is too long says so
   beside the field and is not sent. Everything else is the server's to refuse, and its words are
   shown at the field, which stays open with what was typed.
-- A state that arrives while a person is typing changes nothing in the field. A live group that
-  goes while its name is typed takes its card with it, and a line under the groups says that it
-  was not saved.
-- A saved group that an alarm or an autoplay rule plays in is not deleted from the app: the
-  question names them and has no "Yes". The server would take the command, and would then hold a
-  target that its own state file refuses (`crates/control/src/persist.rs`), so no change
-  would be written to disk until that target is moved. The app goes by the state it has, and
-  `chorusctl groups delete` has no such check.
+- A state that arrives while a person is typing changes nothing in the field, and pressing the
+  button again goes back to the field: only "Cancel" and Escape give up what is typed. A live
+  group that goes while its name is typed, or before the server has answered, keeps its card,
+  marked "No longer a group", until the form closes: a refusal is shown there with the text kept,
+  and the rooms it had can still be saved.
+- A saved group that an alarm or an autoplay rule plays in is not deleted: the question names
+  them and has no "Yes". The server refuses that `group_delete` too, from any client; the app
+  says it sooner, from the state it has.
+- Once a group is deleted, a line above the groups says so and takes the focus.
 
 **Inputs** (`web/src/inputs.js`; the catalog's `input_label` and the state's `inputs` and
 `input_labels`; `docs/inputs.md`): one entry for each input offered now and each that has a label,

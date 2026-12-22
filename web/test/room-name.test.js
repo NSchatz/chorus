@@ -107,6 +107,18 @@ test("the card shows no field until Rename is pressed, and Cancel sends nothing"
   assert.equal(formOf(app), null);
 });
 
+test("Rename pressed again goes back to the field and loses nothing", async () => {
+  const app = await mount(namingServer());
+  await open(app);
+  await type(app, "Scull");
+  const button = getByLabel(app, "Rename Kitchen");
+  button.focus();
+  button.click();
+  await rendered(app);
+  assert.equal(field(app).value, "Scull");
+  assert.equal(formOf(app).shadowRoot.activeElement, field(app));
+});
+
 test("a name with quotes, an emoji and spaces around it is sent once, tidied, and shown when the server has it", async () => {
   const server = namingServer();
   const app = await mount(server);

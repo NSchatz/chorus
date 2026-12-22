@@ -724,6 +724,19 @@ test("the phone layout at a phone width: one column, and the navigation at the b
   }
   await expectTouchTargets(page, CONTROL_MIN, 6);
 
+  // The longest name there is, with nowhere to break: a room's card and a
+  // saved group's each break it and stay inside the column.
+  const { name: called } = await zoneOf("den");
+  const long = "W".repeat(64);
+  await command({ v: 1, t: "name", zone: "den", name: long });
+  await command({ v: 2, t: "group_save", group: "smoke-long", name: long, zones: ROOMS });
+  await expect(rooms.getByRole("heading", { level: 2, name: long })).toBeVisible();
+  await expect(groups.getByRole("heading", { level: 2, name: long })).toBeVisible();
+  await expectNoSidewaysScroll(page);
+  await command({ v: 2, t: "group_delete", group: "smoke-long" });
+  await command({ v: 1, t: "name", zone: "den", name: called });
+  await expect(rooms.getByRole("heading", { level: 2, name: called })).toBeVisible();
+
   // The bar covers nothing: scrolled to the end, the last room's card ends above it.
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   const last = await rooms.locator("chorus-room-card").last().boundingBox();

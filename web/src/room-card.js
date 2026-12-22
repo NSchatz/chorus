@@ -110,8 +110,12 @@ export class ChorusRoomCard extends LitElement {
       align-items: center;
       gap: var(--surface-gap);
     }
+    /* A name that is one long word takes a line of its own and breaks in it;
+     * the words of any other stay whole. */
     .head h2 {
       flex: 1;
+      max-width: 100%;
+      overflow-wrap: break-word;
     }
     .handle {
       cursor: grab;
@@ -296,8 +300,11 @@ export class ChorusRoomCard extends LitElement {
     this._ask(muteCommand(this.room.id, !this.room.muted));
   }
 
+  // Pressed again while the field is open, it goes back to the field: only
+  // "Cancel" and Escape give up what is typed.
   _onRename() {
-    this._naming = !this._naming;
+    if (this._naming) this.renderRoot.querySelector("chorus-name-form")?.focus();
+    this._naming = true;
   }
 
   _onName(event) {

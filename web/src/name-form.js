@@ -86,6 +86,7 @@ export class ChorusNameForm extends LitElement {
     }
     p {
       margin: var(--reset-margin);
+      overflow-wrap: anywhere;
       color: var(--muted);
       font-size: var(--meta-size);
     }
@@ -113,9 +114,9 @@ export class ChorusNameForm extends LitElement {
     this._waiting = false;
   }
 
-  /** Whether the form holds something typed or proposed that has not been sent. */
-  get unsent() {
-    return !this._waiting;
+  /** Put the focus back in the field, with what is typed as it is. */
+  focus() {
+    this.renderRoot.querySelector("input")?.focus();
   }
 
   willUpdate() {

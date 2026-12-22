@@ -175,7 +175,10 @@ test("removing a label asks first and sends the empty name", async () => {
     text(row(app, DECK).querySelector("[data-remove-question]")),
     `Remove the label Streamer? The input is then called ${DECK}. With no autoplay rule, it no longer plays by itself when its signal appears.`,
   );
-  assert.equal(screen(app).shadowRoot.activeElement, getByLabel(app, "Keep the label Streamer"));
+  const keep = getByLabel(app, "Keep the label Streamer");
+  assert.equal(screen(app).shadowRoot.activeElement, keep);
+  const question = screen(app).shadowRoot.getElementById(keep.getAttribute("aria-describedby"));
+  assert.match(text(question), /^Remove the label Streamer\?/, "the focused button is read with the question");
   await click(app, "Keep the label Streamer");
   assert.deepEqual(server.commands, []);
   await click(app, "Remove the label Streamer");
@@ -195,6 +198,8 @@ test("a label of an input that is not offered can be changed, and removed it lea
   await click(app, "Remove the label Attic");
   await click(app, "Yes, remove the label Attic");
   assert.deepEqual(rows(app).map((item) => item.dataset.input), [DECK, TV]);
+  // The row took its focus with it: the screen's heading has it.
+  assert.equal(screen(app).shadowRoot.activeElement?.localName, "h2");
 });
 
 test("a refusal is shown on its input alone, with what was typed kept", async () => {
