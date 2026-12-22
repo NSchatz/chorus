@@ -106,7 +106,11 @@ for name in chorus-server chorus-soloist; do
     if grep -q -F "$ref@$built" "$work/notes"; then
         ok "$name: the notes name the tarball's digest"
     elif [ "$ver" = 0.2.0 ] && grep -q -F "\`$built\`" "$work/notes"; then
-        note "$name: the notes give the tarball's digest, but do not say what the registry has"
+        if [ "$name" = chorus-soloist ]; then
+            note "$name: the notes say it is in no registry; that is wrong, as CHANGELOG.md says"
+        else
+            note "$name: the notes give the tarball's digest, but do not say what the registry has"
+        fi
     else
         no "$name: the notes do not name $ref@$built"
     fi

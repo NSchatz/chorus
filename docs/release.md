@@ -43,16 +43,38 @@ checkout of a commit on `main`, and does one of these:
 1. **Fragments wait and no release is under way:** it computes the version from their kinds,
    writes `CHANGELOG.md` and the version files (`Cargo.toml`, `Cargo.lock`,
    `firmware/src/session.c`) on the branch `release/v<ver>`, opens the release pull request and
-   stops. The wording may be edited there. A fragment that reaches `main` while it is open stays
-   for the next release's notes, though its change is in this one. To start over, close the pull request
-   and delete the branch.
+   stops. The wording may be edited there. A fragment that reaches `main` while it is open would
+   ship uncounted, so the pull request's check then fails: close it, delete its branch
+   (`gh pr close <n> --delete-branch`) and run `make release` again, which counts it.
 2. **The release pull request is merged:** it checks that the full gate is green on that pull
    request's commit on `main` ("Which run counts", below), pushes the annotated tag `v<ver>` on
-   that commit, wherever `main` is by then, and follows the workflow the tag starts to its end.
+   that commit (the one GitHub says it was
+   merged at, the last of a rebase merge), wherever `main` is by then, and follows the workflow the tag starts to its end.
    Then it checks the release from outside. The full gate is not started for you: when it has not
    run on that commit, the step stops and prints the command.
 3. **The workflow had failed:** it re-runs the failed jobs and follows them.
-4. **Nothing waits:** it checks the newest release from outside.
+4. **The version can never be released:** below.
+5. **Nothing waits:** it checks the newest release from outside.
+
+### When a version cannot be released
+
+Its pull request is merged, and then the full gate is red on its commit; or its tagged build
+failed, and failed again when re-run; or its commit still holds fragments; or the tag is not the
+one `make release` would have made. Do not revert the release pull request: `CHANGELOG.md` only
+goes forward, and the check refuses it. Fix `main`, and run `make release`:
+
+- With a fragment waiting (any one, the fix's own as a rule), it opens the release pull request of
+  the next version, counted from the lost one: v0.3.0 is followed by v0.3.1 for a `fix`. With
+  none, it does so when that version is asked for: `make release VERSION=0.3.1`.
+- The lost number is not used again, tagged or not. A tag stays where it is, and an image that was
+  already pushed stays too.
+- `CHANGELOG.md` then has no section for the lost version. The new one begins "v0.3.0 was never
+  released; its changes are here." and holds both versions' changes.
+- `make release-status` names what is wrong with the lost version until the new pull request is
+  open, says then that it is given up for the new one, and after the merge shows the new one alone.
+
+When only the gate's run was at fault, run the gate again on that commit before `make release`: a
+waiting fragment, whatever it is about, is otherwise enough to give the version up.
 
 `tools/release-next.sh` exits 0 when done or when there is nothing to do, 1 when a step failed,
 and 3 when it waits: for the pull request, the full gate or a run. `make` itself exits 2 for both
@@ -106,7 +128,9 @@ builds nothing: the tag on origin is annotated and on the commit the notes name;
 published, and holds exactly the files `SHA256SUMS` names; each fetched file matches it; each
 image in ghcr.io, asked for with no login, has the digest of its attached tarball and of the
 notes; and the notes say how to go back. v0.1.0 and v0.2.0 were cut before the notes said all of
-that: the check prints what theirs lack as a `note` and holds the rest. The Debian sources attached
+that: the check prints what theirs lack as a `note` and holds the rest. The notes of v0.2.0 also
+say that its `chorus-soloist` image is in no registry. That is wrong: `ghcr.io/nschatz/chorus-soloist:0.2.0`
+is there, with the digest of the attached tarball. The Debian sources attached
 to v0.2.0 afterwards are held to the digest that decision 0241 records.
 
 ### Which run counts as the green full gate

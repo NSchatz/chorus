@@ -492,12 +492,13 @@ is **Review-only (no check)**: the check holds the shape, a reviewer reads the e
 A pull request that changes what a user gets adds `changes/<branch>.<fix|feature|major>.md`, one
 `- ` line per change; [`changes/README.md`](../changes/README.md) is the rule in full. The
 release's pull request turns the fragments into `CHANGELOG.md`, and no other one edits that file.
-`check-changes.sh` refuses a malformed fragment anywhere, and on a pull request (CI passes its
-number, base and branch) a missing one, naming the file to add, and an edit of `CHANGELOG.md` that
-is not a release. It holds the list of paths that change nothing for a user: docs, tests, and
+`check-changes.sh` refuses a malformed fragment anywhere (raw HTML included), and on a pull request (CI passes its
+number, base and branch) a missing one, naming the file to add, the removal of
+another one's, an edit of `CHANGELOG.md` that is not a release, and a release that would leave a
+fragment behind. It holds the list of paths that change nothing for a user: docs, tests, and
 tools, CI and conventions. A change elsewhere that a user cannot notice says
-`No-user-change: <why>` on a line of a commit message instead. The pull requests open when the
-rule was written, #292 to #297, are not asked for one. `tools/changes-test.sh` (`make verify`)
+`No-user-change: <why>` on a line of a commit message instead. Of the pull requests open
+when the rule was written, #292, #293, #295, #296 and #297 are not asked for one. `tools/changes-test.sh` (`make verify`)
 tests the check. **Review-only (no check):** a line is true, says what the change means for a user, and has
 the right kind; a `No-user-change` is right; and a change under `tools/` that alters what is
 shipped has a fragment though none is asked for.

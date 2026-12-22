@@ -98,6 +98,15 @@ for bad in 'No dash.' '-No space.' '- ' '## v9.9.9 (2026-01-01)' '* A star.' '';
     printf -- '- Good.\n%s\n' "$bad" > "$R/changes/a.fix.md"
     expect "a_bad_line_is_refused: '$bad'" 1 "every line is one change" changes check
 done
+# shellcheck disable=SC2016 # a fragment's own text
+for html in '<!-- hidden' 'a <details> b' '`<!--`' '</p>' '<?x'; do
+    tree
+    frag a.fix.md "$html"
+    expect "raw_html_is_refused: $html" 1 "raw HTML can hide" changes check
+done
+tree
+frag a.fix.md 'Below 5 < 6, and x<5.'
+expect a_less_than_sign_is_no_html 0 "1 waiting" changes check
 tree
 printf -- '- Text.\r\n' > "$R/changes/a.fix.md"
 expect a_carriage_return_is_refused 1 "every line is one change" changes check
@@ -211,6 +220,7 @@ touch_file() { mkdir -p "$R/$(dirname "$1")" && echo changed >> "$R/$1"; }
 
 for f in crates/a/src/lib.rs crates/a/Cargo.toml Cargo.lock web/src/x.js web/dist/x.js firmware/src/x.c \
     firmware/boards/x.conf deploy/compose.yaml config/sync.conf third_party/opus/x.c newthing/x \
+    deploy/THIRD-PARTY-NOTICES.md deploy/soloist/THIRD-PARTY-NOTICES.md docs/control-page.md \
     integrations/homeassistant/custom_components/chorus/x.py; do
     tree
     touch_file "$f"
@@ -249,13 +259,13 @@ commit "a: b
 
 No-user-change:"
 expect a_commit_must_say_why 1 "Add the file" check
-for p in 292 297; do
+for p in 292 293 295 296 297; do
     tree
     touch_file crates/a/src/lib.rs
     commit "a: b"
     PR=$p expect "not_asked_as_it_was_open: #$p" 0 "was open before this rule" check
 done
-PR=298 expect the_next_one_is_asked 1 "Add the file" check
+for p in 294 298; do PR=$p expect "asked: #$p" 1 "Add the file" check; done
 BASE=nothing expect an_unknown_base_is_refused 1 "is not a commit" check
 n=outside_a_pull_request_only_the_form_is_checked
 expect "$n" 0 "asked on its CI run" bash -c "cd '$R' && bash tools/conventions/check-changes.sh"
@@ -264,6 +274,31 @@ tree
 echo "- Sneaked." >> "$R/CHANGELOG.md"
 commit "a: b"
 expect an_edit_of_the_changelog_is_refused 1 "release's own pull request alone" check
+
+# waiting_tree: another pull request's fragment waits on main.
+waiting_tree() {
+    tree
+    frag other.fix.md "Another's."
+    commit fragment
+    BASE="$(git -C "$R" rev-parse HEAD)"
+}
+waiting_tree
+git -C "$R" rm -q changes/other.fix.md
+touch_file docs/x.md
+commit "docs: x"
+expect a_docs_change_cannot_remove_a_fragment 1 "a fragment on main waits for the next release" check
+waiting_tree
+git -C "$R" mv changes/other.fix.md changes/mine.fix.md
+touch_file crates/a/src/lib.rs
+commit "a: b"
+expect a_renamed_fragment_is_not_a_new_one 1 "removed or renamed: changes/other.fix.md" check
+waiting_tree
+git -C "$R" rm -q changes/other.fix.md
+touch_file crates/a/src/lib.rs
+commit "a: b
+
+No-user-change: reverts #5, which was never released"
+expect a_revert_can_remove_its_fragment 0 "reverts #5" check
 
 # release_tree: v0.3.0 assembled from one fragment that was on main.
 release_tree() {
@@ -285,6 +320,32 @@ release_tree
 sed -i 's/^- One\.$/- Another one./' "$R/CHANGELOG.md"
 commit "release: v0.3.0"
 expect a_release_keeps_the_older_sections 1 "release's own pull request alone" check
+
+release_tree
+frag late.major.md "Late."
+commit "release: v0.3.0"
+expect a_release_that_leaves_a_fragment_is_refused 1 "these fragments reached main after this release was written" check
+
+# v0.2.0 folded into v0.3.0, as when v0.2.0 could never be released.
+tree
+changes assemble 0.3.0 2026-12-21 fold
+commit "release: v0.3.0"
+expect a_release_may_fold_the_newest_in 0 "this is the release of v0.3.0" check
+sed -i '/was never released/d' "$R/CHANGELOG.md"
+commit "release: v0.3.0"
+expect a_release_must_say_what_it_folded 1 "release's own pull request alone" check
+tree
+changes assemble 0.3.0 2026-12-21 fold
+sed -i 's/^- One\.$/- Another one./' "$R/CHANGELOG.md"
+commit "release: v0.3.0"
+expect a_fold_keeps_the_sections_before 1 "release's own pull request alone" check
+tree
+sed -i '/^## v0.2.0/,/^- Two/d' "$R/CHANGELOG.md"
+commit "a: revert"
+expect a_reverted_release_is_told_what_to_do 1 "make release opens the one after it" check
+tree
+sed -i 's/^- Two\.$/### Notes\n\n- Two./' "$R/CHANGELOG.md"
+expect a_fold_of_an_unknown_heading_is_refused 1 "that no kind of change writes" changes assemble 0.3.0 2026-12-21 fold
 
 n=ci_passes_the_branch
 # shellcheck disable=SC2016 # the workflow's own text

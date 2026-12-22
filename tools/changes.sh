@@ -8,6 +8,9 @@
 #   bash tools/changes.sh section <x.y.z>           that version's part of CHANGELOG.md
 #   bash tools/changes.sh next <x.y.z>              the version the fragments make after that one
 #   bash tools/changes.sh assemble <x.y.z> <date>   the fragments into CHANGELOG.md, then removed
+#   bash tools/changes.sh assemble <x.y.z> <date> fold
+#                                                   the same, with the newest section, of a version that
+#                                                   was never released, folded into the new one
 #   bash tools/changes.sh agree                     every file that states the version says the newest
 #   bash tools/changes.sh bump                      write the newest version into those files
 #
@@ -42,6 +45,9 @@ check() {
             rc=1
         elif lines="$(grep -n -v -E '^- [^[:space:]]' "$f")" || lines="$(grep -n $'\r' "$f")"; then
             printf "changes: %s: every line is one change, '- ' and its text (no blank line, no carriage return):\n%s\n" "$f" "$lines"
+            rc=1
+        elif lines="$(grep -n '<[A-Za-z/!?]' "$f")"; then
+            printf "changes: %s: raw HTML can hide the notes after it; write it without the '<', in code too:\n%s\n" "$f" "$lines"
             rc=1
         fi
     done < <(entries)
@@ -81,24 +87,37 @@ next() {
 }
 
 assemble() {
-    local ver="$1" date="$2" kind files f out
+    local ver="$1" date="$2" fold="${3:-}" kind title files f out was="" text=""
+    if [ -n "$fold" ]; then
+        was="$(newest)"
+        text="$(section "$was")"
+        ! grep '^#' <<< "$text" | grep -v -x -e '### Major changes' -e '### Features' -e '### Fixes' ||
+            refuse "v$was has a heading in CHANGELOG.md that no kind of change writes (above)"
+    fi
     out="$(mktemp)"
     {
         awk '/^## / {exit} {print}' CHANGELOG.md
         echo "## v$ver ($date)"
+        if [ -n "$fold" ]; then
+            echo
+            awk '/^###/ {exit} NF' <<< "$text"
+            echo "v$was was never released; its changes are here."
+        fi
         for kind in major feature fix; do
-            mapfile -d '' -t files < <(entries | grep -z "\.$kind\.md\$" || true)
-            [ "${#files[@]}" -gt 0 ] || continue
             case "$kind" in
-                major) printf '\n### Major changes\n\n' ;;
-                feature) printf '\n### Features\n\n' ;;
-                fix) printf '\n### Fixes\n\n' ;;
+                major) title='### Major changes' ;;
+                feature) title='### Features' ;;
+                fix) title='### Fixes' ;;
             esac
+            mapfile -d '' -t files < <(entries | grep -z "\.$kind\.md\$" || true)
+            [ "${#files[@]}" -gt 0 ] || grep -q -x -F "$title" <<< "$text" || continue
+            printf '\n%s\n\n' "$title"
+            awk -v h="$title" '/^###/ {on = $0 == h; next} on && NF' <<< "$text"
             # awk ends a last line that has no newline.
-            awk 1 "${files[@]}"
+            [ "${#files[@]}" -eq 0 ] || awk 1 "${files[@]}"
         done
         echo
-        awk '/^## / {on = 1} on' CHANGELOG.md
+        awk -v skip="${fold:+1}" '/^## / && n++ >= skip + 0 {on = 1} on' CHANGELOG.md
     } > "$out"
     cat "$out" > CHANGELOG.md
     rm -f "$out"
@@ -151,12 +170,13 @@ case "${1:-}" in
     assemble)
         is_version "${2:-}"
         [[ "${3:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || refuse "'${3:-}' is not a date YYYY-MM-DD"
-        next 0.0.0 > /dev/null
+        [ "${4:-}" = fold ] || [ -z "${4:-}" ] || refuse "'$4' is not fold"
+        [ "${4:-}" = fold ] || next 0.0.0 > /dev/null
         check > /dev/null || refuse "a fragment is malformed (tools/changes.sh check)"
         newest > /dev/null
-        assemble "$2" "$3"
+        assemble "$2" "$3" "${4:-}"
         ;;
     agree) agree ;;
     bump) bump ;;
-    *) refuse "usage: tools/changes.sh check | agree | bump | name <branch> | newest | section <x.y.z> | next <x.y.z> | assemble <x.y.z> <date>" ;;
+    *) refuse "usage: tools/changes.sh check | agree | bump | name <branch> | newest | section <x.y.z> | next <x.y.z> | assemble <x.y.z> <date> [fold]" ;;
 esac

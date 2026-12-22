@@ -53,6 +53,14 @@ case "$1 $2" in
         echo "rerun $3 $4" >> "$GH/log"
         ;;
     "pr list")
+        if [[ " $* " == *" --state merged "* ]]; then
+            [ ! -e "$GH/no-merged" ] || exit 1
+            # $GH/merged holds "<branch> <commit>" lines.
+            while read -r b c; do
+                [[ " $* " != *" --head $b "* ]] || jq -n --arg c "$c" '{isCrossRepository: false, mergeCommit: {oid: $c}}'
+            done < <(cat "$GH/merged" 2> /dev/null) | jq -s .
+            exit 0
+        fi
         jq -n --arg b "$(cat "$GH/pr" 2> /dev/null)" '[{number: 5, headRefName: "task/1", url: "u5", isCrossRepository: false},
             {number: 6, headRefName: "release/v9.9.9", url: "u6", isCrossRepository: true}]
             + (if $b == "" then [] else [{number: 7, headRefName: $b, url: "u7", isCrossRepository: false}] end)'
@@ -117,11 +125,15 @@ frag() {
 # merge_release: the open release pull request squash-merged, as GitHub does it; $C is its commit.
 merge_release() {
     git -C "$R" fetch -q origin
-    git -C "$R" merge -q --squash "origin/$(cat "$GH/pr")" > /dev/null
+    git -C "$R" merge -q --squash "origin/$(cat "$GH/pr")" > /dev/null 2>&1
     commit "release (#7)"
     push
+    merged_at_head
+}
+merged_at_head() {
     C="$(git -C "$R" rev-parse HEAD)"
-    rm "$GH/pr" "$GH/release"
+    echo "$(cat "$GH/pr") $C" >> "$GH/merged"
+    rm -f "$GH/pr" "$GH/release"
 }
 # to_merged: v0.3.0's release pull request is merged and untagged.
 to_merged() {
@@ -233,7 +245,7 @@ echo 3 > "$GH/gate"
 step 3 "WAITING: for a green full gate on the release commit. If none runs: gh workflow run nightly.yml --ref main" next
 step 3 "missing: a green full gate" next --status
 echo 1 > "$GH/gate"
-step 1 "the full gate is not green on $C" next
+step 1 "the full gate is not green on its commit $C" next
 is "$(on_origin refs/tags/v0.3.0)" ""
 end
 
@@ -254,9 +266,14 @@ frag a.fix.md x
 touch "$GH/no-create"
 step 1 "its pull request was not opened; run again" next
 rm "$GH/no-create"
-frag b.fix.md y
 step 3 "release/v0.2.1 is on origin already" next
 is "$(cat "$GH/log")" "pr release/v0.2.1"
+# With another fragment on main since, the branch is not the release any more.
+rm "$GH/pr"
+frag b.fix.md y
+step 1 "release/v0.2.1 is on origin from before main's fragments changed; delete it" next
+git -C "$R" push -q origin :refs/heads/release/v0.2.1
+step 3 "opened the release pull request of v0.2.1" next
 end
 
 begin a_tag_that_was_not_pushed
@@ -335,6 +352,132 @@ touch "$GH/no-runs"
 step 1 "could not read release.yml's runs" next
 end
 
+# --- a version that can never be released ------------------------------------
+
+# origin_changelog <branch>: its CHANGELOG.md, without the title and the dates.
+origin_changelog() { git -C "$W/origin.git" show "$1:CHANGELOG.md" | sed -n -e '/^## /,$ { s/ (.*)$//; /./p }'; }
+
+begin a_red_gate_gives_the_version_up_for_the_next
+to_merged
+echo 1 > "$GH/gate"
+step 1 "ask for it: make release VERSION=0.3.1" next
+step 3 "or a new version in its place" next --status
+is "$(on_origin refs/heads/release/v0.3.1)" ""
+frag fix.fix.md "The fix."
+step 3 "opened the release pull request of v0.3.1" next
+grep -q "a new version takes its place, and CHANGELOG.md will say there that v0.3.0 was never released" "$T/out" || is "$(cat "$T/out")" said
+is "$(origin_changelog release/v0.3.1)" "## v0.3.1
+v0.3.0 was never released; its changes are here.
+### Features
+- A feature.
+### Fixes
+- The fix.
+## v0.2.0
+- Two."
+is "$(on_origin refs/tags/v0.3.0)" ""
+step 3 "GitHub release v0.3.0: it is given up for v0.3.1" next --status
+step 3 "for the release pull request #7 to merge" next
+merge_release
+echo 0 > "$GH/gate"
+echo "91 completed success 1 publishes" > "$GH/runs"
+step 0 "v0.3.1 is done" next
+is "$(on_origin 'refs/tags/v0.3.1^{}')" "$C"
+is "$(on_origin refs/tags/v0.3.0)" ""
+end
+
+begin a_red_gate_with_no_fragment_needs_the_version_by_name
+to_merged
+echo 1 > "$GH/gate"
+step 1 "not VERSION=0.5.0" next 0.5.0
+step 3 "opened the release pull request of v0.3.1" next 0.3.1
+is "$(origin_changelog release/v0.3.1)" "## v0.3.1
+v0.3.0 was never released; its changes are here.
+### Features
+- A feature.
+## v0.2.0
+- Two."
+end
+
+begin a_tagged_build_that_never_passes_is_given_up
+to_merged
+echo "90 completed failure 1" > "$GH/runs"
+frag fix.fix.md "The fix."
+# The first failure is re-run, whatever waits.
+printf '%s\n' "90 completed failure 1" "90 completed failure 2" > "$GH/runs"
+step 1 "ended as failure" next
+TAG="$(on_origin refs/tags/v0.3.0)"
+step 3 "opened the release pull request of v0.3.1" next
+grep -q "its tag stays where it is" "$T/out" || is "$(cat "$T/out")" said
+is "$(on_origin refs/tags/v0.3.0)" "$TAG"
+merge_release
+echo "91 completed success 1 publishes" > "$GH/runs"
+step 0 "v0.3.1 is done" next
+is "$(on_origin refs/tags/v0.3.0)" "$TAG"
+end
+
+begin a_fragment_that_lands_beside_an_open_release
+world
+frag a.fix.md "A fix."
+step 3 "opened the release pull request of v0.2.1" next
+frag big.major.md "A major change."
+step 3 "gh pr close 7 --delete-branch" next
+# Merged all the same: never tagged, and the next version counts it.
+merge_release
+step 3 "cannot be released: its commit" next --status
+step 3 "opened the release pull request of v0.3.0" next
+is "$(on_origin refs/tags/v0.2.1)" ""
+is "$(origin_changelog release/v0.3.0)" "## v0.3.0
+v0.2.1 was never released; its changes are here.
+### Major changes
+- A major change.
+### Fixes
+- A fix.
+## v0.2.0
+- Two."
+end
+
+begin an_open_release_updated_from_main_still_holds_the_fragment
+world
+frag a.fix.md x
+step 3 "opened" next
+frag b.fix.md y
+git -C "$R" fetch -q origin
+git -C "$R" checkout -q --detach origin/release/v0.2.1
+git -C "$R" merge -q -m "a: update" origin/main > /dev/null
+git -C "$R" push -q origin HEAD:refs/heads/release/v0.2.1
+git -C "$R" checkout -q main
+step 3 "gh pr close 7 --delete-branch" next
+end
+
+begin a_rebase_merge_is_tagged_at_its_last_commit
+world
+frag a.fix.md x
+step 3 "opened" next
+git -C "$R" fetch -q origin
+git -C "$R" merge -q --ff-only origin/release/v0.2.1
+FIRST="$(git -C "$R" rev-parse HEAD)"
+sed -i 's/^- x$/- Better words./' "$R/CHANGELOG.md"
+commit "release: better words"
+push
+merged_at_head
+frag later.fix.md "Later."
+echo "90 completed success 1 publishes" > "$GH/runs"
+step 0 "v0.2.1 is done" next
+is "$(on_origin 'refs/tags/v0.2.1^{}')" "$C"
+[ "$FIRST" != "$C" ] || is one-commit two
+end
+
+begin a_version_no_release_pull_request_made
+to_merged
+: > "$GH/merged"
+step 1 "no merged pull request of release/v0.3.0 put it on main" next
+echo "release/v0.3.0 $(git -C "$R" rev-parse HEAD~1)" > "$GH/merged"
+step 1 "is not v0.3.0 on main" next
+touch "$GH/no-merged"
+step 1 "could not read the merged release pull request" next
+is "$(on_origin refs/tags/v0.3.0)" ""
+end
+
 # --- what is refused ---------------------------------------------------------
 
 begin a_dirty_or_unmerged_checkout_is_refused
@@ -359,11 +502,12 @@ begin a_foreign_tag_is_refused
 to_merged
 git -C "$R" push -q origin "$C:refs/tags/v0.3.0"
 step 1 "is not an annotated tag" next
+is "$(on_origin refs/tags/v0.3.0)" "$C"
 to_merged
 git -C "$R" tag -a v0.3.0 -m x HEAD~1
 git -C "$R" push -q origin v0.3.0
 step 1 "not the release commit" next
-step 1 "not the release commit" next --status
+step 3 "not the release commit" next --status
 end
 
 begin a_changelog_behind_the_tags_is_refused
@@ -471,6 +615,15 @@ notes_without_an_image|the notes do not name|sed -i '/nschatz.chorus-soloist/d' 
 another_digest_in_the_registry|not the tarball's|sed -i 's/^\(chorus-server:.* sha256:\)d/\1e/' "$GH/registry"
 an_image_that_is_not_there|cannot be read without a login|sed -i '/^chorus-soloist/d' "$GH/registry"
 DAMAGE
+
+begin verify_says_where_the_notes_of_v0_2_0_are_wrong
+verified 0.2.0
+# shellcheck disable=SC2016 # Markdown backquotes
+sed -i 's/ghcr.io.nschatz.*@\(.*\)`$/\1`/' "$GH/notes"
+describe
+step 1 "note  chorus-soloist: the notes say it is in no registry; that is wrong" verify
+grep -q 'they are wrong there' "$ROOT/CHANGELOG.md" || is CHANGELOG.md silent
+end
 
 begin verify_refuses_what_is_no_version
 V=v0.3.0

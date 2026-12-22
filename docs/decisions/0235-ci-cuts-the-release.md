@@ -93,8 +93,8 @@ hand in three places, and the tag was typed by hand, on whatever commit was name
    (conventions rule 27; `changes/README.md`). Paths that are docs, tests, or tools, CI and
    conventions need none, by a list in the check, and a path not on the list does. A change on another path
    that no user can notice says `No-user-change: <why>` in a commit message: a refactor must
-   not invent a line for users. The pull requests open that day, #292 to #297, are not asked, by
-   number: a closed list.
+   not invent a line for users. Of the pull requests open that day, #292, #293, #295, #296 and #297
+   are not asked, by number: a closed list.
 2. **`CHANGELOG.md`'s first heading is the version** (rule 28), written with every other version
    file by the release's own pull request.
 3. **`make release` is the next unfinished step** (`tools/release-next.sh`): it opens that pull
@@ -107,12 +107,20 @@ hand in three places, and the tag was typed by hand, on whatever commit was name
    release from outside, and says what the notes of v0.1.0 and v0.2.0 do not carry.
 5. **The notes begin with the version's section of `CHANGELOG.md`.**
 
+6. **A version that cannot be released is given up, never reused.** Its gate is red, its tagged
+   build failed twice, or its commit still holds fragments that its notes and its number do not
+   count: `make release` then opens the release of the next version, whose section takes over the
+   lost one's and says so. An untagged version could have been prepared again under its own
+   number; one rule for both is simpler, and costs a gap in the numbers.
+7. **The commit tagged is the one GitHub says the release pull request was merged at.** This
+   repository allows rebase merges, and the first commit with the new heading is then not the last.
+
 The rules and the tests are `tools/changes-test.sh` and `tools/release-next-test.sh` (`make
 verify`), against a git origin in a temporary directory and a stub `gh`: the pull request, the
 tag, the workflow run and the re-run on GitHub itself are first proven by the next release.
 
 Not chosen: the fragments of an open release pull request refreshed as `main` moves (a pushed
-branch is not rewritten; what lands later is in the next notes); starting the full gate from
+branch is not rewritten; it is closed and opened again); starting the full gate from
 `make release` (it needs a branch when `main` has moved, which it prints instead); a fragment
 kind for "nothing for users" (a file that the release must then drop).
 

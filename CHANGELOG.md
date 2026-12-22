@@ -16,7 +16,7 @@ PASSED. The sections of v0.1.0 and v0.2.0 were written afterwards, from their re
 
 - The Linux endpoint is a Debian package, for arm64 and amd64 with glibc 2.36 or later: `chorus-client`, its systemd unit, its configuration file, real-time limits and `chorus-verify-host`.
 - A second image, `chorus-soloist`, holds one Spotify Soloist receiver: PipeWire, WirePlumber and `chorus-soloistd`. It holds no Spotify software; whoever runs it mounts their own binary and API key.
-- Both images are on ghcr.io, as `chorus-server:0.2.0` and `chorus-soloist:0.2.0`.
+- Both images are on ghcr.io, as `chorus-server:0.2.0` and `chorus-soloist:0.2.0`. The published release notes say of the second that it is in no registry; they are wrong there.
 - The server and the Linux endpoint link the Symphonia decoders and libopus; the release attaches the source of each MPL-2.0 crate.
 - The ESP32-S3 endpoint image is built with ESP-IDF v6.1. Its release notes say it is not yet a working speaker.
 
