@@ -211,15 +211,16 @@ test_full_gate_label_runs_full_gate() {
 # 10. ci.yml's parts are 1 to N, each told its own K/N, so between them they run every slice of the
 # tests; and tools/gate.sh refuses a part that is not one, before it runs a step.
 test_ci_parts_cover_every_slice() {
-    local ci=.github/workflows/ci.yml parts n want bad out rc
+    local ci=.github/workflows/ci.yml parts n want bad out rc expr
+    # shellcheck disable=SC2016  # the workflow's own expression, matched as text
+    expr='CHORUS_TEST_PART: ${{ matrix.part }}/${{ strategy.job-total }}'
     parts="$(sed -n 's/^ *part: \[\(.*\)\]$/\1/p' "$ci" | tr -d ' ')"
     n="$(tr ',' '\n' <<< "$parts" | wc -l)"
     want="$(seq -s, 1 "$n")"
     if [ -z "$parts" ] || [ "$parts" != "$want" ]; then
         fail "${FUNCNAME[0]}" "$ci's matrix parts are '$parts', not 1 to N in order"
         return
-    # shellcheck disable=SC2016  # the workflow's own expression, matched as text
-    elif ! grep -qF 'CHORUS_TEST_PART: ${{ matrix.part }}/${{ strategy.job-total }}' "$ci"; then
+    elif ! grep -qF "$expr" "$ci"; then
         fail "${FUNCNAME[0]}" "$ci does not give each part its own K/N"
         return
     elif ! grep -qE '^ *fail-fast: false$' "$ci"; then
