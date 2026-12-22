@@ -6,31 +6,14 @@
 //! `error-take-player-busy`, `state-playing`) and run in
 //! `tests/catalog_v2.rs`.
 
-use chorus_control::catalog::decode_command;
+mod common;
+
 use chorus_control::json::{self, Value};
 use chorus_control::persist::{load, render};
 use chorus_control::rooms::{NowPlaying, PlayState, Source, MAX_ART_URL_LEN, MAX_NOW_PLAYING_TEXT};
 use chorus_control::zones::{Zone, Zones};
 
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
-}
-
-fn refused(zones: &mut Zones, text: &str, field: &str) -> String {
-    let before = zones.encode_state();
-    let refusal = match decode_command(text) {
-        Err(r) => r,
-        Ok(command) => zones
-            .apply(&command)
-            .expect_err(&format!("'{}' has to be refused", text)),
-    };
-    assert_eq!(refusal.field, field, "{}: {}", text, refusal);
-    assert_eq!(zones.encode_state(), before, "'{}' moved the state", text);
-    refusal.detail
-}
+use common::{apply, refused};
 
 fn house() -> Zones {
     let mut zones = Zones::new("127.0.0.1:4010");

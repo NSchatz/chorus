@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `make release VERSION=<x.y.z>`: the artifacts of one chorus release, built from
+# `make release-dry [VERSION=<x.y.z>]`: the artifacts of one chorus release, built from
 # a clean checkout of a commit on origin/main, into dist/v<x.y.z>/.
 #
 #   chorus-server-v<ver>-x86_64-unknown-linux-musl   the static server binary
@@ -33,7 +33,10 @@
 # nothing (`make soloist-lists` reads it); a release's directory is held to the same list
 # before the digests are written, so the two cannot drift apart.
 #
+# The notes are CHANGELOG.md's section of the version, then the parts generated here.
+#
 # Refuses by name when: the version does not match Cargo.toml's workspace version,
+# CHANGELOG.md has no section for it,
 # no ESP-IDF environment is named (IDF_PATH, or CHORUS_IDF_ENV: the script that exports it),
 # the tree is dirty, HEAD is not on origin/main, or ESP-IDF is not the pinned one
 # (tools/firmware-image.sh's own refusal).
@@ -75,9 +78,8 @@ if [ "${1:-}" = --list ]; then
     exit 0
 fi
 
-VER="${1:-${VERSION:-}}"
-[ -n "$VER" ] || { echo "release: REFUSED: no version (make release VERSION=x.y.z)"; exit 2; }
 CARGO_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+VER="${1:-${VERSION:-$CARGO_VER}}"
 [ "$VER" = "$CARGO_VER" ] || { echo "release: REFUSED: VERSION=$VER but Cargo.toml says $CARGO_VER"; exit 2; }
 # Asked here, not after the images are built: step 3 needs it.
 if [ -z "${IDF_PATH:-}" ]; then
@@ -90,6 +92,8 @@ fi
 [ -z "$(git status --porcelain)" ] || { echo "release: REFUSED: the tree is not clean"; git status --short; exit 2; }
 git fetch -q origin main
 git merge-base --is-ancestor HEAD origin/main || { echo "release: REFUSED: HEAD $(git rev-parse --short HEAD) is not on origin/main"; exit 2; }
+
+CHANGES="$(bash tools/changes.sh section "$VER")" || { echo "release: REFUSED: CHANGELOG.md has no section for v$VER"; exit 2; }
 
 TD="${CARGO_TARGET_DIR:-$ROOT/target}"
 # The image builds' build directory (tools/build-dir.sh), named once and handed to both
@@ -200,6 +204,10 @@ chorus v$VER, built from \`$SHA\` by \`tools/release.sh\` (docs/release.md says 
 What this release is: a development snapshot. Nothing in it has been heard, flashed or
 deployed; every hardware criterion in \`docs/verification-record.md\` is NOT PASSED, and
 no timing claim rests on it (BRIEF.md section 3.1 rule 3).
+
+$CHANGES
+
+### The release
 
 Artifacts:
 - \`chorus-server-v$VER-$TARGET\`: the static server binary.

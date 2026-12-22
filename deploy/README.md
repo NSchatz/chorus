@@ -17,14 +17,15 @@ at `/var/lib/chorus`; `rtprio` 20, `memlock` 64 MiB and one CPU.
 
 - `run-server.sh` passes `--advertise`, which `CHORUS_ADVERTISE=0` turns off on
   a host where another responder holds UDP 5353 (audit L-3).
-- `compose.yaml` leaves `--advertise` off, because the homelab's mDNS reflector
-  holds UDP 5353 there and the server would refuse by name (exit 9); endpoints
-  use their static fallback address.
+- `compose.yaml` leaves `--advertise` off, because it was written for a host
+  whose mDNS reflector holds UDP 5353, where the server would refuse by name
+  (exit 9); endpoints use their static fallback address.
 
-The homelab runs a copy of `compose.yaml` in the owner's homelab repo's own conventions
-(a bind mount instead of the named volume, the control plane bound to the proxy
-bridge only, a healthcheck, the image pinned by digest), opened there as a PR
-that the owner merges and applies (K28). Nothing here deploys anything.
+No production host runs chorus today: the owner's homelab repo carried a copy of
+`compose.yaml` and removed it on 2026-11-18. A deploy there is again a PR to that
+repo, in its own conventions (a bind mount instead of the named volume, the
+control plane bound to the proxy bridge only, a healthcheck, the image pinned by
+digest), which the owner merges and applies (K28). Nothing here deploys anything.
 
 ## Identity and adoption (protocol v2)
 
@@ -33,7 +34,7 @@ long-term key and the endpoints it has adopted beside the zone state:
 `/var/lib/chorus/server.key` (created on first start, mode 0600, never logged)
 and `/var/lib/chorus/adopted-endpoints`. Both deployments pass `--state-file`,
 whose directory is the identity directory unless `--identity-dir <dir>` says
-otherwise, so the named volume (or the homelab's bind mount) keeps the server's
+otherwise, so the named volume (or a bind mount in its place) keeps the server's
 key and every pin across restarts and image upgrades. `--server-id <id>` (default
 `chorus-server`) is the id endpoints pin that key to. A server with no
 `--identity-dir` and no `--state-file` refuses to start (exit 2) unless it is
@@ -220,8 +221,8 @@ curl -fsSL https://api.github.com/repos/actions/checkout/commits/v4 | jq -r .sha
 This tree does not deploy onto anyone's production host and does not touch any
 inventory, service definition, reverse proxy or secret. It is the container's
 own scheduling contract, runnable on any Linux host that can hand a container
-an `rtprio` ceiling. The homelab deploy is a PR in the owner's homelab repo that agents
-never merge (K28); releases and the registry push are in `docs/release.md`. See `docs/sound-2.md` for which half of the phase's
+an `rtprio` ceiling. A homelab deploy is a PR in the owner's homelab repo that agents
+never merge (K28), and there is none today; releases and the registry push are in `docs/release.md`. See `docs/sound-2.md` for which half of the phase's
 outcome that leaves for later.
 
 ## Checking the contract holds

@@ -6,22 +6,16 @@
 //! bytes it sent before. The byte-for-byte vector is
 //! `fixtures/control/v2/state-facts` and runs in `tests/catalog_v2.rs`.
 
+mod common;
 mod vectors;
 
-use chorus_control::catalog::decode_command;
 use chorus_control::json::{self, Value};
 use chorus_control::rooms::{InputId, InputKind, Source};
 use chorus_control::zones::{Zone, Zones};
 use chorus_schedule::chime::{Chime, CHIMES};
 
+use common::apply;
 use vectors::{read_json_in, v2_dir};
-
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
-}
 
 fn house() -> Zones {
     let mut zones = Zones::new("127.0.0.1:4010");

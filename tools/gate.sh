@@ -122,7 +122,7 @@ web-live                  app          build
 web-smoke                 app          build
 test                      test         -
 determinism               determinism  -
-firmware-check            app          -
+firmware-check            endpoint     -
 verify                    determinism  -
 alsa-null                 determinism  -
 firmware-esp32s3-wired    firmware     -

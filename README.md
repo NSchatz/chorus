@@ -41,7 +41,7 @@ None of them is a dependency.
 
 chorus is one server and many speakers on a home network:
 
-- **chorus-server** runs in a Docker Compose container with host networking on a bare-metal
+- **chorus-server** is built to run in a Docker Compose container with host networking on a bare-metal
   Debian 13 homelab host. It is the timeline authority, the time-sync master, the room model and
   the control plane.
 - **Speakers run chorus's own code.** ESP32-S3 smart speakers drive a TAS5825M class-D amplifier
@@ -617,8 +617,8 @@ on a real device.
   - every capability dropped;
   - a health check on the control plane.
 
-  The homelab deploy is a PR in the owner's homelab repository, which the owner merges and
-  applies. [`deploy/README.md`](deploy/README.md) has the files, the identity directory and the
+  No production host runs it today. A homelab deploy is a PR in the owner's homelab repository,
+  which the owner merges and applies. [`deploy/README.md`](deploy/README.md) has the files, the identity directory and the
   log lines.
 - **Linux endpoints** install the `chorus-endpoint` `.deb`, built by `make endpoint-packages`
   (cross-built for arm64 and amd64 at glibc 2.36). It runs `chorus-client` under a hardened
@@ -631,8 +631,8 @@ on a real device.
   ([`deploy/soloist/`](deploy/soloist/), [`docs/soloist.md`](docs/soloist.md)).
 - **Releases** are cut by CI from a `v<x.y.z>` tag on main
   ([`.github/workflows/release.yml`](.github/workflows/release.yml), which runs
-  `make release`), which also pushes the images to ghcr.io, before it creates the release
-  ([`docs/release.md`](docs/release.md)). The releases so far are v0.1.0 and v0.2.0.
+  `make release-dry`), which also pushes the images to ghcr.io, before it creates the release
+  ([`docs/release.md`](docs/release.md)). [`CHANGELOG.md`](CHANGELOG.md) lists them.
 
 ## Contributing
 

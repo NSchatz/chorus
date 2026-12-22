@@ -7,7 +7,7 @@ name: release
 #
 #   gate     refuses unless the full gate (nightly.yml) is green on this very
 #            commit (tools/full-gate-green.sh); a dry run only warns
-#   build    `make release VERSION=<x.y.z>` with the pinned toolchains, as
+#   build    `make release-dry VERSION=<x.y.z>` with the pinned toolchains, as
 #            nightly.yml provisions them, and a read-only token.
 #            tools/release.sh refuses a commit not on main, a version that
 #            differs from Cargo.toml, a dirty tree or an ESP-IDF that is not
@@ -92,7 +92,7 @@ jobs:
           exit 1
 
   build:
-    name: make release
+    name: make release-dry
     needs: gate
     if: github.event_name == 'push' || inputs.sources-for == ''
     runs-on: ubuntu-24.04
@@ -166,13 +166,13 @@ jobs:
           printf '. %s/export.sh\n' "$HOME/esp-idf" > "$HOME/idf-env.sh"
           echo "CHORUS_IDF_ENV=$HOME/idf-env.sh" >> "$GITHUB_ENV"
 
-      - name: make release
+      - name: make release-dry
         env:
           VERSION: ${{ steps.version.outputs.version }}
           CARGO_BUILD_JOBS: "2"
           IDF_PY_BUILD_JOBS: "2"
         run: |
-          make release VERSION="$VERSION"
+          make release-dry VERSION="$VERSION"
           {
             echo "### chorus v$VERSION from \`$(git rev-parse HEAD)\`"
             echo '```'

@@ -36,7 +36,8 @@ source "$FW/../tools/lib.sh"
 BUILD="${BUILD:-$FW/build}"
 ENDPOINT="$BUILD/chorus-endpoint-session"
 
-build_once
+# The programs alone: nothing here runs a test binary.
+build_once --bins
 
 if [ ! -x "$ENDPOINT" ]; then
     say "FAIL $ENDPOINT has not been built"
