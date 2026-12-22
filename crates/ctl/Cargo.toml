@@ -1,6 +1,6 @@
 [package]
 name = "chorus-ctl"
-description = "chorusctl: a command-line client of the chorus control API (rooms, groups, volume, inputs, endpoints, updates)"
+description = "chorusctl: a command-line client of the chorus control API (rooms, groups, volume, sound, alarms, endpoints, updates and more)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

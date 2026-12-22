@@ -318,7 +318,7 @@ impl Pool {
             .iter()
             .flatten()
             .filter_map(|held| held.idle_since)
-            .map(|since| since + self.grace)
+            .map(|since| since.saturating_add(self.grace))
             .min();
         Update {
             changes,
@@ -481,6 +481,15 @@ mod tests {
         assert_eq!(update.next_deadline, Some(secs(715)));
         let update = pool.update(&rooms, &[], secs(715));
         assert_eq!(update.changes, vec![Change::Release { receiver: 1 }]);
+    }
+
+    #[test]
+    fn a_grace_past_the_end_of_the_clock_never_releases() {
+        let mut pool = Pool::new(2, Duration::from_secs(u64::MAX));
+        pool.update(&[t("room:a"), t("live:a+b")], &[], secs(0));
+        let update = pool.update(&[t("room:a")], &[], secs(10));
+        assert_eq!(update.changes, vec![]);
+        assert_eq!(update.next_deadline, Some(Duration::MAX));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The second phase of a start: the control channel and the zone state it
 //! serves, this server's identity, and the multicast DNS and UPnP sockets, all
-//! before any thread exists. The audio socket and the TV relay's are bound
-//! later, by `main`.
+//! before any thread exists. The TV relay's socket is bound later
+//! ([`super::relay`]), and the audio socket last, by `main`.
 
 use std::path::PathBuf;
 use std::sync::Arc;

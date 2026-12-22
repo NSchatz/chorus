@@ -92,4 +92,5 @@ rule.
 - A client built before this that parses the room's object strictly sees one new member.
   The Home Assistant client reads the members it knows by name and is unaffected; its switch
   entity is a later change.
-- The control page and `chorusctl` neither show nor send the flag yet.
+- The control page and `chorusctl` neither show nor send the flag yet. (2026-12-22: `chorusctl
+  quiet` does both.)
