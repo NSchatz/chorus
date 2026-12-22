@@ -81,20 +81,6 @@ uint8_t chorus_sample_format_from_name(const char *name)
     return 0;
 }
 
-const char *chorus_message_type_name(uint8_t wire)
-{
-    switch (wire) {
-    case CHORUS_MSG_TIME_SYNC:
-        return "time_sync";
-    case CHORUS_MSG_AUDIO_CHUNK:
-        return "audio_chunk";
-    case CHORUS_MSG_STREAM_END:
-        return "stream_end";
-    default:
-        return NULL;
-    }
-}
-
 size_t chorus_min_payload_len(uint8_t wire)
 {
     switch (wire) {

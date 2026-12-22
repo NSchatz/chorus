@@ -59,9 +59,6 @@ const char *chorus_sample_format_name(uint8_t wire);
 /* The wire byte for a format name, or 0 when the name is not one. */
 uint8_t chorus_sample_format_from_name(const char *name);
 
-/* Short stable name of a catalogued type, or NULL. */
-const char *chorus_message_type_name(uint8_t wire);
-
 /* Smallest payload a frame of this catalogued type can carry, or 0 for a type
  * outside the catalog. */
 size_t chorus_min_payload_len(uint8_t wire);
