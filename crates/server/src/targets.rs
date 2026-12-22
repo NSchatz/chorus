@@ -111,24 +111,22 @@ pub(crate) fn playing_of(group: &Value) -> Option<Playing> {
 }
 
 /// The inputs the state lists, each `<endpoint>/<input>` with its label when
-/// there is one. An item is the input's literal, or (once inputs carry
-/// labels) an object naming it in `id` or `input` with a `name`.
+/// the state's `input_labels` has one. A label is kept while its input is not
+/// offered, so one with no input in the list is nobody's.
 pub(crate) fn inputs_of(state: &Value) -> Vec<(String, Option<String>)> {
+    let text =
+        |label: &Value, key: &str| label.get(key).and_then(Value::as_str).map(str::to_string);
+    let labels = items(state, "input_labels");
     items(state, "inputs")
         .iter()
-        .filter_map(|item| match item {
-            Value::Obj(_) => {
-                let id = item
-                    .get("id")
-                    .or_else(|| item.get("input"))
-                    .and_then(Value::as_str)?;
-                let name = item
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|n| !n.is_empty());
-                Some((id.to_string(), name.map(str::to_string)))
-            }
-            other => other.as_str().map(|id| (id.to_string(), None)),
+        .filter_map(Value::as_str)
+        .map(|id| {
+            let label = labels
+                .iter()
+                .find(|l| l.get("input").and_then(Value::as_str) == Some(id))
+                .and_then(|l| text(l, "name"))
+                .filter(|name| !name.is_empty());
+            (id.to_string(), label)
         })
         .collect()
 }
@@ -306,4 +304,58 @@ pub(crate) fn specs_of(state: &str) -> Option<(i64, Vec<Spec>)> {
         });
     }
     Some((serial, specs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The labels are read as the control plane writes them: its own
+    /// committed state vector.
+    #[test]
+    fn an_input_carries_the_label_the_state_gives_it() {
+        let state = json::parse(include_str!(
+            "../../../fixtures/control/v2/state-inputs.json"
+        ))
+        .unwrap();
+        let labels = items(&state, "input_labels");
+        assert!(!labels.is_empty(), "the vector has a label");
+        let inputs = inputs_of(&state);
+        assert_eq!(inputs.len(), items(&state, "inputs").len());
+        for (id, name) in &inputs {
+            let given = labels
+                .iter()
+                .find(|l| l.get("input").and_then(Value::as_str) == Some(id))
+                .and_then(|l| l.get("name").and_then(Value::as_str));
+            assert_eq!(name.as_deref(), given, "{}", id);
+        }
+        assert!(inputs.contains(&(
+            "endpoint-c/line-1".to_string(),
+            Some("Kitchen streamer".to_string())
+        )));
+    }
+
+    #[test]
+    fn a_label_of_an_input_not_offered_now_adds_nothing() {
+        let state = json::parse(
+            r#"{"inputs":["amp/line-1"],"input_labels":[{"input":"hub/tv","name":"TV","role":"line-in"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(inputs_of(&state), [("amp/line-1".to_string(), None)]);
+    }
+
+    #[test]
+    fn thousandths_are_rounded_and_held_to_a_volumes_range() {
+        let of = |text: &str| thousandths(Some(&json::parse(text).unwrap()));
+        assert_eq!((of("0.343"), of("1.000"), of("0")), (343, 1000, 0));
+        assert_eq!((of("1.5"), of("-0.2")), (1000, 0));
+        assert_eq!((of("\"0.5\""), thousandths(None)), (0, 0));
+    }
+
+    #[test]
+    fn a_state_without_a_serial_or_that_is_not_json_has_no_targets() {
+        assert!(specs_of(r#"{"zones":[]}"#).is_none());
+        assert!(specs_of("{").is_none());
+        assert_eq!(specs_of(r#"{"serial":3}"#), Some((3, Vec::new())));
+    }
 }

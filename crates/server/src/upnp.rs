@@ -2989,7 +2989,8 @@ mod tests {
             r#""via":"streamer"}},"#,
             r#"{"id":"study","kind":"room","zones":["study"],"volume":1.000,"source":"stream","#,
             r#""audio":"127.0.0.1:4010"}],"saved_groups":[],"#,
-            r#""inputs":["amp/line-1",{"id":"hub/tv","name":"Television"},"other/line-9"]}"#
+            r#""inputs":["amp/line-1","hub/tv","other/line-9"],"#,
+            r#""input_labels":[{"input":"hub/tv","name":"Television","role":"line-in"}]}"#
         );
         let (_, specs) = specs_of(state).unwrap();
         let by = |key: &str| specs.iter().find(|s| s.key == key).unwrap();
