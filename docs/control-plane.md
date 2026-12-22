@@ -1909,7 +1909,8 @@ default) the server is the one-stream shape it always was.
   (`slots group=<id> source=none reason=every-slot-in-use`). The deployment's
   answer is S = the number of rooms, which can never run out.
 - **What a slot plays** follows its group's source: `stream` is the configured
-  `--source` (read once per chunk however many slots play it); `chime:<name>`
+  `--source` (read once per chunk however many slots play it), which a room hears while nothing
+  else plays in it, so a house's server is given `--source silence`; `chime:<name>`
   is that chime, rendered at start and repeated with a gap; `line-in:<endpoint>/
   <input>` is that endpoint's input (below, "The schedule runtime");
   `player:p<i>` (goal 16) is that player's port (below, "Players in the

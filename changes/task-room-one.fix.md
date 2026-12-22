@@ -1,0 +1,1 @@
+- The server image and the compose files no longer play the 440 Hz test tone in every idle room: they play silence. `CHORUS_SOURCE=tone` brings the tone back in `deploy/run-server.sh`.

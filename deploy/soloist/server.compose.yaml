@@ -29,7 +29,7 @@ services:
       - --state-file
       - /var/lib/chorus/zones.state
       - --source
-      - tone
+      - silence
       - --rt-priority
       - "20"
       - --rttime-us

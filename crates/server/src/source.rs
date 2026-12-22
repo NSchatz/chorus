@@ -12,6 +12,9 @@
 //!   client's stream. See [`FifoSource`];
 //! - a **generated tone**, which is what the ten-minute run plays, because it
 //!   is endless, audible, and obviously wrong when it is wrong;
+//! - **silence**, endless, which is what a house's server is given: a room
+//!   that nothing plays in hears this source, so a tone here is a hum in every
+//!   idle room;
 //! - the measurement rig's **chirp**, which is what every run graded by the
 //!   RIG-3 harness plays. The lag analyser refuses anything that does not put
 //!   most of its energy in the chirp's band (`no-chirp-present`), and a 440 Hz
@@ -359,6 +362,24 @@ impl PcmSource for ToneSource {
     }
 }
 
+/// Endless silence: all-zero bytes, which are silence in every supported
+/// sample format, in whole frames.
+pub struct SilenceSource {
+    frame_len: usize,
+}
+
+impl PcmSource for SilenceSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let whole = buf.len() / self.frame_len * self.frame_len;
+        buf[..whole].fill(0);
+        Ok(whole)
+    }
+
+    fn describe(&self) -> String {
+        "silence, endless".to_string()
+    }
+}
+
 /// The measurement rig's chirp, as the grouped stream carries it.
 ///
 /// Every sample is `ChirpSpec::at(frame / rate)`, the same function of
@@ -479,6 +500,9 @@ pub fn open(
     }
     match source {
         "tone" => Ok(Box::new(ToneSource::new(format, tone_ms))),
+        "silence" => Ok(Box::new(SilenceSource {
+            frame_len: format.frame_len(),
+        })),
         "chirp" => match chirp {
             Some(chirp) => Ok(Box::new(ChirpSource::new(format, *chirp, tone_ms))),
             None => Err(io::Error::new(
@@ -590,6 +614,17 @@ mod tests {
         let mut buf = vec![0u8; 512];
         for _ in 0..100 {
             assert_eq!(tone.read(&mut buf).unwrap(), 512);
+        }
+    }
+
+    #[test]
+    fn silence_is_whole_frames_of_zeros_and_never_ends() {
+        let format = StreamFormat::new(48_000, 2, "pcm_s16le").unwrap();
+        let mut silence = open("silence", format, 20_000, 10, None).unwrap();
+        for _ in 0..100 {
+            let mut buf = vec![0xAAu8; 511];
+            assert_eq!(silence.read(&mut buf).unwrap(), 508, "whole frames only");
+            assert!(buf[..508].iter().all(|&byte| byte == 0));
         }
     }
 

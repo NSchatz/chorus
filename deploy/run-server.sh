@@ -95,7 +95,7 @@ exec docker run \
     --state-file /var/lib/chorus/zones.state \
     "${ADVERTISE[@]}" \
     "${SLOTS[@]}" \
-    --source "${CHORUS_SOURCE:-tone}" \
+    --source "${CHORUS_SOURCE:-silence}" \
     --rt-priority "$RTPRIO" \
     --rttime-us "$RTTIME_US" \
     --memlock-wanted-bytes "$MEMLOCK" \
