@@ -78,3 +78,13 @@ At `origin/main` 90b976b, 2026-12-21: P15, `tools/changed.sh`, `tools/gate.sh`,
 `.github/workflows/nightly.yml`, `tools/conventions/check-adrs.sh`,
 `docs/decisions/0140-ci-is-the-gate.md` and `docs/working-agreement.md`; at `origin/main`
 be9b546, `docs/decisions/0283-a-merge-waits-for-its-pull-requests-ci.md`. No outside source.
+
+## Note, 2026-12-21: a dev-dependency is followed once
+
+`tools/changed.sh` followed every kind of dependency as far as it went. `chorus-control`'s tests
+use `chorus-server`, so a change to the server selected `chorus-control`, and through it the
+Linux client, the MQTT publisher, `chorusctl` and the Soloist crates, none of which can contain
+the changed code. It now follows normal and build dependencies as far as they go, then adds the
+crates whose tests use any of those. A `chorus-server` change selects 2 crates and not 8, a
+`chorus-ctl` one 2 and not 8, a `chorus-protocol` one 8 and not 13; a `chorus-control` one still
+selects 8. The nightly tests the whole workspace, as before.
