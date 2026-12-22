@@ -200,8 +200,9 @@ segments one after another.
   reader that fell behind the window resumes at the window's start. The stream ends at
   `EXT-X-ENDLIST`. ASSUMED bounds the RFC does not set: a playlist unchanged for six target
   durations ends the stream with a timeout; waits are never shorter than 250 ms; a playlist
-  is at most 1 MiB; an `EXT-X-TARGETDURATION` above 3600 s is refused, which bounds the wait
-  before a reload (far past any real target duration, and not measured).
+  is at most 1 MiB; an `EXT-X-TARGETDURATION` above 3600 s is refused in a live playlist, which
+  bounds the wait before a reload (far past any real one, and not measured). An ended
+  playlist is never reloaded, so one very long segment in it is played.
 - Segments (section 3.4): the ID3 tag at the start of each (the `PRIV` timestamp frame) is
   skipped by its declared length, so the concatenation is a clean MPEG audio stream. A
   segment with no ID3 tag is played all the same (the RFC's "SHOULD NOT play" is for
@@ -221,7 +222,7 @@ Named refusals (`FetchError::Unsupported`, the words after `unsupported: `):
 | `hls: byte-range segments (EXT-X-BYTERANGE)` | the tag |
 | `hls: ac-3 segments` | a segment starts with the AC-3 sync word |
 | `hls: protocol version <n> (EXT-X-VERSION above 7)` | section 7: a client "MUST NOT attempt playback" of a version it does not support |
-| `hls: a target duration of <n> s (EXT-X-TARGETDURATION above 3600)` | the tag, above the bound of section 6 |
+| `hls: a target duration of <n> s (EXT-X-TARGETDURATION above 3600)` | the tag in a live playlist, above the bound of section 6 |
 | `hls: an I-frame playlist (EXT-X-I-FRAMES-ONLY)` | the tag |
 | `hls: no playable variant (codecs <list>)` | nothing playable and not all AAC (video, AC-3) |
 | `hls: segments that are not packed mp3 audio` | anything else |
@@ -249,7 +250,7 @@ with the same words, carried inside the `io::Error` (`FetchError::in_io`).
 | Chunk-size line, trailers | 256 bytes, 8 KiB | `http.rs` | ASSUMED |
 | `icy-metaint` | 1 MiB | `icy.rs` | ASSUMED |
 | Playlist | 1 MiB | `hls/mod.rs` | ASSUMED |
-| `EXT-X-TARGETDURATION` | 3600 s | `hls/playlist.rs` | ASSUMED; bounds the reload wait |
+| `EXT-X-TARGETDURATION` of a live playlist | 3600 s | `hls/playlist.rs` | ASSUMED; bounds the reload wait |
 | ID3 at a segment's start | 1 MiB | `hls/mod.rs` | ASSUMED |
 | Forward seek served by reading | 256 KiB | `lib.rs` | ASSUMED |
 

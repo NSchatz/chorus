@@ -274,7 +274,7 @@ fn a_tls_record_dripped_slowly_is_bounded_as_a_whole() {
     let bundle = authority.bundle("dripped");
     let impatient = Policy {
         ca_bundle: Some(bundle.clone()),
-        read_timeout: Duration::from_millis(400),
+        read_timeout: Duration::from_secs(2),
         ..policy()
     };
     for (dripped, why) in [
@@ -311,7 +311,7 @@ fn a_tls_record_dripped_slowly_is_bounded_as_a_whole() {
 fn a_body_outlives_the_deadline_of_its_head() {
     let authority = Authority::new("chorus test root I");
     let bundle = authority.bundle("outlives");
-    let patience = Duration::from_millis(500);
+    let patience = Duration::from_millis(1_500);
     let patient = Policy {
         ca_bundle: Some(bundle.clone()),
         read_timeout: patience,

@@ -115,10 +115,10 @@ pub(crate) const CANCELLED: &str = "the fetch was cancelled";
 const HEAD_LATE: &str = "the response headers did not arrive within the read timeout";
 
 /// A connected socket whose reads and writes wait at most the policy's read
-/// timeout, are held to a deadline while one is set, and, when the fetch can be cancelled, look at the [`Cancel`]
-/// every [`CANCEL_SLICE`] while they wait. It sits under TLS, so a wait that
-/// spans several slices is invisible to rustls: it sees bytes, or one final
-/// timeout.
+/// timeout, are held to a deadline while one is set, and, when the fetch can be
+/// cancelled, look at the [`Cancel`] every [`CANCEL_SLICE`] while they wait. It
+/// sits under TLS, so a wait that spans several slices is invisible to rustls:
+/// it sees bytes, or one final timeout.
 pub(crate) struct Sock {
     inner: TcpStream,
     cancel: Option<Cancel>,

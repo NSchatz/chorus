@@ -52,7 +52,7 @@ HLS playlist and segment.
 | `unsupported: hls: ac-3 segments` | Dolby Digital audio |
 | `unsupported: hls: no playable variant (codecs <list>)` | video, or codecs chorus has no decoder for |
 | `unsupported: hls: protocol version <n> (EXT-X-VERSION above 7)` | a newer HLS than the one implemented |
-| `unsupported: hls: a target duration of <n> s (EXT-X-TARGETDURATION above 3600)` | a playlist that asks to be reloaded less than once an hour |
+| `unsupported: hls: a target duration of <n> s (EXT-X-TARGETDURATION above 3600)` | a live playlist that asks to be reloaded less than once an hour |
 | `unsupported: hls: an I-frame playlist (EXT-X-I-FRAMES-ONLY)` | a trick-play playlist |
 | `unsupported: hls: segments that are not packed mp3 audio` | anything else in a segment |
 | `unsupported: m3u: a plain playlist, not HLS (no EXT-X-TARGETDURATION); use the stream's own url` | a `.m3u` file that lists stream addresses: open it in a text editor and give chorus the address inside |

@@ -20,9 +20,10 @@ use crate::error::FetchError;
 /// Playlist" of a version it does not support.
 pub const MAX_VERSION: u64 = 7;
 
-/// The longest `EXT-X-TARGETDURATION` accepted, in seconds. ASSUMED, not
-/// measured: far past any real target duration (they are seconds), and it
-/// bounds how long a live playlist's reload is waited for.
+/// The longest `EXT-X-TARGETDURATION` accepted of a live playlist (one with
+/// no `EXT-X-ENDLIST`), in seconds. ASSUMED, not measured: far past any real
+/// live target duration (they are seconds), and it bounds how long a reload
+/// is waited for. An ended playlist is never reloaded and has no such bound.
 pub const MAX_TARGET_DURATION: u64 = 3600;
 
 /// One `EXT-X-STREAM-INF` and its URI line.
@@ -240,13 +241,7 @@ pub fn parse(text: &str) -> Result<Playlist, FetchError> {
                 }
                 "-X-TARGETDURATION" => {
                     media_tags = true;
-                    let seconds = integer(value, "EXT-X-TARGETDURATION")?;
-                    if seconds > MAX_TARGET_DURATION {
-                        return Err(unsupported(&format!(
-                            "a target duration of {seconds} s (EXT-X-TARGETDURATION above {MAX_TARGET_DURATION})"
-                        )));
-                    }
-                    target_duration = Some(seconds);
+                    target_duration = Some(integer(value, "EXT-X-TARGETDURATION")?);
                 }
                 "-X-MEDIA-SEQUENCE" => {
                     media_tags = true;
@@ -329,6 +324,12 @@ pub fn parse(text: &str) -> Result<Playlist, FetchError> {
     let Some(target_duration) = target_duration else {
         return Err(malformed("a media playlist without EXT-X-TARGETDURATION"));
     };
+    // An ended playlist is never reloaded, so nothing waits on its target.
+    if !ended && target_duration > MAX_TARGET_DURATION {
+        return Err(unsupported(&format!(
+            "a target duration of {target_duration} s (EXT-X-TARGETDURATION above {MAX_TARGET_DURATION})"
+        )));
+    }
     let segments = segments
         .into_iter()
         .map(|(uri, duration, discontinuity)| match duration {
@@ -869,7 +870,7 @@ mod tests {
     }
 
     #[test]
-    fn a_target_duration_is_read_up_to_an_hour_and_refused_above() {
+    fn a_live_target_duration_is_read_up_to_an_hour_and_refused_above() {
         let text = |seconds: u64| format!("#EXTM3U\n#EXT-X-TARGETDURATION:{seconds}\n");
         assert!(matches!(
             parse(&text(3600)),
@@ -885,6 +886,11 @@ mod tests {
                 ),
                 other => panic!("{seconds}: {other:?}"),
             }
+            // An ended playlist may hold one very long segment: no reload.
+            assert!(matches!(
+                parse(&format!("{}#EXT-X-ENDLIST\n", text(seconds))),
+                Ok(Playlist::Media(m)) if m.ended && m.target_duration == seconds
+            ));
         }
     }
 
