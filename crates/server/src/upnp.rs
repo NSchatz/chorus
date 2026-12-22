@@ -418,7 +418,7 @@ fn sources_of(
     let mut inputs = spec.inputs.clone();
     if let Some(playing) = spec.source.strip_prefix(LINE_IN_PREFIX) {
         if !inputs.iter().any(|(id, _)| id == playing) {
-            inputs.push((playing.to_string(), None));
+            inputs.push((playing.to_string(), spec.source_label.clone()));
         }
     }
     for (id, label) in &inputs {
@@ -2989,7 +2989,8 @@ mod tests {
             r#""via":"streamer"}},"#,
             r#"{"id":"study","kind":"room","zones":["study"],"volume":1.000,"source":"stream","#,
             r#""audio":"127.0.0.1:4010"}],"saved_groups":[],"#,
-            r#""inputs":["amp/line-1",{"id":"hub/tv","name":"Television"},"other/line-9"]}"#
+            r#""inputs":["amp/line-1","hub/tv","other/line-9"],"#,
+            r#""input_labels":[{"input":"hub/tv","name":"Television","role":"line-in"}]}"#
         );
         let (_, specs) = specs_of(state).unwrap();
         let by = |key: &str| specs.iter().find(|s| s.key == key).unwrap();
@@ -2999,6 +3000,11 @@ mod tests {
         assert_eq!(kitchen.limit, 600);
         assert_eq!(kitchen.inputs, [("amp/line-1".to_string(), None)]);
         assert_eq!(kitchen.source, "line-in:hub/tv");
+        // The input it plays is another room's: its label comes with it.
+        assert_eq!(kitchen.source_label.as_deref(), Some("Television"));
+        assert!(sources_of(kitchen, &|_| None)
+            .iter()
+            .any(|s| s.system_name == "hub/tv" && s.name == "Television"));
         assert_eq!(
             kitchen.playing.as_ref().and_then(|p| p.title.as_deref()),
             Some("TV")
@@ -3035,6 +3041,7 @@ mod tests {
             mute: false,
             limit: 1000,
             source: source.into(),
+            source_label: None,
             playing: None,
             inputs: inputs
                 .iter()

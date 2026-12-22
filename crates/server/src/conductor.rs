@@ -399,6 +399,14 @@ impl Conductor {
     /// `false` when the run is stopping. Waits at most until the schedule
     /// runtime is next due.
     pub fn wait(&self, woken: &Receiver<()>, owed: bool, keep: &AtomicBool) -> bool {
+        match woken.recv_timeout(self.timeout(owed)) {
+            Ok(()) | Err(RecvTimeoutError::Timeout) => keep.load(Ordering::SeqCst),
+            Err(RecvTimeoutError::Disconnected) => false,
+        }
+    }
+
+    /// How long [`Conductor::wait`] waits when nobody wakes it.
+    fn timeout(&self, owed: bool) -> Duration {
         let mut timeout = if owed { RETRY } else { IDLE };
         // (goal 17) While this thread takes the players' reports and an
         // alarm's stream is live, look for them at the retry pace: a report
@@ -431,10 +439,7 @@ impl Conductor {
                 timeout = timeout.min(due.saturating_duration_since(Instant::now()));
             }
         }
-        match woken.recv_timeout(timeout) {
-            Ok(()) | Err(RecvTimeoutError::Timeout) => keep.load(Ordering::SeqCst),
-            Err(RecvTimeoutError::Disconnected) => false,
-        }
+        timeout
     }
 
     /// One pass: the schedule runtime's work, then read the room model once
@@ -1414,6 +1419,58 @@ mod tests {
         assert!(clocks.until(mono + 2_000_000_000) <= Duration::from_millis(100));
         let fixed = Clocks::new(CivilClock::Fixed(77), 1);
         assert_eq!(fixed.now().1, 77);
+    }
+
+    #[test]
+    fn a_line_in_start_at_its_bound_ends_the_wait() {
+        use chorus_control::rooms::InputId;
+        use chorus_protocol::v2::{SourceKind, SourceOffer};
+
+        let format = chorus_audio::StreamFormat::new(48_000, 2, "pcm_s16le").unwrap();
+        let line_ins = Arc::new(LineIns::new(format, 1, Box::new(|| {})));
+        line_ins.offer(
+            "amp",
+            7,
+            &SourceOffer {
+                source_id: 1,
+                kind: SourceKind::LineIn,
+                signal: true,
+                name: "deck".to_string(),
+                reason: 0,
+            },
+        );
+        let mut schedule = Schedule::new(
+            Runtime::new(chorus_schedule::Zone::utc()),
+            Clocks::new(CivilClock::Fixed(0), 1),
+            Some(Arc::clone(&line_ins)),
+            ZoneTransports::default(),
+        );
+        // The schedule's own tick is never what ends the wait here.
+        schedule.next_tick_ns = u64::MAX;
+        let router = Arc::new(Router::single(Arc::new(crate::stream::Fanout::new())));
+        let conductor = Conductor::new(kitchen(), router, None).with_schedule(schedule);
+        assert_eq!(conductor.timeout(false), IDLE, "no start is waiting");
+
+        let input = InputId::parse("amp/deck").unwrap();
+        let now = Instant::now();
+        line_ins.start(&input, now + START_BOUND).unwrap();
+        assert_eq!(
+            conductor.timeout(false),
+            IDLE,
+            "a bound further off than the idle wait does not lengthen it"
+        );
+        line_ins.start(&input, now - START_BOUND).unwrap();
+        assert_eq!(
+            conductor.timeout(false),
+            Duration::ZERO,
+            "a start at its bound is looked at now, not at the next idle wake"
+        );
+        line_ins.stop(&input).unwrap();
+        assert_eq!(
+            conductor.timeout(false),
+            IDLE,
+            "stopped: nothing to wait for"
+        );
     }
 
     #[test]
