@@ -10,36 +10,19 @@
 //! the hooks it calls (`Zones::speaker_adopted`, `speaker_session_up`,
 //! `speaker_session_down`, `speaker_key_changed`).
 
-use chorus_control::catalog::decode_command;
+mod common;
+
 use chorus_control::json::{self, Value};
 use chorus_control::persist::{load, render, STATE_FORMAT};
 use chorus_control::speakers::{KeyChange, MAX_SPEAKERS};
 use chorus_control::zones::{Zone, Zones};
 
+use common::{apply, refused};
+
 const A: &str = "chorus-0123456789ab";
 const B: &str = "chorus-ba9876543210";
 const KEY_A: &str = "1f0e:2d3c:4b5a:6978";
 const KEY_B: &str = "8796:a5b4:c3d2:e1f0";
-
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
-}
-
-fn refused(zones: &mut Zones, text: &str, field: &str) -> String {
-    let before = zones.encode_state();
-    let refusal = match decode_command(text) {
-        Err(r) => r,
-        Ok(command) => zones
-            .apply(&command)
-            .expect_err(&format!("'{}' has to be refused", text)),
-    };
-    assert_eq!(refusal.field, field, "{}: {}", text, refusal);
-    assert_eq!(zones.encode_state(), before, "'{}' moved the state", text);
-    refusal.detail
-}
 
 fn house() -> Zones {
     let mut zones = Zones::new("127.0.0.1:4010");

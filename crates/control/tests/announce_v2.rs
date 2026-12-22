@@ -7,9 +7,13 @@
 //! in `tests/catalog_v2.rs`; the real server is
 //! `crates/server/tests/announce.rs`.
 
+mod common;
+
 use chorus_control::catalog::{decode_command, decode_message, Command, Volume};
 use chorus_control::rooms::{Origin, Source};
 use chorus_control::zones::{Announcement, AnnouncementState, Zone, Zones};
+
+use common::{apply, refused};
 
 const URL: &str = "http://ha.example:8123/api/tts_proxy/abc.mp3";
 
@@ -19,26 +23,6 @@ fn v(thousandths: i64) -> Volume {
 
 fn p(id: &str) -> Source {
     Source::Player(id.to_string())
-}
-
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
-}
-
-fn refused(zones: &mut Zones, text: &str, field: &str) -> String {
-    let before = zones.encode_state();
-    let refusal = match decode_command(text) {
-        Err(r) => r,
-        Ok(command) => zones
-            .apply(&command)
-            .expect_err(&format!("'{}' has to be refused", text)),
-    };
-    assert_eq!(refusal.field, field, "{}: {}", text, refusal);
-    assert_eq!(zones.encode_state(), before, "'{}' moved the state", text);
-    refusal.detail
 }
 
 fn announce(target: &str, url: &str) -> String {

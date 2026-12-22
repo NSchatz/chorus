@@ -7,7 +7,8 @@
 //! `source_forget`, `input_label`, `input_label-clear`, `alarm_set-stored`,
 //! `state-inputs` and six refusals) and run in `tests/catalog_v2.rs`.
 
-use chorus_control::catalog::decode_command;
+mod common;
+
 use chorus_control::persist::{load, render, STATE_FORMAT};
 use chorus_control::rooms::{
     InputId, InputRole, NowPlaying, PlayState, Source, StoredKind, StoredSource, MAX_DEFINITIONS,
@@ -15,25 +16,7 @@ use chorus_control::rooms::{
 };
 use chorus_control::zones::{Zone, Zones};
 
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
-}
-
-fn refused(zones: &mut Zones, text: &str, field: &str) -> String {
-    let before = zones.encode_state();
-    let refusal = match decode_command(text) {
-        Err(r) => r,
-        Ok(command) => zones
-            .apply(&command)
-            .expect_err(&format!("'{}' has to be refused", text)),
-    };
-    assert_eq!(refusal.field, field, "{}: {}", text, refusal);
-    assert_eq!(zones.encode_state(), before, "'{}' moved the state", text);
-    refusal.detail
-}
+use common::{apply, refused};
 
 fn house() -> Zones {
     let mut zones = Zones::new("127.0.0.1:4010");

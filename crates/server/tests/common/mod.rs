@@ -69,15 +69,25 @@ use std::time::Instant;
 use chorus_protocol::v2::{Message as V2Message, RoomVolume};
 use chorus_protocol::{decode_frame, AudioChunk, FrameOutcome, Message};
 
+/// Which of the server's outputs a line came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pipe {
+    Stdout,
+    Stderr,
+}
+
 /// A `chorus-server` on kernel-assigned ports, with its output kept.
 pub struct RunningServer {
     child: Child,
-    lines: mpsc::Receiver<String>,
-    /// Everything it has said so far.
+    lines: mpsc::Receiver<(Pipe, String)>,
+    /// Everything it has said so far, on both of its outputs.
     pub seen: Vec<String>,
+    /// The part of `seen` it said on standard output, in the order it was
+    /// said: for a test about what the server reports there.
+    pub printed: Vec<String>,
     /// Where its audio is served.
     pub audio: String,
-    /// Where its control plane listens.
+    /// Where its control plane listens; empty for a server without one.
     pub control: String,
 }
 
@@ -87,7 +97,7 @@ impl Drop for RunningServer {
         let _ = self.child.wait();
         if thread::panicking() {
             while let Ok(line) = self.lines.recv_timeout(Duration::from_millis(200)) {
-                self.seen.push(line);
+                self.keep(line);
             }
             eprintln!("the server said:\n{}", self.seen.join("\n"));
         }
@@ -117,30 +127,40 @@ impl RunningServer {
     /// flags given: for a test that restarts the server and wants the same
     /// audio port and the same key and pins back (`--identity-dir <dir>`).
     pub fn start_on(listen: &str, identity: &[&str], extra: &[&str]) -> RunningServer {
+        let control = ["--control-listen", "127.0.0.1:0"];
+        let server = RunningServer::launch(listen, &[&control, identity, extra]);
+        assert!(
+            !server.control.is_empty(),
+            "the server never said where its control plane listens; it said:\n{}",
+            server.seen.join("\n")
+        );
+        server
+    }
+
+    /// Start the server with no control plane, its audio socket on port 0,
+    /// plus the identity flags and `extra`: for a test about the server's
+    /// threads, or about what it does when it holds no zone state.
+    pub fn start_without_control(identity: &[&str], extra: &[&str]) -> RunningServer {
+        RunningServer::launch("127.0.0.1:0", &[identity, extra])
+    }
+
+    fn launch(listen: &str, flags: &[&[&str]]) -> RunningServer {
         let mut child = Command::new(env!("CARGO_BIN_EXE_chorus-server"))
-            .args([
-                "--listen",
-                listen,
-                "--control-listen",
-                "127.0.0.1:0",
-                "--allow-non-realtime",
-                "--allow-unlocked-memory",
-            ])
-            .args(identity)
-            .args(extra)
+            .args(["--listen", listen])
+            .args(["--allow-non-realtime", "--allow-unlocked-memory"])
+            .args(flags.concat())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("the server binary runs");
         let (tx, lines) = mpsc::channel();
-        for pipe in [
-            Box::new(child.stdout.take().unwrap()) as Box<dyn Read + Send>,
-            Box::new(child.stderr.take().unwrap()),
-        ] {
+        let stdout = Box::new(child.stdout.take().unwrap()) as Box<dyn Read + Send>;
+        let stderr = Box::new(child.stderr.take().unwrap());
+        for (from, pipe) in [(Pipe::Stdout, stdout), (Pipe::Stderr, stderr)] {
             let tx = tx.clone();
             thread::spawn(move || {
                 for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                    if tx.send(line).is_err() {
+                    if tx.send((from, line)).is_err() {
                         return;
                     }
                 }
@@ -150,12 +170,13 @@ impl RunningServer {
             child,
             lines,
             seen: Vec::new(),
+            printed: Vec::new(),
             audio: String::new(),
             control: String::new(),
         };
         server.wait_for("chorus-server: listening on=");
         server.audio = address_after(&server.seen, "chorus-server: listening on=").unwrap();
-        server.control = address_after(&server.seen, "control listening on=").unwrap();
+        server.control = address_after(&server.seen, "control listening on=").unwrap_or_default();
         server
     }
 
@@ -179,47 +200,48 @@ impl RunningServer {
         }
     }
 
+    fn keep(&mut self, (from, line): (Pipe, String)) {
+        if from == Pipe::Stdout {
+            self.printed.push(line.clone());
+        }
+        self.seen.push(line);
+    }
+
     /// Wait for a line containing `what`, and give it back.
     pub fn wait_for(&mut self, what: &str) -> String {
-        if let Some(line) = self.seen.iter().find(|l| l.contains(what)) {
-            return line.clone();
-        }
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < deadline {
-            if let Ok(line) = self.lines.recv_timeout(Duration::from_millis(100)) {
-                self.seen.push(line.clone());
-                if line.contains(what) {
-                    return line;
-                }
-            }
-        }
-        panic!(
-            "the server never said {:?}; it said:\n{}",
-            what,
-            self.seen.join("\n")
-        );
+        self.wait_for_all(&[what])
     }
 
     /// Take in everything said so far without waiting.
     pub fn drain(&mut self) {
         while let Ok(line) = self.lines.try_recv() {
-            self.seen.push(line);
+            self.keep(line);
         }
     }
 
     /// Wait for a line containing every one of `what`, and give it back.
     pub fn wait_for_all(&mut self, what: &[&str]) -> String {
+        self.wait_for_all_within(what, Duration::from_secs(15))
+    }
+
+    /// [`RunningServer::wait_for_all`] with the time allowed given.
+    pub fn wait_for_all_within(&mut self, what: &[&str], limit: Duration) -> String {
         let all = |l: &String| what.iter().all(|w| l.contains(w));
         if let Some(line) = self.seen.iter().find(|l| all(l)) {
             return line.clone();
         }
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
-            if let Ok(line) = self.lines.recv_timeout(Duration::from_millis(100)) {
-                self.seen.push(line.clone());
-                if all(&line) {
-                    return line;
+            match self.lines.recv_timeout(Duration::from_millis(100)) {
+                Ok((from, line)) => {
+                    self.keep((from, line.clone()));
+                    if all(&line) {
+                        return line;
+                    }
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                // It closed both outputs: it has nothing more to say.
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
         panic!(
@@ -227,6 +249,17 @@ impl RunningServer {
             what,
             self.seen.join("\n")
         );
+    }
+
+    /// What it said on standard output up to and including the first line
+    /// containing `marker`.
+    pub fn printed_until(&self, marker: &str) -> Vec<String> {
+        let end = self
+            .printed
+            .iter()
+            .position(|l| l.contains(marker))
+            .unwrap_or_else(|| panic!("the server never printed {:?}", marker));
+        self.printed[..=end].to_vec()
     }
 
     /// `POST /api/command`: the status line and the body.

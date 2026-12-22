@@ -11,6 +11,7 @@
 //! vector turns this red. The v1 vectors are `catalog_vectors.rs`'s and are
 //! untouched: a v2 build writes every v1 command at v1, byte for byte.
 
+mod common;
 mod vectors;
 
 use std::collections::BTreeSet;
@@ -34,6 +35,7 @@ use chorus_control::zones::{GroupKind, MeasurementState, Zone, Zones};
 use chorus_protocol::v2::{self as wire, ControllerCommand};
 use chorus_server::controller::{translate, ControllerAction};
 
+use common::apply;
 use vectors::{read_fields_in, read_json_in, v2_dir, vector_names_in, Fields};
 
 /// Every message type catalog version 2 adds or changes, plus the ones the
@@ -794,13 +796,6 @@ fn house() -> Zones {
         );
     }
     zones
-}
-
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
 }
 
 /// Offer `text` and require a refusal naming `field`, with the state

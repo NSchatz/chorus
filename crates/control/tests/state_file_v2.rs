@@ -2,17 +2,14 @@
 //! after a restart, nothing that is a fact about now does, and a format 1
 //! file (what every build before catalog v2 wrote) still loads unchanged.
 
-use chorus_control::catalog::{decode_command, Volume};
+mod common;
+
+use chorus_control::catalog::Volume;
 use chorus_control::persist::{self, load, render, write_file, STATE_FORMAT};
 use chorus_control::rooms::{CivilTime, ClockTime, InputId, Link};
 use chorus_control::zones::{Zone, Zones};
 
-fn apply(zones: &mut Zones, text: &str) {
-    let command = decode_command(text).unwrap_or_else(|e| panic!("{}: {}", text, e));
-    zones
-        .apply(&command)
-        .unwrap_or_else(|e| panic!("{}: {}", text, e));
-}
+use common::apply;
 
 /// A house with one of everything format 2 holds.
 fn configured() -> Zones {

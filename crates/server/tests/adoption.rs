@@ -16,7 +16,7 @@
 
 mod common;
 
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -82,11 +82,6 @@ fn scratch(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a scratch directory");
     dir
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    listener.local_addr().unwrap().port()
 }
 
 /// An id shaped like the firmware's own: `chorus-` and twelve hex digits.
@@ -251,7 +246,6 @@ fn a_new_speaker_is_adopted_named_and_assigned_a_room() {
     let dir = scratch("line-d");
     let identity = dir.join("identity");
     let state_file = dir.join("zones.state");
-    let listen = format!("127.0.0.1:{}", free_port());
     let identity_flags = ["--identity-dir", identity.to_str().unwrap()];
     let flags = [
         "--source",
@@ -266,7 +260,10 @@ fn a_new_speaker_is_adopted_named_and_assigned_a_room() {
         "--state-file",
         state_file.to_str().unwrap(),
     ];
-    let mut server = RunningServer::start_on(&listen, &identity_flags, &flags);
+    let mut server = RunningServer::start_on("127.0.0.1:0", &identity_flags, &flags);
+    // The address the kernel gave the first server: the endpoints are told it,
+    // and the restart in step 4 takes it again.
+    let listen = server.audio.clone();
 
     // --- 1. three new speakers, adopted with no command ---------------------
     let wired = speaker_id(1); // the C endpoint, with a key it keeps in a file
