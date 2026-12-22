@@ -182,6 +182,9 @@ player prints the table without it.
 | `groups delete <group>` | `group_delete` | the state message |
 | `groups take <target> [--source <source>]` | `take` | the state message |
 
+`groups delete` is refused while an alarm or an autoplay rule targets the group; the refusal names
+each one.
+
 A target is a room, a saved group or a group that exists now. A source is `stream`, `none`,
 `line-in:<endpoint>/<input>`, `chime:<name>` or (goal 16) `player:<id>`, one of the server's
 network media players (`--players`); without `--source` the target keeps what its group played.

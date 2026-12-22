@@ -358,7 +358,7 @@ fn house(rate: u32, endpoint: &str, allow_loopback: bool) -> House {
         adoptions: Arc::new(adoptions),
         offer: Offer::new(&format, CHUNK_US).expect("an offer"),
         log: Box::new(|_| {}),
-        on_session: Box::new(|| {}),
+        on_session: Box::new(|_| {}),
         hellos: Default::default(),
         telemetry: Default::default(),
         control: Some(Arc::clone(&state)),

@@ -50,6 +50,16 @@ jobs:
     # No CARGO_*, CMAKE_* or RUST* variable at the job level: rust-cache folds
     # them into its key, and this job restores nightly.yml's cache.
     runs-on: ubuntu-24.04
+    # The tests of a change that reaches chorus-server are split over these
+    # parts, each its own runner, since most of their time is the real-time
+    # tests that run one at a time (ADR 0112's note of 2026-12-21). Part 1 runs
+    # every other step too; for any other change, and for the full gate, the
+    # other parts run no test. Every part runs to its end, so a
+    # red run names every failing test.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       # Full history: the conventions checks read it, and the change is the
       # diff from the base.
@@ -66,6 +76,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PART: ${{ matrix.part }}
           FULL_GATE: >-
             ${{ contains(github.event.pull_request.labels.*.name,
             'full-gate') }}
@@ -82,6 +93,16 @@ jobs:
             echo "CHORUS_GATE_PR=$PR_NUMBER" >> "$GITHUB_ENV"
           fi
           git diff --name-only "$base"...HEAD | sed 's/^/changed: /'
+          # Whether the change touches a crate, as the gate itself will map it;
+          # the gate then decides whether chorus-server is one of them
+          # (CHORUS_TEST_PART).
+          rust="$(bash tools/changed.sh --rust "$base")"
+          if [ "$PART" != 1 ] &&
+            { [ "$FULL_GATE" = true ] || [ -z "$rust" ]; }; then
+            echo "part $PART: nothing to run; part 1 runs everything"
+            exit 0
+          fi
+          echo "run=1" >> "$GITHUB_OUTPUT"
           # A pull request labelled full-gate runs the full gate, which needs
           # everything below.
           if [ "$FULL_GATE" = true ]; then
@@ -97,10 +118,9 @@ jobs:
           # chorus-protocol's tests (tools/changed.sh: a crate, a crate they
           # depend on, the workspace files, web/): those tests build the
           # real C endpoint, which needs the same sources.
-          tree='^(firmware/|fixtures/|third_party/|config/|[^/]*\.conf$)'
-          tree="$tree|^(crates/|web/|Cargo\.(toml|lock)$)"
-          tree="$tree|^(rust-toolchain\.toml|\.config/nextest\.toml)$"
-          if git diff --name-only "$base"...HEAD | grep -q -E "$tree"; then
+          tree='^(firmware/|fixtures/|third_party/|config/)|\.conf$'
+          if [ -n "$rust" ] ||
+            git diff --name-only "$base"...HEAD | grep -q -E "$tree"; then
             echo "firmware-tree=1" >> "$GITHUB_OUTPUT"
           fi
           # A changed step script's steps (tools/changed.sh --steps, no
@@ -121,6 +141,7 @@ jobs:
       # https://github.com/jdx/mise-action/releases/tag/v5.0.0, read
       # 2026-09-30).
       - name: Pinned tools
+        if: steps.plan.outputs.run == '1'
         uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5  # v5.0.0
         with:
           version: 2026.7.5
@@ -144,6 +165,7 @@ jobs:
       # rust-toolchain.toml names the exact toolchain; rustup installs it on
       # first use.
       - name: Toolchain
+        if: steps.plan.outputs.run == '1'
         run: rustup show active-toolchain
 
       # The nightly full gate saves this cache from main; this job only
@@ -151,6 +173,7 @@ jobs:
       # https://github.com/Swatinem/rust-cache/releases/tag/v2.9.2 (read
       # 2026-10-06).
       - name: Rust build cache
+        if: steps.plan.outputs.run == '1'
         # Swatinem/rust-cache v2.9.2
         uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7
         with:
@@ -161,12 +184,24 @@ jobs:
       # endpoint (the plan step says which): its host build compiles
       # the crypto library (TF-PSA-Crypto) from the ESP-IDF v6.1 tree, pinned
       # by commit in firmware/Makefile, which refuses any other. The source
-      # tree alone; no toolchain is installed.
+      # tree alone; no toolchain is installed. The host build reads only the
+      # mbedtls submodule, so only that is fetched, unless a step below builds
+      # an image, which needs the whole tree.
       - name: ESP-IDF v6.1 crypto sources
         if: steps.plan.outputs.firmware-tree == '1'
+        env:
+          WHOLE_TREE: ${{ steps.plan.outputs.idf }}
         run: |
-          git clone --branch v6.1 --depth 1 --recursive --shallow-submodules \
-            https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          idf=https://github.com/espressif/esp-idf.git
+          if [ "$WHOLE_TREE" = 1 ]; then
+            git clone --branch v6.1 --depth 1 --recursive \
+              --shallow-submodules "$idf" "$HOME/esp-idf"
+          else
+            git clone --branch v6.1 --depth 1 --filter=blob:none --sparse \
+              "$idf" "$HOME/esp-idf"
+            git -C "$HOME/esp-idf" submodule update --init --recursive \
+              --depth 1 components/mbedtls/mbedtls
+          fi
           echo "CHORUS_IDF_V61_DIR=$HOME/esp-idf" >> "$GITHUB_ENV"
 
       # Only for the full gate or a changed step script whose step builds the
@@ -198,6 +233,7 @@ jobs:
       # the runner's temp directory, every term masked; a fork's pull request
       # has no secrets and the step prints SKIPPED there only.
       - name: Identity term list
+        if: matrix.part == 1
         env:
           TERMS: ${{ secrets.CHORUS_IDENTITY_TERMS_LIST }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -221,10 +257,11 @@ jobs:
           echo "CHORUS_IDENTITY_TERMS=$f" >> "$GITHUB_ENV"
 
       - name: make gate-quick
-        if: steps.plan.outputs.full != '1'
+        if: steps.plan.outputs.full != '1' && steps.plan.outputs.run == '1'
         env:
           # check-changes.sh names the fragment to add after the branch.
           CHORUS_GATE_BRANCH: ${{ github.head_ref }}
+          CHORUS_TEST_PART: ${{ matrix.part }}/${{ strategy.job-total }}
           IDF_PY_BUILD_JOBS: "2"
           CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: make gate-quick
@@ -246,7 +283,7 @@ jobs:
         # actions/upload-artifact v4.6.2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: gate-logs
+          name: gate-logs-${{ matrix.part }}
           # The emulator runs keep their consoles, the server's log and the
           # emulator's own output in a directory each.
           path: |

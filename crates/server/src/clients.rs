@@ -305,7 +305,7 @@ impl ClientPool {
                             route_controller(&mut reader, &session, &hello, id);
                             let hello_id = hello.endpoint_id.clone();
                             if greeting.send(hello).is_ok() {
-                                (session.on_session)();
+                                (session.on_session)(id);
                                 // A line-in's upstream chunks, into its port.
                                 let line_ins = session.line_ins.clone();
                                 let mut upstream = |m: &chorus_protocol::Message| {
@@ -479,15 +479,19 @@ mod tests {
     use crate::session::Offer;
 
     fn context() -> Arc<SessionContext> {
+        Arc::new(quiet_context())
+    }
+
+    fn quiet_context() -> SessionContext {
         let offer = Offer::new(&StreamFormat::new(48_000, 2, "pcm_s16le").unwrap(), 20_000)
             .expect("stereo has a channel map");
-        Arc::new(SessionContext::quiet(
+        SessionContext::quiet(
             Identity {
                 id: "test-server".to_string(),
                 keypair: Keypair::from_secret([11; 32]),
             },
             offer,
-        ))
+        )
     }
 
     /// The endpoint's side of a session over `stream`: the handshake, then
@@ -543,6 +547,13 @@ mod tests {
     }
 
     fn a_pool(max_clients: usize) -> (ClientPool, Arc<ThreadRegistry>, usize) {
+        a_pool_with(max_clients, context())
+    }
+
+    fn a_pool_with(
+        max_clients: usize,
+        session: Arc<SessionContext>,
+    ) -> (ClientPool, Arc<ThreadRegistry>, usize) {
         let registry = Arc::new(ThreadRegistry::new());
         let (ready, up) = mpsc::channel::<()>();
         let pool = ClientPool::spawn(
@@ -551,7 +562,7 @@ mod tests {
             Arc::new(AtomicBool::new(true)),
             Arc::clone(&registry),
             ready,
-            context(),
+            session,
         );
         // Every thread reports itself and drops its sender, so this drains
         // exactly when the population is complete.
@@ -666,6 +677,24 @@ mod tests {
             }
             taken
         });
+    }
+
+    /// What `crate::stream::next_listener` rests on: were the arrival sent
+    /// first, a client could be passed over as absent and never looked at
+    /// again.
+    #[test]
+    fn a_session_is_attached_under_the_id_its_arrival_carries_before_it_is_sent() {
+        let mut ctx = quiet_context();
+        let fanout = Arc::clone(&ctx.router.fanouts()[0]);
+        let (arrived, arrivals) = mpsc::channel::<bool>();
+        ctx.on_session = Box::new(move |id: u64| {
+            let _ = arrived.send(fanout.owed_a_stream(id));
+        });
+        let (pool, _registry, _up) = a_pool_with(1, Arc::new(ctx));
+        let (server, client) = connected_pair();
+        assert!(attach(&pool, server));
+        let _session = v2_endpoint(client);
+        assert_eq!(arrivals.recv_timeout(Duration::from_secs(5)), Ok(true));
     }
 
     #[test]
