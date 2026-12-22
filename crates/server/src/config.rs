@@ -138,7 +138,7 @@ pub struct ServerConfig {
     pub civil_time: Option<CivilTime>,
     /// The time zone file the schedule keeps civil time in (`--tz <path>`, a
     /// TZif file). `None`: `$TZ`, then `/etc/localtime`, else UTC, decided at
-    /// start (`main.rs`).
+    /// start (`crate::startup::bind`).
     pub tz: Option<String>,
     /// Run the civil clock from this UTC instant, seconds since the epoch,
     /// plus the schedule time elapsed since start (`--civil-time-from

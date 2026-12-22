@@ -13,7 +13,7 @@ chorus-audio = { path = "../audio" }
 chorus-hostctl = { path = "../hostctl" }
 chorus-control = { path = "../control" }
 chorus-discovery = { path = "../discovery" }
-# The schedule library: the civil time zone main.rs loads (TZif) and the
+# The schedule library: the civil time zone src/startup/bind.rs loads (TZif) and the
 # generated chimes the slots play. A pure crate with no dependency of its own.
 chorus-schedule = { path = "../schedule" }
 # The schedule runtime fires alarms, counts sleep timers down and follows quiet
