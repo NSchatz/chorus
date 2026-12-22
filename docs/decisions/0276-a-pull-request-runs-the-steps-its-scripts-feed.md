@@ -96,3 +96,21 @@ and `full-verdict`), the same parts as `nightly.yml`'s, and the changed-only job
 wait of decision 4 is an estimated 15 minutes and not 45 (0112's note of the same day has the
 parts and the times). `tools/gate-targets-test.sh` now compares the two workflows' jobs, so a
 change to one that is not in both fails.
+
+## Note, 2026-12-22: three reads no manifest shows
+
+The review of the note above found tests that read files of a tree they do not depend on, so a pull
+request that broke them was green and the nightly was not. `tools/changed.sh` now names three:
+
+- any crate's Rust source selects `chorus-audio-path`, whose tests scan all of them for a settable
+  clock on the audio path. It has no dependency, so this costs seconds;
+- `firmware/` selects `chorus-protocol`, whose `firmware_session` holds a session with the endpoint
+  built from that tree (its longest test took 48 s in CI). A firmware pull request ran no Rust test
+  before;
+- `crates/client-linux/src/sync.rs` selects the firmware's host suites, one of which compares its
+  constants.
+
+The first two select that crate and not what depends on it: its tests read the files, it does not
+contain them. **Left to the nightly:** three suites of `chorus-server` also build the endpoint
+(`adoption`, `firmware_install` and `metrics_scrape`). Selecting the server for every firmware
+change would add its whole suite, over 4 minutes on three runners, to reach them.
