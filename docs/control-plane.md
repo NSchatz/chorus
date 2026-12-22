@@ -366,7 +366,7 @@ give them.
 | `bond` | `zone`, `members`: `[{"endpoint","role"}]` | the room's bonded set, replacing any it had; refused under the rules above |
 | `unbond` | `zone` | dissolves the room's set; a room with none is not an error |
 | `group_save` | `group`, `name`, `zones` (two or more rooms) | saves or replaces a definition. Its id may not be a room's |
-| `group_delete` | `group` (saved) | forgets the definition; its rooms stay where they are |
+| `group_delete` | `group` (saved) | forgets the definition; its rooms stay where they are. Refused while an alarm or an autoplay rule targets the group, naming each |
 | `take` | `target` (a room, a saved group or a formed group), optional `source` | take the room (K78), below |
 | `group_volume` | `group` (formed), `volume` | Sonos-style group volume, below |
 | `group_volume_step` | `group` (formed), `step` | the same, from the group volume plus `step`, held to `0.000` to `1.000` |
