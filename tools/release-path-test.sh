@@ -8,6 +8,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+ROOT="$(pwd)"
 
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
@@ -17,13 +18,14 @@ fail() {
     echo "FAIL $1: $2" >&2
     fails=$((fails + 1))
 }
-unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY IMAGES_OUT REGISTRY_TOKEN
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY IMAGES_OUT REGISTRY_TOKEN RELEASE_COMMIT
 
 # --- stubs -------------------------------------------------------------------
 
 mkdir -p "$T/bin"
 # `mise exec <crane> -- crane <args>`: a registry in $REG, one file per name:tag holding its
-# digest. $REG/broken-<name> makes reading that name an error, $REG/nopush-<name> its push.
+# digest. $REG/broken-<name> holds the error reading that name gives, $REG/nopush-<name> makes its push
+# fail, and $REG/mangled-<name> holds the digest it is served with once pushed.
 cat > "$T/bin/mise" <<'STUB'
 #!/usr/bin/env bash
 while [ "$1" != -- ]; do shift; done
@@ -32,7 +34,7 @@ key() { local r="${1##*/}"; echo "${r/:/@}"; }
 case "$1" in
     digest)
         k="$(key "$2")"
-        if [ -e "$REG/broken-${k%@*}" ]; then echo "Error: GET $2: UNAUTHORIZED: denied" >&2; exit 1; fi
+        if [ -e "$REG/broken-${k%@*}" ]; then echo "Error: GET $2: $(cat "$REG/broken-${k%@*}")" >&2; exit 1; fi
         if [ -e "$REG/$k" ]; then cat "$REG/$k"; exit 0; fi
         echo "Error: GET $2: MANIFEST_UNKNOWN: manifest unknown" >&2
         exit 1
@@ -41,6 +43,7 @@ case "$1" in
         k="$(key "$3")"
         [ ! -e "$REG/nopush-${k%@*}" ] || { echo "Error: broken pipe" >&2; exit 1; }
         jq -r '.manifests[0].digest' "$2/index.json" > "$REG/$k"
+        [ ! -e "$REG/mangled-${k%@*}" ] || cp "$REG/mangled-${k%@*}" "$REG/$k"
         echo "push $k" >> "$REG/log"
         ;;
     *) exit 64 ;;
@@ -73,6 +76,7 @@ case "$verb" in
             if [ "${f##*/}" = "$(cat "$REL/noupload" 2> /dev/null)" ]; then echo "HTTP 500" >&2; exit 1; fi
             cp "$f" "$REL/files/"
         done
+        [ ! -e "$REL/after-upload" ] || bash "$REL/after-upload"
         ;;
     edit)
         while [ $# -gt 0 ]; do
@@ -156,9 +160,29 @@ echo "$C" > "$REG/chorus-soloist@1.2.3"
 expect "$n" 1 "is not replaced" push && same "$n" "$REG/log" "" && pass "$n"
 
 n=push_refuses_an_unreadable_registry
+ok=1
+# ghcr.io answers DENIED for a package it does not show, which may still exist.
+for err in 'UNAUTHORIZED: authentication required' 'DENIED: requested access to the resource is denied' \
+    'TOOMANYREQUESTS: retry later'; do
+    registry
+    echo "$err" > "$REG/broken-chorus-soloist"
+    expect "$n" 1 "could not tell" push && same "$n" "$REG/log" "" || ok=0
+done
+[ "$ok" = 0 ] || pass "$n"
+
+n=push_refuses_another_digest_served_after_the_push
 registry
-touch "$REG/broken-chorus-soloist"
-expect "$n" 1 "could not tell" push && same "$n" "$REG/log" "" && pass "$n"
+echo "$C" > "$REG/mangled-chorus-server"
+expect "$n" 1 "is served as $C, not $A" push && same "$n" "$REG/log" "push chorus-server@1.2.3" && pass "$n"
+
+n=push_by_hand_refuses_a_release_version
+ok=1
+for v in 0.3.0 v0.3.0 10.20.30; do
+    expect "$n" 1 "'$v' is a release's version; only release.yml" bash tools/push-images.sh --check-by-hand-tag "$v" || ok=0
+done
+expect "$n" 1 "is not a registry tag" bash tools/push-images.sh --check-by-hand-tag "a b" || ok=0
+expect "$n" 0 "no release's version" bash tools/push-images.sh --check-by-hand-tag g17-a835a5f || ok=0
+[ "$ok" = 0 ] || pass "$n"
 
 n=push_refuses_an_unexpected_build
 registry
@@ -168,6 +192,52 @@ n=push_refuses_two_manifests
 registry
 SERVER="$T/two.tar" expect "$n" 1 "exactly one manifest" push && same "$n" "$REG/log" "" && pass "$n"
 
+# --- tools/release-tag-check.sh, alone and before a push ---------------------
+
+# A real origin: v1.2.3 annotated and v1.2.4 lightweight, both on $BUILT; $MOVED is a later commit.
+g() { git -C "$T/clone" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
+git init -q --bare "$T/origin.git"
+git init -q "$T/clone"
+g remote add origin "$T/origin.git"
+g commit -q --allow-empty -m built
+BUILT="$(g rev-parse HEAD)"
+g tag -a v1.2.3 -m v1.2.3
+g tag v1.2.4
+g commit -q --allow-empty -m later
+MOVED="$(g rev-parse HEAD)"
+g push -q origin v1.2.3 v1.2.4
+# tag_to <commit>: v1.2.3 on origin, annotated, moved there.
+tag_to() { g tag -f -a v1.2.3 -m v1.2.3 "$1" > /dev/null && g push -q -f origin v1.2.3; }
+# in_clone <script> <argument>...: a tool of this tree, run where origin is the one above.
+in_clone() {
+    local s="$1"
+    shift
+    (cd "${CLONE:-$T/clone}" && bash "$ROOT/tools/$s" "$@")
+}
+push_release() {
+    in_clone push-images.sh ghcr.io/o 1.2.3 "chorus-server=$T/server.tar" "chorus-soloist=$T/soloist.tar"
+}
+
+n=tag_check_peels_and_compares
+ok=1
+expect "$n" 0 "is the built commit $BUILT" in_clone release-tag-check.sh v1.2.3 "$BUILT" || ok=0
+expect "$n" 0 "is the built commit $BUILT" in_clone release-tag-check.sh v1.2.4 "$BUILT" || ok=0
+expect "$n" 1 "is $BUILT, but $MOVED was built" in_clone release-tag-check.sh v1.2.3 "$MOVED" || ok=0
+expect "$n" 1 "origin has no tag v9.9.9" in_clone release-tag-check.sh v9.9.9 "$BUILT" || ok=0
+expect "$n" 1 "is not the full SHA" in_clone release-tag-check.sh v1.2.3 "" || ok=0
+[ "$ok" = 0 ] || pass "$n"
+
+n=tag_check_refuses_an_unreadable_origin
+git clone -q "$T/clone" "$T/lost" 2> /dev/null
+git -C "$T/lost" remote set-url origin "$T/no-such.git"
+CLONE="$T/lost" expect "$n" 1 "could not read v1.2.3 from origin" in_clone release-tag-check.sh v1.2.3 "$BUILT" && pass "$n"
+
+n=push_of_a_release_needs_its_tag
+registry
+RELEASE_COMMIT="$MOVED" expect "$n" 1 "nothing pushed" push_release && same "$n" "$REG/log" "" &&
+    RELEASE_COMMIT="" expect "$n" 1 "nothing pushed" push_release && same "$n" "$REG/log" "" &&
+    RELEASE_COMMIT="$BUILT" expect "$n" 0 "pushed" push_release && same "$n" "$REG/log" "$both" && pass "$n"
+
 # --- tools/publish-release.sh ------------------------------------------------
 
 mkdir "$T/dist"
@@ -175,7 +245,7 @@ echo "the notes" > "$T/dist/NOTES.md"
 echo one > "$T/dist/one.bin"
 echo two > "$T/dist/two.bin"
 release() { REL="$(mktemp -d "$T/rel.XXXX")"; export REL; }
-publish() { bash tools/publish-release.sh v1.2.3 "$T/dist" "$T/images.md"; }
+publish() { in_clone publish-release.sh v1.2.3 "$T/dist" "$T/images.md" "$BUILT"; }
 
 n=release_is_created_with_the_images_in_its_notes
 release
@@ -214,8 +284,15 @@ expect "$n" 1 "could not tell" publish && pass "$n"
 
 n=release_without_pushed_images_is_refused
 release
-expect "$n" 1 "no pushed chorus-server image" bash tools/publish-release.sh v1.2.3 "$T/dist" /dev/null &&
+expect "$n" 1 "no pushed chorus-server image" in_clone publish-release.sh v1.2.3 "$T/dist" /dev/null "$BUILT" &&
     same "$n" "$REL/log" "" && pass "$n"
+
+n=release_stays_a_draft_when_the_tag_moved_meanwhile
+release
+declare -f g tag_to > "$REL/after-upload"
+printf 'T=%q\ntag_to %q\n' "$T" "$MOVED" >> "$REL/after-upload"
+expect "$n" 1 "is $MOVED, but $BUILT was built" publish && same "$n" "$REL/state" draft && pass "$n"
+tag_to "$BUILT"
 
 # --- tools/release.sh: the ESP-IDF environment -------------------------------
 
@@ -275,6 +352,20 @@ for j in images release; do
     grep -qx "    if: github.event_name == 'push' || !inputs.dry-run" <<< "$(job "$rel" "$j")" || bad+=("$j runs in a dry run")
 done
 if [ "${#bad[@]}" -eq 0 ]; then pass "$n"; else fail "$n" "${bad[*]}"; fi
+
+n=release_yml_hands_on_the_built_commit
+bad=()
+# shellcheck disable=SC2016 # the workflow's own text
+grep -qxF '          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"' <<< "$(job "$rel" build)" || bad+=("build does not give its commit")
+# shellcheck disable=SC2016
+grep -qxF '          RELEASE_COMMIT: ${{ needs.build.outputs.commit }}' <<< "$(job "$rel" images)" || bad+=("images does not check the tag")
+# shellcheck disable=SC2016
+grep -qxF '          COMMIT: ${{ needs.build.outputs.commit }}' <<< "$(job "$rel" release)" || bad+=("release does not check the tag")
+if [ "${#bad[@]}" -eq 0 ]; then pass "$n"; else fail "$n" "${bad[*]}"; fi
+
+n=publish_images_asks_about_its_tag_before_it_builds
+order="$(grep -o -E 'check-by-hand-tag|git checkout|make image' <<< "$(job .github/workflows/publish-images.yml build | grep -v '^ *#')" | paste -sd' ' -)"
+if [[ "$order" == "check-by-hand-tag git checkout make image"* ]]; then pass "$n"; else fail "$n" "publish-images.yml's build runs: $order"; fi
 
 n=jobs_that_write_build_nothing
 bad=()

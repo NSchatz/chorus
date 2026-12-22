@@ -98,6 +98,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
     steps:
       # Full history: release.sh checks the commit against main and takes
       # the artifacts' timestamps from it. No credential is left in
@@ -134,6 +135,7 @@ jobs:
           fi
           echo "release v$ver from $(git rev-parse HEAD)"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # The pinned tools from mise.toml, checked against mise.lock's digests
       # (zig and cargo-zigbuild among them), as in nightly.yml.
@@ -223,7 +225,8 @@ jobs:
           cache: false
 
       # A version the registry has already is never pushed again: the same
-      # digest is done, another one refuses.
+      # digest is done, another one refuses. So does a tag that no longer
+      # names the commit that was built.
       - name: Push
         id: push
         env:
@@ -232,6 +235,7 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           DIST: ${{ runner.temp }}/dist
           IMAGES_OUT: ${{ runner.temp }}/images.md
+          RELEASE_COMMIT: ${{ needs.build.outputs.commit }}
         run: |
           bash tools/push-images.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" \
             "$VERSION" \
@@ -265,7 +269,7 @@ jobs:
           path: ${{ runner.temp }}/dist
 
       # The tag exists already, pushed by whoever cut the release; nothing
-      # here creates or moves one.
+      # here creates or moves one, and it must still name the built commit.
       - name: Create the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -273,10 +277,11 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           DIST: ${{ runner.temp }}/dist
           IMAGES: ${{ needs.images.outputs.images }}
+          COMMIT: ${{ needs.build.outputs.commit }}
         run: |
           printf '%s\n' "$IMAGES" > "$RUNNER_TEMP/images.md"
           bash tools/publish-release.sh "v$VERSION" "$DIST" \
-            "$RUNNER_TEMP/images.md"
+            "$RUNNER_TEMP/images.md" "$COMMIT"
 
   sources:
     name: the Debian sources of a released Soloist image

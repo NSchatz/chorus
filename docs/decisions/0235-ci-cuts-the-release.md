@@ -55,6 +55,7 @@ release attached. Amended:
 4. **A failed run is finished by re-running its failed jobs**, which keeps the build's files. A
    new run on the tag builds again and refuses if an image already public differs.
 5. **`publish-images.yml` is split the same way**: its build no longer holds `packages: write`.
+   It refuses a release's version as its tag, so no version is public before its gate.
 6. **Going back** is pinning the previous version, never deleting, moving or replacing a tag, a
    release or an image (`docs/release.md`).
 7. **Only a commit whose full gate is green is released.** What counts is the newest run of
@@ -65,6 +66,9 @@ release attached. Amended:
    run asks and only warns, so it stays possible without one.
 8. **`tools/release.sh` names no machine's ESP-IDF.** It fell back to a path that exists on one
    host; it now refuses first of all when neither `CHORUS_IDF_ENV` nor `IDF_PATH` is set.
+9. **The tag must still name the built commit** just before the images are pushed and again just
+   before the release is published (`tools/release-tag-check.sh`); a tag moved, gone or
+   unreadable refuses.
 
 `tools/release-path-test.sh` (`make verify`) holds the two scripts, on a stub registry and a stub
 `gh`, and the order and permissions of the jobs; `tools/full-gate-green-test.sh` holds item 7.

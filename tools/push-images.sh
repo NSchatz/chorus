@@ -5,6 +5,13 @@
 #
 #   bash tools/push-images.sh <registry>/<owner> <tag> <name>=<oci.tar>[=<expected digest>]...
 #
+#   bash tools/push-images.sh --check-by-hand-tag <tag>
+#
+# only answers whether publish-images.yml may push under that tag: a release's version, x.y.z or
+# vx.y.z, is refused there, since release.yml alone publishes one, after its gate.
+#
+#   RELEASE_COMMIT                 the commit a release was built from: v<tag> on origin must
+#                                  still be it just before the push (tools/release-tag-check.sh)
 #   REGISTRY_USER, REGISTRY_TOKEN  log in first when the token is set
 #   IMAGES_OUT                     a file to write the pushed images to, one Markdown line
 #                                  "- `<repo>/<name>:<tag>@<digest>`" each
@@ -24,11 +31,20 @@ refuse() {
 # The crane tools/image.sh pins.
 crane() { mise exec aqua:google/go-containerregistry@0.22.1 -- crane "$@"; }
 
+check_tag() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || refuse "'$1' is not a registry tag"; }
+if [ "${1:-}" = --check-by-hand-tag ]; then
+    check_tag "${2:-}"
+    ! [[ "$2" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+        refuse "'$2' is a release's version; only release.yml publishes one, from a pushed tag v<x.y.z> (docs/release.md)"
+    echo "push-images: '$2' is no release's version"
+    exit 0
+fi
+
 [ $# -ge 3 ] || refuse "usage: push-images.sh <registry>/<owner> <tag> <name>=<oci.tar>[=<digest>]..."
 repo="$1"
 tag="$2"
 shift 2
-[[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || refuse "'$tag' is not a registry tag"
+check_tag "$tag"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -74,6 +90,9 @@ for name in "${names[@]}"; do
 done
 
 # 3. Push what is missing.
+if [ -n "${RELEASE_COMMIT+set}" ]; then
+    bash "$(dirname "$0")/release-tag-check.sh" "v$tag" "$RELEASE_COMMIT" || refuse "nothing pushed"
+fi
 for name in ${missing[@]+"${missing[@]}"}; do
     ref="$repo/$name:$tag"
     crane push "$work/$name" "$ref" || refuse "$ref: the push failed; run again to finish"

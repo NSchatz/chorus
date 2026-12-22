@@ -62,7 +62,9 @@ release. Nothing is built on a workstation or the agent host.
    | `images` | `packages: write` | `tools/push-images.sh` pushes the two image tarballs of that directory, the very ones the build tested, as `ghcr.io/nschatz/chorus-server:<ver>` and `ghcr.io/nschatz/chorus-soloist:<ver>` |
    | `release` | `contents: write` | `tools/publish-release.sh` creates the GitHub release: `NOTES.md` and the pushed `image@digest` lines as the notes, every other file attached. It stays a draft until it holds exactly those files by sha256 |
 
-   The two jobs that can write run no build script. The GitHub release comes last, so it exists
+   Just before the images are pushed, and again just before the release is published,
+   `tools/release-tag-check.sh` reads the tag from origin and refuses if it no longer names the
+   built commit, or cannot be read. The two jobs that can write run no build script. The GitHub release comes last, so it exists
    only when every step before it worked.
 5. If a job failed, finish the same run: `gh run rerun <run id> --failed`. That keeps the build's
    files (30 days, as long as GitHub re-runs a run), and each job does only what is missing: an
@@ -84,7 +86,8 @@ must have succeeded with its `make gate-full` step run. Nothing else counts:
 - a pull request labelled `full-gate` runs the full gate on GitHub's test merge of the branch,
   which is not the commit the squash merge makes;
 - a green run on an earlier or a later commit says nothing certain about this one;
-- a `nightly.yml` run by hand with `soak_step` runs no gate, and is passed over.
+- a `nightly.yml` run by hand with `soak_step` runs no gate, and is passed over once its soak passed or
+  failed; a run cancelled or lost midway is not, and refuses like any run that is not green.
 
 `tools/full-gate-green.sh <sha>` answers it (`GH_REPO=NSchatz/chorus`, read-only, so it can be
 asked before tagging), and refuses by name when there is no run, one is in progress, the newest
@@ -210,7 +213,8 @@ digest is done, one with another digest refuses, and so does any answer other th
       -f server-digest=<pinned digest> -f soloist-digest=<pinned digest>
   ```
 
-  With the digests given, the run fails before pushing anything if a build differs from them.
+  A release's version (`x.y.z` or `vx.y.z`) is refused as `tag`: `release.yml` alone publishes
+  one, after its gate. With the digests given, the run fails before pushing anything if a build differs from them.
   The job summary lists each pushed image as `<repo>:<tag>@<digest>`; the homelab stacks pin
   `image:` to that digest.
 
