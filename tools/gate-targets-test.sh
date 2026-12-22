@@ -208,6 +208,35 @@ test_full_gate_label_runs_full_gate() {
     fi
 }
 
+# 10. ci.yml's parts are 1 to N, each told its own K/N, so between them they run every slice of the
+# tests; and tools/gate.sh refuses a part that is not one, before it runs a step.
+test_ci_parts_cover_every_slice() {
+    local ci=.github/workflows/ci.yml parts n want bad out rc
+    parts="$(sed -n 's/^ *part: \[\(.*\)\]$/\1/p' "$ci" | tr -d ' ')"
+    n="$(tr ',' '\n' <<< "$parts" | wc -l)"
+    want="$(seq -s, 1 "$n")"
+    if [ -z "$parts" ] || [ "$parts" != "$want" ]; then
+        fail "${FUNCNAME[0]}" "$ci's matrix parts are '$parts', not 1 to N in order"
+        return
+    # shellcheck disable=SC2016  # the workflow's own expression, matched as text
+    elif ! grep -qF 'CHORUS_TEST_PART: ${{ matrix.part }}/${{ strategy.job-total }}' "$ci"; then
+        fail "${FUNCNAME[0]}" "$ci does not give each part its own K/N"
+        return
+    elif ! grep -qE '^ *fail-fast: false$' "$ci"; then
+        fail "${FUNCNAME[0]}" "$ci ends the other parts when one fails"
+        return
+    fi
+    for bad in 0/3 4/3 3 a/b 1/3/3; do
+        rc=0
+        out="$(CHORUS_TEST_PART="$bad" CHORUS_GATE_LOG="$(mktemp -d)" bash tools/gate.sh changed 2>&1)" || rc=$?
+        if [ "$rc" -ne 2 ] || grep -q 'rc=' <<< "$out"; then
+            fail "${FUNCNAME[0]}" "tools/gate.sh took CHORUS_TEST_PART=$bad (exit $rc): $out"
+            return
+        fi
+    done
+    pass "${FUNCNAME[0]}"
+}
+
 test_gate_quick_keeps_ci_base
 test_gate_full_is_gate
 test_workflows_call_standard_targets
@@ -217,6 +246,7 @@ test_bare_make_builds_nothing
 test_changed_maps_step_scripts
 test_gate_runs_every_mapped_step
 test_full_gate_label_runs_full_gate
+test_ci_parts_cover_every_slice
 
 if [ "$fails" -ne 0 ]; then
     echo "gate targets: $fails failed" >&2
