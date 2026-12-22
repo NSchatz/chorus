@@ -8,6 +8,12 @@ name: nightly
 # firmware images, the emulator runs, the images and packages) run. A red night
 # gets a fix-forward task. The repository is public, so these runs cost no
 # minutes.
+#
+# It runs as parallel jobs, the parts of tools/gate.sh's FULL_STEPS: `checks`
+# first, then the others at once, then `verdict`. A pull request labelled
+# full-gate runs the same jobs from ci.yml; tools/gate-targets-test.sh holds the
+# two alike. tools/full-gate-green.sh reads the job names and the `make
+# gate-full` and `Emulator soak` step names.
 on:
   schedule:
     - cron: '41 7 * * *'
@@ -33,15 +39,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  gate:
-    name: make gate-full (nightly)
+  # The cheap steps: the conventions checks, fmt and clippy.
+  checks:
+    name: 'make gate-full: checks'
+    if: inputs.soak_step == ''
     runs-on: ubuntu-24.04
-    # The build-parallelism variables are on the gate step, not here:
-    # rust-cache folds CARGO_* and CMAKE_* into its key, and ci.yml restores
-    # this cache under the same key.
-    env:
-      IDF_PY_BUILD_JOBS: "2"
-      CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
     steps:
       # Full history: the conventions checks read it (a report's build commit,
       # the PR that added a decision record, every commit message since the
@@ -61,74 +63,21 @@ jobs:
         with:
           version: 2026.7.5
 
-      # The web app's toolchain is the two pins the step above installed
-      # (mise.toml: core:node, aqua:pnpm/pnpm): the runner's own node must
-      # not be the one on PATH. tools/web.sh refuses any other version again
-      # when the gate runs it.
-      - name: Node and pnpm
-        run: |
-          pin() { sed -n "s|^\"$1\" = \"\(.*\)\"\$|\1|p" mise.toml; }
-          echo "node $(node --version), pnpm $(pnpm --version)"
-          test "$(node --version)" = "v$(pin core:node)"
-          test "$(pnpm --version)" = "$(pin aqua:pnpm/pnpm)"
-
-      # The gate's one browser test (step web-smoke) runs the Chromium build
-      # that the pinned @playwright/test names: web/package.json fixes the
-      # version, web/pnpm-lock.yaml its digest, and that version's own list
-      # fixes the build. tools/web.sh installs the locked packages and then
-      # downloads that build alone (the headless shell); --with-deps has
-      # Playwright install the shared libraries and fonts it needs with apt.
-      # The gate step downloads nothing and fails when the build is absent.
-      - name: Chromium for the browser smoke test
-        run: bash tools/web.sh smoke-install --with-deps
-
       # rust-toolchain.toml names the exact toolchain; rustup installs it on
       # first use.
       - name: Toolchain
-        run: |
-          rustup show active-toolchain
-          sudo apt-get update && sudo apt-get install -y ccache
+        run: rustup show active-toolchain
 
-      # The Rust build cache the changed-only gate on pull requests starts from
-      # (ci.yml restores it under the same shared key). Swatinem/rust-cache
-      # v2.9.2, https://github.com/Swatinem/rust-cache/releases/tag/v2.9.2
-      # (read 2026-10-06). Saved from main only.
+      # Restored only; the app part of nightly.yml saves it.
+      # Swatinem/rust-cache v2.9.2,
+      # https://github.com/Swatinem/rust-cache/releases/tag/v2.9.2 (read
+      # 2026-10-06).
       - name: Rust build cache
         # Swatinem/rust-cache v2.9.2
         uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7
         with:
           shared-key: chorus-gate
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # The version and commit are firmware/config/endpoint.conf's pin; the gate
-      # refuses any other.
-      - name: ESP-IDF
-        run: |
-          git clone --branch v6.1 --depth 1 --recursive --shallow-submodules \
-            https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
-          git -C "$HOME/esp-idf" rev-parse HEAD
-          "$HOME/esp-idf/install.sh" esp32s3
-          # cmake and ninja are installed on request in v6.1 (ADR 0042).
-          (cd "$HOME/esp-idf" && python3 tools/idf_tools.py install cmake ninja)
-          printf '. %s/export.sh\n' "$HOME/esp-idf" > "$HOME/idf-env.sh"
-          echo "CHORUS_IDF_ENV=$HOME/idf-env.sh" >> "$GITHUB_ENV"
-
-      # The endpoint's host build compiles its crypto library (TF-PSA-Crypto)
-      # from the ESP-IDF v6.1 tree cloned above, pinned by commit in
-      # firmware/Makefile, which refuses any other.
-      - name: ESP-IDF v6.1 crypto sources
-        run: echo "CHORUS_IDF_V61_DIR=$HOME/esp-idf" >> "$GITHUB_ENV"
-
-      # The emulator the gate boots the endpoint image on (goal 14): the pinned
-      # release and its pinned libraries, each checked against its sha256
-      # (tools/qemu/pins.conf, tools/qemu/libs.explicit.txt), rootless.
-      - name: Emulator
-        run: |
-          echo "CHORUS_QEMU_HOME=$HOME/chorus-qemu" >> "$GITHUB_ENV"
-          echo "CHORUS_QEMU_LIBS=$HOME/chorus-qemu-libs" >> "$GITHUB_ENV"
-          export CHORUS_QEMU_HOME="$HOME/chorus-qemu"
-          export CHORUS_QEMU_LIBS="$HOME/chorus-qemu-libs"
-          bash tools/qemu-env.sh install
+          save-if: false
 
       # The identity step's private term list comes from the repository
       # secret CHORUS_IDENTITY_TERMS_LIST, written to the runner's temp
@@ -163,14 +112,275 @@ jobs:
           echo "identity term list: $n term(s) from the repository secret"
 
       - name: make gate-full
-        if: inputs.soak_step == ''
         env:
+          CHORUS_GATE_PART: checks
+          CARGO_BUILD_JOBS: "2"
+        run: make gate-full
+
+      - name: Gate logs
+        if: always()
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-logs-checks
+          overwrite: true
+          # The emulator runs keep their consoles, the server's log and the
+          # emulator's own output in a directory each.
+          path: |
+            target/gate/summary.txt
+            target/gate/*.log
+            target/gate/qemu-boot/*.log
+            target/gate/qemu-boot/*.emulator
+            target/gate/ota-qemu/*.log
+            target/gate/ota-qemu/*.emulator
+          retention-days: 7
+
+  # The rest of the full gate, a runner each (tools/gate.sh, FULL_STEPS: which
+  # steps a part has and what they need). None starts when a cheap step failed,
+  # and each runs to its end, so a red run names every broken step.
+  parts:
+    name: 'make gate-full: ${{ matrix.part }}'
+    needs: checks
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app, test, determinism, firmware, emulator]
+    env:
+      IDF_PY_BUILD_JOBS: "2"
+      CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0
+
+      - name: Pinned tools
+        uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5  # v5.0.0
+        with:
+          version: 2026.7.5
+
+      # The web app's toolchain is the two pins the step above installed
+      # (mise.toml: core:node, aqua:pnpm/pnpm): the runner's own node must
+      # not be the one on PATH. tools/web.sh refuses any other version again
+      # when the gate runs it.
+      - name: Node and pnpm
+        if: matrix.part == 'app'
+        run: |
+          pin() { sed -n "s|^\"$1\" = \"\(.*\)\"\$|\1|p" mise.toml; }
+          echo "node $(node --version), pnpm $(pnpm --version)"
+          test "$(node --version)" = "v$(pin core:node)"
+          test "$(pnpm --version)" = "$(pin aqua:pnpm/pnpm)"
+
+      # The gate's one browser test (step web-smoke) runs the Chromium build
+      # that the pinned @playwright/test names: web/package.json fixes the
+      # version, web/pnpm-lock.yaml its digest, and that version's own list
+      # fixes the build. tools/web.sh installs the locked packages and then
+      # downloads that build alone (the headless shell); --with-deps has
+      # Playwright install the shared libraries and fonts it needs with apt.
+      # The gate step downloads nothing and fails when the build is absent.
+      - name: Chromium for the browser smoke test
+        if: matrix.part == 'app'
+        run: bash tools/web.sh smoke-install --with-deps
+
+      # alsa-null and the endpoint packages' probe load libasound.so.2 when
+      # they run. Without it they print SKIPPED under CI, which the full gate
+      # takes as red.
+      - name: ALSA library
+        if: matrix.part == 'app' || matrix.part == 'determinism'
+        run: |
+          sudo apt-get update && sudo apt-get install -y libasound2t64
+          ldconfig -p | grep 'libasound\.so\.2 '
+
+      # rust-toolchain.toml names the exact toolchain; rustup installs it on
+      # first use.
+      - name: Toolchain
+        run: rustup show active-toolchain
+
+      # The Rust build cache every gate run starts from (ci.yml restores it
+      # under the same shared key). One job saves it, from main only: the app
+      # part, which builds the whole workspace, the images and the packages.
+      # Swatinem/rust-cache v2.9.2,
+      # https://github.com/Swatinem/rust-cache/releases/tag/v2.9.2 (read
+      # 2026-10-06).
+      - name: Rust build cache
+        id: rust-cache
+        if: matrix.part != 'firmware'
+        # Swatinem/rust-cache v2.9.2
+        uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7
+        with:
+          shared-key: chorus-gate
+          save-if: >-
+            ${{ github.ref == 'refs/heads/main' && matrix.part == 'app' }}
+
+      # The endpoint's host build compiles its crypto library (TF-PSA-Crypto)
+      # from the ESP-IDF v6.1 tree, pinned by commit in firmware/Makefile,
+      # which refuses any other: the workspace tests and firmware-check. The
+      # source of that one submodule; no toolchain.
+      - name: ESP-IDF v6.1 crypto sources
+        if: matrix.part == 'app' || matrix.part == 'test'
+        run: |
+          git clone --branch v6.1 --depth 1 --filter=blob:none --sparse \
+            https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          git -C "$HOME/esp-idf" submodule update --init --recursive \
+            --depth 1 components/mbedtls/mbedtls
+          echo "CHORUS_IDF_V61_DIR=$HOME/esp-idf" >> "$GITHUB_ENV"
+
+      # The version and commit are firmware/config/endpoint.conf's pin; the gate
+      # refuses any other. ccache is for the image builds.
+      - name: ESP-IDF
+        if: matrix.part == 'firmware' || matrix.part == 'emulator'
+        run: |
+          sudo apt-get update && sudo apt-get install -y ccache
+          git clone --branch v6.1 --depth 1 --recursive --shallow-submodules \
+            https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          git -C "$HOME/esp-idf" rev-parse HEAD
+          "$HOME/esp-idf/install.sh" esp32s3
+          # cmake and ninja are installed on request in v6.1 (ADR 0042).
+          (cd "$HOME/esp-idf" && python3 tools/idf_tools.py install cmake ninja)
+          printf '. %s/export.sh\n' "$HOME/esp-idf" > "$HOME/idf-env.sh"
+          echo "CHORUS_IDF_ENV=$HOME/idf-env.sh" >> "$GITHUB_ENV"
+
+      # The emulator the gate boots the endpoint image on (goal 14): the pinned
+      # release and its pinned libraries, each checked against its sha256
+      # (tools/qemu/pins.conf, tools/qemu/libs.explicit.txt), rootless.
+      - name: Emulator
+        if: matrix.part == 'emulator'
+        run: |
+          echo "CHORUS_QEMU_HOME=$HOME/chorus-qemu" >> "$GITHUB_ENV"
+          echo "CHORUS_QEMU_LIBS=$HOME/chorus-qemu-libs" >> "$GITHUB_ENV"
+          export CHORUS_QEMU_HOME="$HOME/chorus-qemu"
+          export CHORUS_QEMU_LIBS="$HOME/chorus-qemu-libs"
+          bash tools/qemu-env.sh install
+
+      # The build-parallelism variables are here, not on the job: rust-cache
+      # folds CARGO_* and CMAKE_* into its key, which every job shares.
+      - name: make gate-full
+        env:
+          CHORUS_GATE_PART: ${{ matrix.part }}
           CARGO_BUILD_JOBS: "2"
           CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: make gate-full
 
+      # clippy runs in the checks job, so its half of the dependencies is not
+      # in this job's build. Only when a new cache is about to be saved: a
+      # pull request's clippy starts from it.
+      - name: clippy's dependencies for a new cache
+        if: >-
+          matrix.part == 'app' && github.ref == 'refs/heads/main'
+          && steps.rust-cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_BUILD_JOBS: "2"
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Always: the verdict job reads each part's summary and image logs, and
+      # a red run must explain itself (the job log shows only a failing
+      # step's last 15 lines). check-identity.sh never writes a term into
+      # them. A re-run of a failed part replaces its own.
+      - name: Gate logs
+        if: always()
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-logs-${{ matrix.part }}
+          overwrite: true
+          # The emulator runs keep their consoles, the server's log and the
+          # emulator's own output in a directory each.
+          path: |
+            target/gate/summary.txt
+            target/gate/*.log
+            target/gate/qemu-boot/*.log
+            target/gate/qemu-boot/*.emulator
+            target/gate/ota-qemu/*.log
+            target/gate/ota-qemu/*.emulator
+          retention-days: 7
+
+  # Red unless every part succeeded, and unless their logs show each step of the
+  # full gate run once and passed.
+  verdict:
+    name: 'make gate-full: verdict'
+    needs: [checks, parts]
+    if: always() && inputs.soak_step == ''
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - name: The parts' logs
+        # actions/download-artifact v4.3.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: gate-logs-*
+          path: target/gate-parts
+
+      - name: make gate-full
+        if: always()
+        env:
+          CHORUS_GATE_PART: verdict
+        run: make gate-full
+
+      - name: Every part succeeded
+        if: always()
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          PARTS: ${{ needs.parts.result }}
+        run: |
+          echo "checks: $CHECKS; the other parts: $PARTS"
+          test "$CHECKS $PARTS" = "success success"
+
+  # By hand only (soak_step): no part of the gate runs beside it.
+  soak:
+    name: Emulator soak
+    if: inputs.soak_step != ''
+    runs-on: ubuntu-24.04
+    env:
+      IDF_PY_BUILD_JOBS: "2"
+      CHORUS_CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0
+
+      - name: Pinned tools
+        uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5  # v5.0.0
+        with:
+          version: 2026.7.5
+
+      - name: Toolchain
+        run: rustup show active-toolchain
+
+      - name: Rust build cache
+        # Swatinem/rust-cache v2.9.2
+        uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7
+        with:
+          shared-key: chorus-gate
+          save-if: false
+
+      - name: ESP-IDF
+        run: |
+          sudo apt-get update && sudo apt-get install -y ccache
+          git clone --branch v6.1 --depth 1 --recursive --shallow-submodules \
+            https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          git -C "$HOME/esp-idf" rev-parse HEAD
+          "$HOME/esp-idf/install.sh" esp32s3
+          # cmake and ninja are installed on request in v6.1 (ADR 0042).
+          (cd "$HOME/esp-idf" && python3 tools/idf_tools.py install cmake ninja)
+          printf '. %s/export.sh\n' "$HOME/esp-idf" > "$HOME/idf-env.sh"
+          echo "CHORUS_IDF_ENV=$HOME/idf-env.sh" >> "$GITHUB_ENV"
+
+      - name: ESP-IDF v6.1 crypto sources
+        run: echo "CHORUS_IDF_V61_DIR=$HOME/esp-idf" >> "$GITHUB_ENV"
+
+      - name: Emulator
+        run: |
+          echo "CHORUS_QEMU_HOME=$HOME/chorus-qemu" >> "$GITHUB_ENV"
+          echo "CHORUS_QEMU_LIBS=$HOME/chorus-qemu-libs" >> "$GITHUB_ENV"
+          export CHORUS_QEMU_HOME="$HOME/chorus-qemu"
+          export CHORUS_QEMU_LIBS="$HOME/chorus-qemu-libs"
+          bash tools/qemu-env.sh install
+
       - name: Emulator soak
-        if: inputs.soak_step != ''
         env:
           CARGO_BUILD_JOBS: "2"
           CMAKE_BUILD_PARALLEL_LEVEL: "2"
@@ -178,10 +388,7 @@ jobs:
           SOAK_RUNS: ${{ inputs.soak_runs }}
         run: bash tools/qemu-soak.sh "$SOAK_STEP" "$SOAK_RUNS"
 
-      # Nothing gates on a developer's machine, so a red run must explain
-      # itself: each step's whole log (the job log shows only its last 15
-      # lines). check-identity.sh never writes a term into them.
-      - name: Gate logs
+      - name: Soak logs
         # A soak that hits the job's time limit is cancelled, not failed.
         if: failure() || cancelled()
         # actions/upload-artifact v4.6.2

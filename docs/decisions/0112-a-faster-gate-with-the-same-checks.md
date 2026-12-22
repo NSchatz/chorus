@@ -171,11 +171,55 @@ in exactly one.
   failing test in each part.
 - Only a change that selects `chorus-server` is split. For any other, and on a pull request
   labelled `full-gate`, parts 2 and 3 run no test. The nightly full gate is not split.
+  (The next note splits the full gate, another way.)
 - Whether parts 2 and 3 are needed at all is asked of `tools/changed.sh --rust`, the mapping the
   gate itself uses. The first version matched paths in `ci.yml`, and review found it missed
   `deploy/endpoint/client.conf`: part 1 would have run its slice and nobody the other two.
 - The run prints each part's test count (`gate: tests: Summary`). `tools/gate-targets-test.sh`,
   which the nightly runs in `make verify`, holds the parts to 1 to N.
+
+## Note, 2026-12-21: the full gate runs as parallel jobs
+
+`make gate-full` was one serial job of 40 to 50 minutes, and a pull request labelled `full-gate`
+held the merge queue for all of it. `nightly.yml` and a labelled pull request's `ci.yml` now run it
+as seven jobs. `make gate-full` with nothing set still runs everything in one run, in the same order.
+
+- **One list.** `FULL_STEPS` in `tools/gate.sh` names each step, its one part and the steps it needs
+  before it; one run and every part read it. `tools/gate.sh` refuses, in every mode, a step in no
+  part, in two, without code, or without what it needs before it in its part.
+- **A part is one runner, and its steps still run one after another**, so nothing graded on time
+  shares a host with anything it did not before. The tests stay whole, in a part of their own: they
+  fit, and a slice would only add a job. The determinism claim (0020) is made as it was:
+  the same script, the committed 100 repetitions, on one build, on two CPUs, alone on its host.
+- **The cheap steps are the first part, `checks`, and the others start only when it passed.** That
+  keeps decision 7: a failed lint is red in about 2 minutes. It costs every green run those
+  minutes; starting everything at once was the alternative.
+- **The last part, `verdict`, needs all the others.** It runs whatever became of them, is red unless
+  each succeeded, holds their logs to the list (each step once, passed), and runs
+  `firmware-profiles`, which needs the image logs of two parts.
+- **A skipped step is red.** `alsa-null` and the endpoint packages' probe print SKIPPED and exit 0
+  under CI without `libasound.so.2`, which the one job had only because Chromium's packages
+  brought it. Their parts install it, and in the full gate a SKIPPED from either now fails.
+- **The build cache** is still saved by one job on main, `app`, which builds the workspace, the
+  images and the packages. When it is about to save a new one it also runs clippy once, whose
+  half of the dependencies is otherwise built only in `checks`.
+
+Measured: the step times are one serial nightly's, of 2026-12-21, 2,650 s in all. The job times,
+setup included, are the first run of the parts, 50976098140 of 2026-12-22: green, 1,989 tests, and
+13 min 54 s from the start of the first job to the end of the last.
+
+| Part | Steps | Steps' time in one run | Job |
+|---|---|---|---|
+| `checks` | the conventions checks, `fmt`, `clippy` | 81 s | 110 s |
+| `app` | the Home Assistant and web steps, `build`, `firmware-check`, the images, `endpoint-packages` | 640 s | 694 s |
+| `test` | `test` | 433 s | 526 s |
+| `determinism` | `determinism`, `verify`, `alsa-null` | 510 s | 583 s |
+| `firmware` | the five board images | 507 s | 583 s |
+| `emulator` | the emulator's image, `qemu-boot`, `ota-qemu` | 479 s | 568 s |
+| `verdict` | `firmware-profiles` | 0 s | 24 s |
+
+One run is one sample: a nightly's times vary by some minutes. `tools/gate-targets-test.sh` runs
+every part and one run on stubs of their tools and compares the commands.
 
 ## Shortening the wall-clock chain (2026-12-21)
 

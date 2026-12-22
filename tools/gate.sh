@@ -20,7 +20,9 @@
 # The gate takes no lock: CI runs it (docs/decisions/0140-ci-is-the-gate.md), and a development
 # host runs one crate's focused test or one conventions check instead.
 #
-#   make gate             # everything
+#   make gate             # everything, in one run (`make gate-full` is the same)
+#   bash tools/gate.sh steps   # the full gate's steps, each with its part and the steps it needs
+#   bash tools/gate.sh parts   # the parts CI runs the full gate in
 #   make gate-fast        # the conventions checks only, for docs-only changes
 #   make gate-changed     # a pull request's gate: the conventions checks, then only the
 #                         # crates, trees, tests and steps the change touches (tools/changed.sh),
@@ -67,6 +69,11 @@
 #                             chorus-server, part K runs the K-th of N slices of the tests, and
 #                             part 1 every other step too; when it does not, part 1 runs
 #                             everything and the others nothing. Unset: everything, in one run
+#   CHORUS_GATE_PART          the full gate only: the one part (FULL_STEPS, below) this run is, as
+#                             nightly.yml and a pull request labelled full-gate run it, a job and
+#                             a runner each. Unset: every step, in one run
+#   CHORUS_GATE_PARTS_LOG     where the verdict part finds the other parts' logs, a directory
+#                             gate-logs-<part> each (default target/gate-parts)
 #   CHORUS_FIRMWARE_JOBS      make's job count for the firmware host build (default 8)
 
 # Every step function is invoked by name through step(), which shellcheck
@@ -87,6 +94,80 @@ ROOT="$(pwd)"
 
 MODE="${1:-full}"
 
+# The full gate's steps, in the order one run runs them: the step, the part it belongs to, and the
+# steps it needs before it. Each is a case of script_step, below, which runs it by name.
+#
+# A part is one CI job on a runner of its own, and its steps still run one after another, so
+# nothing whose verdict depends on timing (the wall-clock tests, determinism, alsa-null, the
+# firmware's session checks, the emulator) shares a host with anything it did not share one with
+# before. `checks` is the cheap steps: the other parts start only when it passed, as one run stops
+# after them. `verdict` runs last, on the other parts' logs, and holds them to this list.
+#
+# A step that needs the workspace built and is not here with `build` before it builds it itself
+# (build_once in tools/lib.sh; cargo does for the tests). check_full_steps refuses a list that is
+# not whole, in every mode, so the shortest gate finds it.
+CHEAP_PART=checks
+VERDICT_PART=verdict
+FULL_STEPS='
+conventions               checks       -
+fmt                       checks       -
+clippy                    checks       -
+ha-test                   app          -
+ha-hassfest               app          -
+web-test                  app          -
+web-build                 app          -
+build                     app          -
+ha-live                   app          build
+web-live                  app          build
+web-smoke                 app          build
+test                      test         -
+determinism               determinism  -
+firmware-check            app          -
+verify                    determinism  -
+alsa-null                 determinism  -
+firmware-esp32s3-wired    firmware     -
+firmware-esp32s3-wifi     firmware     -
+firmware-esp32s3-modules  firmware     -
+firmware-esp32s3-twoway   firmware     -
+firmware-esp32s3-sub      firmware     -
+firmware-esp32s3-qemu     emulator     -
+firmware-profiles         verdict      firmware-esp32s3-wired,firmware-esp32s3-wifi,firmware-esp32s3-modules,firmware-esp32s3-twoway,firmware-esp32s3-sub,firmware-esp32s3-qemu
+qemu-boot                 emulator     firmware-esp32s3-qemu
+ota-qemu                  emulator     firmware-esp32s3-qemu
+image                     app          -
+soloist-image             app          -
+soloist-lists             app          image,soloist-image
+endpoint-packages         app          -
+'
+full_steps() { awk 'NF' <<< "$FULL_STEPS"; }
+# The parts, in the order they first appear, the verdict last.
+full_parts() {
+    full_steps | awk -v v="$VERDICT_PART" '$2 != v && !seen[$2]++ { print $2 } END { print v }'
+}
+# Every step is in the list once, in one part, after the steps it needs and in their part (the
+# verdict's are in the parts before it), and the list and script_step's cases are the same set.
+check_full_steps() {
+    local cases bad
+    cases="$(declare -f script_step | sed -n 's/^ *\([a-z0-9][a-z0-9-]*\))$/\1/p')"
+    bad="$(full_steps | CASES="$cases" awk -v cheap="$CHEAP_PART" -v verdict="$VERDICT_PART" '
+        BEGIN { n = split(ENVIRON["CASES"], c, "\n"); for (i = 1; i <= n; i++) runs[c[i]] = 1 }
+        NF != 3 { print "\"" $0 "\" is not a step, one part and its needs"; next }
+        $2 !~ /^[a-z][a-z0-9]*$/ { print $1 " is in no part (" $2 ")"; next }
+        $1 in part { print $1 " is listed twice (" part[$1] ", " $2 ")"; next }
+        !($1 in runs) { print $1 " is no case of script_step" }
+        $2 == cheap && other { print $1 " is a cheap step listed after " other }
+        $2 != cheap { other = $1 }
+        { part[$1] = $2; m = $3 == "-" ? 0 : split($3, need, ",")
+          for (i = 1; i <= m; i++) {
+              if (!(need[i] in part)) print $1 " needs " need[i] ", which is not listed before it"
+              else if (part[need[i]] != $2 && $2 != verdict) print $1 " needs " need[i] ", which is in another part (" part[need[i]] ")"
+          } }
+        END { for (r in runs) if (!(r in part)) print r " is a case of script_step and in no part" }')"
+    [ -z "$bad" ] && return 0
+    printf '%s\n' "$bad" | sort | sed 's/^/gate: the full gate step list: /' >&2
+    return 1
+}
+
 # Every cargo build in the gate, and every one its steps and tests start, is a
 # one-shot build: incremental compilation would write gigabytes of small cache
 # files (2.7 GB in 23,730 files in one goal worktree, measured 2026-10-03) for a
@@ -99,8 +180,10 @@ export CARGO_INCREMENTAL=0
 NEXTEST_VERSION="$(sed -n 's|^"aqua:nextest-rs/nextest/cargo-nextest" = "\(.*\)"$|\1|p' mise.toml)"
 
 LOG="${CHORUS_GATE_LOG:-${CARGO_TARGET_DIR:-$ROOT/target}/gate}"
-mkdir -p "$LOG"
-: > "$LOG/summary.txt"
+PARTS_LOG="${CHORUS_GATE_PARTS_LOG:-${CARGO_TARGET_DIR:-$ROOT/target}/gate-parts}"
+# Taken out of the environment: `verify` runs this script's own tests.
+GATE_PART="${CHORUS_GATE_PART:-}"
+unset CHORUS_GATE_PART
 FAILED=()
 T0=$(date +%s.%N)
 
@@ -240,18 +323,29 @@ firmware_ota_qemu() {
         bash tools/ota-qemu-run.sh
 }
 
+# What an image is, from its own build log, into the summary: the target, the board and its ASSUMED
+# status with the Needs item, the link, and the safety scan's verdict for that target.
+image_summary() {
+    sed -n -e 's/^  board: *\(.*\)/  board \1/p' -e 's/^  needs item: *\(.*\)/  needs item \1/p' \
+        -e 's/^chorus: image built: \(.*\)/  built: \1/p' \
+        -e 's/^\(safety scan: .*\)/  \1/p' "$LOG/$1.log" |
+        sed "s/^/gate: $1 /" | tee -a "$LOG/summary.txt"
+}
+
 # The profiles the image steps built and scanned in THIS run (each step's log
 # ends with `firmware image: target esp32s3, board profile <p>` and carries the
 # guard's `safety scan: <p>: ... pass` line) against firmware/boards/*.conf.
 # Fails naming the profile when one was not built, did not pass its scan, or
 # was built without being a committed profile.
+# In the verdict part the steps ran in other jobs, so their logs are in those parts' directories.
 profiles_all_built() {
-    local committed built scanned p rc=0
+    local committed built scanned p rc=0 logs=("$LOG"/firmware-esp32s3-*.log)
+    [ "$GATE_PART" != "$VERDICT_PART" ] || logs=("$PARTS_LOG"/gate-logs-*/firmware-esp32s3-*.log)
     committed="$(for p in firmware/boards/*.conf; do p="${p##*/}"; echo "${p%.conf}"; done | sort)"
     built="$(sed -n 's/^firmware image: target esp32s3, board profile \(.*\)$/\1/p' \
-        "$LOG"/firmware-esp32s3-*.log 2>/dev/null | sort -u)"
+        "${logs[@]}" 2>/dev/null | sort -u)"
     scanned="$(sed -n 's/^safety scan: \([^:]*\): no eFuse write, no Secure Boot, no Flash Encryption, no anti-rollback: pass$/\1/p' \
-        "$LOG"/firmware-esp32s3-*.log 2>/dev/null | sort -u)"
+        "${logs[@]}" 2>/dev/null | sort -u)"
     for p in $committed; do
         if ! printf '%s\n' "$built" | grep -qx -- "$p"; then
             echo "FAIL board-profile-not-built :: firmware/boards/$p.conf has no image step in tools/gate.sh that built it in this run"
@@ -270,6 +364,52 @@ profiles_all_built() {
         fi
     done
     [ "$rc" -eq 0 ] && echo "pass firmware-profiles: the images built and scanned are exactly firmware/boards/*.conf: $(echo "$committed" | tr '\n' ' ')"
+    return "$rc"
+}
+
+# The verdict part's own check: every other part left its log, ended in PASS, and between them they
+# ran each step of the list once (`conventions` is its scripts, a step each) and nothing else.
+parts_ran_every_step() {
+    local p f rc=0 want ran twice
+    for p in $(full_parts); do
+        [ "$p" != "$VERDICT_PART" ] || continue
+        f="$PARTS_LOG/gate-logs-$p/summary.txt"
+        if [ ! -f "$f" ]; then
+            echo "FAIL: part $p left no summary; it did not run, or not to its end"
+            rc=1
+        elif ! grep -q '^gate: PASS, ' "$f"; then
+            echo "FAIL: part $p did not pass: $(tail -n 1 "$f")"
+            rc=1
+        fi
+    done
+    want="$({
+        full_steps | awk -v v="$VERDICT_PART" '$2 != v && $1 != "conventions" { print $1 }'
+        for f in tools/conventions/check-*.sh; do f="${f##*/check-}"; echo "${f%.sh}"; done
+    } | sort)"
+    ran="$(sed -n 's/^gate: \([a-z0-9-]*\) *rc=0 .*/\1/p' "$PARTS_LOG"/gate-logs-*/summary.txt 2> /dev/null | sort)"
+    twice="$(uniq -d <<< "$ran")"
+    [ -z "$twice" ] || { echo "FAIL: passed in more than one part: $(paste -sd' ' - <<< "$twice")"; rc=1; }
+    if [ "$(uniq <<< "$ran")" != "$want" ]; then
+        diff <(echo "$want") <(uniq <<< "$ran") |
+            sed -n -e 's/^< /FAIL: did not pass in any part: /p' -e 's/^> /FAIL: not a step of the full gate: /p'
+        rc=1
+    fi
+    [ "$rc" -eq 0 ] && echo "every part passed; between them they ran each of the $(wc -l <<< "$want") steps once"
+    return "$rc"
+}
+
+# A script that finds no libasound.so.2 under CI prints SKIPPED and exits 0. In the full gate it
+# runs or it is red: a part's runner has the library only because its job installs it.
+unskipped() {
+    local out rc=0
+    out="$(mktemp "${TMPDIR:-/tmp}/chorus-gate-unskipped.XXXXXX")"
+    "$@" > "$out" 2>&1 || rc=$?
+    cat "$out"
+    if [ "$rc" -eq 0 ] && [ "$MODE" = full ] && grep -q '^ *SKIPPED:' "$out"; then
+        echo "FAIL: the step printed SKIPPED; in the full gate it runs or it is red"
+        rc=1
+    fi
+    rm -f "$out"
     return "$rc"
 }
 
@@ -361,16 +501,109 @@ web_build() {
     echo "web-build: web/dist is byte for byte what web/src builds"
 }
 
-# The full-gate steps a pull request also runs when their own scripts change (tools/changed.sh
-# prints them as `step <name>`; P15, docs/decisions/0276-a-pull-request-runs-the-steps-its-scripts-feed.md):
-# each run here, by name, the same in both modes, with its summary lines.
+# Every step of the full gate, by name (FULL_STEPS, above), with its summary lines. The other modes
+# run the ones they share through here too, so a step is the same in each: a pull request runs a
+# full-gate step when its own script changes (tools/changed.sh prints it as `step <name>`; P15,
+# docs/decisions/0276-a-pull-request-runs-the-steps-its-scripts-feed.md).
 script_step() {
     case "$1" in
+        conventions)
+            conventions
+            ;;
+        fmt)
+            step fmt cargo fmt --all --check
+            ;;
+        clippy)
+            step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
+            ;;
+        # The Home Assistant integration (goal 18): its lint, types and tests under the pinned
+        # harness, then Home Assistant's own hassfest over it from the pinned core checkout.
+        # Both are under a minute warm, so they come before the builds. (The conventions check
+        # of the same rule, check-ha-integration.sh, is step ha-integration.)
+        ha-test)
+            step ha-test ha_step ha-test
+            ha_summary ha-test
+            ;;
+        ha-hassfest)
+            step ha-hassfest ha_step ha-hassfest
+            ha_summary ha-hassfest
+            ;;
+        # The web app (web/): its unit tests under node with no browser, then its committed
+        # output rebuilt and held to the index. Seconds each, so before the builds.
+        web-test)
+            step web-test web_step web-test
+            ;;
+        web-build)
+            step web-build web_build
+            ;;
         build)
             step build cargo build --workspace --all-targets --locked
             ;;
+        # The integration against the chorus-server the build step just made, on loopback: join,
+        # unjoin, volume, group volume, sources and an announcement through Home Assistant's
+        # service calls (goal 18; tests/test_live_server.py).
+        ha-live)
+            step ha-live ha_live
+            ha_summary ha-live
+            ;;
+        # The app's live test (web/live/): its elements and state layer in node, with no browser,
+        # against the server just built: two rooms and a bonded set rendered, a volume change and
+        # a mute through them read back from /api/state, another client's change followed.
+        web-live)
+            step web-live web_live
+            ha_summary web-live
+            ;;
+        # The one browser test (web/smoke/): headless Chromium loads the app from the server
+        # just built, through a fake login. About 5 s.
+        web-smoke)
+            step web-smoke web_smoke
+            ha_summary web-smoke
+            ;;
+        test)
+            step test workspace_tests
+            ;;
+        determinism)
+            step determinism make --no-print-directory verify-control-determinism
+            ;;
+        firmware-check)
+            step firmware-check env CHORUS_OUTAGE_SECONDS="${CHORUS_GATE_OUTAGE_SECONDS:-30}" \
+                make --no-print-directory BUILD_RUNNER= RELEASE_RUNNER= firmware-check
+            ;;
+        verify)
+            step verify make --no-print-directory verify
+            ;;
+        alsa-null)
+            step alsa-null unskipped make --no-print-directory verify-alsa-null
+            ;;
+        firmware-esp32s3-wired)
+            step firmware-esp32s3-wired firmware_idf brick-s3-wired
+            image_summary firmware-esp32s3-wired
+            ;;
+        firmware-esp32s3-wifi)
+            step firmware-esp32s3-wifi firmware_idf compact-s3-wifi
+            image_summary firmware-esp32s3-wifi
+            ;;
+        firmware-esp32s3-modules)
+            step firmware-esp32s3-modules firmware_idf devkitc-s3-louderhat-wired
+            image_summary firmware-esp32s3-modules
+            ;;
+        firmware-esp32s3-twoway)
+            step firmware-esp32s3-twoway firmware_idf devkitc-s3-louderhat-twoway
+            image_summary firmware-esp32s3-twoway
+            ;;
+        firmware-esp32s3-sub)
+            step firmware-esp32s3-sub firmware_idf devkitc-s3-pcm5102-sub
+            image_summary firmware-esp32s3-sub
+            ;;
         firmware-esp32s3-qemu)
             step firmware-esp32s3-qemu firmware_idf qemu-s3-openeth
+            image_summary firmware-esp32s3-qemu
+            ;;
+        # Every board profile is built and scanned (goal 14): a profile added to
+        # firmware/boards without an image step here would ship unbuilt and
+        # unguarded, so the two sets are held to each other.
+        firmware-profiles)
+            step firmware-profiles profiles_all_built
             ;;
         # The emulator's image, booted against a real server: adopted, and the same
         # speaker after a reboot. The run prints its own wall-clock.
@@ -400,16 +633,29 @@ script_step() {
         # Both architectures: the two cross builds and their checks take about 45 s
         # cold and 9 s warm here (measured 2026-09-30), inside the gate's budget.
         endpoint-packages)
-            step endpoint-packages make --no-print-directory endpoint-packages
+            step endpoint-packages unskipped make --no-print-directory endpoint-packages
             ;;
         *)
-            echo "gate: tools/changed.sh named step $1, which tools/gate.sh does not have" | tee -a "$LOG/summary.txt"
+            echo "gate: step $1 was asked for, which tools/gate.sh does not have" | tee -a "$LOG/summary.txt"
             FAILED+=("$1")
             ;;
     esac
 }
 
-echo "gate: $MODE, $(git rev-parse --short HEAD 2>/dev/null), $(cargo --version), IDF_PY_BUILD_JOBS=${IDF_PY_BUILD_JOBS:-2}" | tee -a "$LOG/summary.txt"
+check_full_steps || exit 2
+case "$MODE" in
+    steps) full_steps; exit 0 ;;
+    parts) full_parts; exit 0 ;;
+esac
+# The full gate's part this run is (CHORUS_GATE_PART, above); empty is all of it.
+if [ -n "$GATE_PART" ] && { [ "$MODE" != full ] || ! full_parts | grep -qx -- "$GATE_PART"; }; then
+    echo "gate: CHORUS_GATE_PART is '$GATE_PART' in mode $MODE; it is one of: $(full_parts | paste -sd' ' -), in mode full only"
+    exit 2
+fi
+mkdir -p "$LOG"
+: > "$LOG/summary.txt"
+
+echo "gate: $MODE${GATE_PART:+ (part $GATE_PART)}, $(git rev-parse --short HEAD 2>/dev/null), $(cargo --version), IDF_PY_BUILD_JOBS=${IDF_PY_BUILD_JOBS:-2}" | tee -a "$LOG/summary.txt"
 
 # Which part of a split changed-only gate this is (CHORUS_TEST_PART, above); 1 when it is not split.
 PART=1
@@ -422,25 +668,16 @@ if [ -n "${CHORUS_TEST_PART:-}" ]; then
     PART="${BASH_REMATCH[1]}"
 fi
 
-[ "$PART" -gt 1 ] || conventions
+[ "$PART" -gt 1 ] || [ "$MODE" = full ] || conventions
 
 if [ "$MODE" = tier-fast ]; then
     # The steps of the full gate that check the Rust code itself, without the long runs (the
     # determinism, firmware, verify and image steps): cargo test builds what it tests, so the
     # separate build step is left to the full tier.
-    step fmt              cargo fmt --all --check
-    step clippy           cargo clippy --workspace --all-targets --locked -- -D warnings
+    script_step fmt
+    script_step clippy
     stop_if_cheap_steps_failed ha-test web-test web-build test
-    # The Home Assistant integration's own lint, types and tests (goal 18): under a minute,
-    # so before the workspace tests. (The conventions check of the same rule,
-    # check-ha-integration.sh, ran above as step ha-integration.)
-    step ha-test          ha_step ha-test
-    ha_summary ha-test
-    # The web app (web/): its unit tests under node with no browser, then its committed
-    # output rebuilt and held to the index. Seconds each.
-    step web-test         web_step web-test
-    step web-build        web_build
-    step test             workspace_tests
+    for s in ha-test web-test web-build test; do script_step "$s"; done
 fi
 
 if [ "$MODE" = changed ]; then
@@ -478,21 +715,19 @@ if [ "$MODE" = changed ]; then
         libs=() docpkgs=() steps=() plan=""
     fi
     if [ "${#crates[@]}" -gt 0 ] && [ "$PART" -eq 1 ]; then
-        step fmt          cargo fmt --all --check
+        script_step fmt
         step clippy       cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
     fi
     stop_if_cheap_steps_failed ha-test web-test web-build firmware-check test "${steps[@]}"
     if printf '%s\n' "$plan" | grep -qx ha; then
-        step ha-test      ha_step ha-test
-        ha_summary ha-test
+        script_step ha-test
     fi
     if printf '%s\n' "$plan" | grep -qx web; then
-        step web-test     web_step web-test
-        step web-build    web_build
+        script_step web-test
+        script_step web-build
     fi
     if printf '%s\n' "$plan" | grep -qx firmware; then
-        step firmware-check env CHORUS_OUTAGE_SECONDS="${CHORUS_GATE_OUTAGE_SECONDS:-30}" \
-                              make --no-print-directory BUILD_RUNNER= RELEASE_RUNNER= firmware-check
+        script_step firmware-check
     fi
     if [ "${#crates[@]}" -gt 0 ]; then
         changed_tests() {
@@ -524,67 +759,17 @@ if [ "$MODE" = changed ]; then
 fi
 
 if [ "$MODE" = full ]; then
-    step fmt             cargo fmt --all --check
-    step clippy           cargo clippy --workspace --all-targets --locked -- -D warnings
-    stop_if_cheap_steps_failed ha-test ha-hassfest web-test web-build build ha-live web-live web-smoke test determinism firmware-check verify alsa-null \
-        firmware-esp32s3-wired firmware-esp32s3-wifi firmware-esp32s3-modules firmware-esp32s3-twoway \
-        firmware-esp32s3-sub firmware-esp32s3-qemu \
-        firmware-profiles \
-        qemu-boot ota-qemu image soloist-image soloist-lists endpoint-packages
-    # The Home Assistant integration (goal 18): its lint, types and tests under the pinned
-    # harness, then Home Assistant's own hassfest over it from the pinned core checkout.
-    # Both are under a minute warm, so they come before the builds.
-    step ha-test          ha_step ha-test
-    ha_summary ha-test
-    step ha-hassfest      ha_step ha-hassfest
-    ha_summary ha-hassfest
-    # The web app (web/): its unit tests under node with no browser, then its committed
-    # output rebuilt and held to the index. Seconds each, so before the builds.
-    step web-test         web_step web-test
-    step web-build        web_build
-    script_step build
-    # The integration against the chorus-server the build step just made, on loopback: join,
-    # unjoin, volume, group volume, sources and an announcement through Home Assistant's
-    # service calls (goal 18; tests/test_live_server.py).
-    step ha-live          ha_live
-    ha_summary ha-live
-    # The app's live test (web/live/): its elements and state layer in node, with no browser,
-    # against the server just built: two rooms and a bonded set rendered, a volume change and
-    # a mute through them read back from /api/state, another client's change followed. About 2 s.
-    step web-live         web_live
-    ha_summary web-live
-    # The one browser test (web/smoke/): headless Chromium loads the app from the server
-    # just built, through a fake login. About 5 s.
-    step web-smoke        web_smoke
-    ha_summary web-smoke
-    step test             workspace_tests
-    step determinism      make --no-print-directory verify-control-determinism
-    step firmware-check   env CHORUS_OUTAGE_SECONDS="${CHORUS_GATE_OUTAGE_SECONDS:-30}" \
-                              make --no-print-directory BUILD_RUNNER= RELEASE_RUNNER= firmware-check
-    step verify           make --no-print-directory verify
-    step alsa-null        make --no-print-directory verify-alsa-null
-    step firmware-esp32s3-wired firmware_idf brick-s3-wired
-    step firmware-esp32s3-wifi  firmware_idf compact-s3-wifi
-    step firmware-esp32s3-modules firmware_idf devkitc-s3-louderhat-wired
-    step firmware-esp32s3-twoway  firmware_idf devkitc-s3-louderhat-twoway
-    step firmware-esp32s3-sub     firmware_idf devkitc-s3-pcm5102-sub
-    script_step firmware-esp32s3-qemu
-    # Every board profile is built and scanned (goal 14): a profile added to
-    # firmware/boards without an image step here would ship unbuilt and
-    # unguarded, so the two sets are held to each other.
-    step firmware-profiles profiles_all_built
-    # What each image is, from its own build log, into the summary: the
-    # target, the board and its ASSUMED status with the Needs item, the link,
-    # and the safety scan's verdict for that target.
-    for p in wired wifi modules twoway sub qemu; do
-        sed -n -e 's/^  board: *\(.*\)/  board \1/p' -e 's/^  needs item: *\(.*\)/  needs item \1/p' \
-            -e 's/^chorus: image built: \(.*\)/  built: \1/p' \
-            -e 's/^\(safety scan: .*\)/  \1/p' "$LOG/firmware-esp32s3-$p.log" |
-            sed "s/^/gate: firmware-esp32s3-$p /" | tee -a "$LOG/summary.txt"
-    done
-    for s in qemu-boot ota-qemu image soloist-image soloist-lists endpoint-packages; do
-        script_step "$s"
-    done
+    # The verdict part first holds the other parts' logs to the list; one run has no parts to hold.
+    [ "$GATE_PART" != "$VERDICT_PART" ] || step parts parts_ran_every_step
+    mapfile -t todo < <(full_steps | awk -v p="$GATE_PART" 'p == "" || $2 == p { print $1 }')
+    mapfile -t cheap < <(full_steps | awk -v p="$CHEAP_PART" '$2 == p { print $1 }')
+    # The cheap steps lead the list, so in a run that has them the stop comes once they are done.
+    if [ "${todo[0]}" = "${cheap[0]}" ]; then
+        for s in "${cheap[@]}"; do script_step "$s"; done
+        todo=("${todo[@]:${#cheap[@]}}")
+        [ "${#todo[@]}" -eq 0 ] || stop_if_cheap_steps_failed "${todo[@]}"
+    fi
+    for s in "${todo[@]}"; do script_step "$s"; done
 fi
 
 T1=$(date +%s.%N)

@@ -144,14 +144,18 @@ to v0.2.0 afterwards are held to the digest that decision 0241 records.
 
 A run of `nightly.yml`, scheduled or by hand, whose head commit is exactly the released commit.
 The newest such run decides, by when it last started (a re-run counts as its new result), and it
-must have succeeded with its `make gate-full` step run. Nothing else counts:
+must have succeeded, and so must each of its parts: a job `make gate-full: <part>`, with its
+`make gate-full` step run, for every part `bash tools/gate.sh parts` names, and no other. Nothing
+else counts:
 
 - a run of `ci.yml` on a push to `main` is the changed-only gate;
 - a pull request labelled `full-gate` runs the full gate on GitHub's test merge of the branch,
   which is not the commit the squash merge makes;
 - a green run on an earlier or a later commit says nothing certain about this one;
 - a `nightly.yml` run by hand with `soak_step` runs no gate, and is passed over once its soak passed or
-  failed; a run cancelled or lost midway is not, and refuses like any run that is not green.
+  failed; a run cancelled or lost midway is not, and refuses like any run that is not green;
+- a run from before the gate had parts (one job, `make gate-full (nightly)`) cannot show them and
+  refuses. A tag on a commit that old is judged by that commit's own copy of the script.
 
 `tools/full-gate-green.sh <sha>` answers it (`GH_REPO=NSchatz/chorus`, read-only, so it can be
 asked before tagging), and refuses by name when there is no run, one is in progress, the newest
