@@ -4,8 +4,9 @@
 //! `crates/hostctl/src/lib.rs` states the safety property in its own words:
 //! "Which threads are real-time is on the record. A report nobody can check is
 //! not a safety property, so the report is compared against
-//! `/proc/self/task`, which is the kernel's own answer." `crates/server/src/main.rs`
-//! runs `scheduling_report` ONCE, at startup.
+//! `/proc/self/task`, which is the kernel's own answer."
+//! `crates/server/src/startup/threads.rs` runs `scheduling_report` ONCE, at
+//! startup.
 //!
 //! Before this phase that described the whole process: the old accept-and-serve
 //! loop ran on the main thread and spawned nothing. The first cut of the fanout

@@ -126,7 +126,6 @@
 //! whole run: `crates/hostctl` grades the report against `/proc/self/task`,
 //! and a thread created after that comparison is a thread nobody checked.
 
-use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -135,49 +134,29 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use chorus_audio::{MonotonicTimeline, StreamFormat};
+use chorus_audio::MonotonicTimeline;
 use chorus_hostctl::ThreadRegistry;
 use chorus_schedule_runtime::Runtime;
 use chorus_server::clients::ClientPool;
 use chorus_server::conductor::{self, CivilClock, Clocks, Conductor, Schedule};
-use chorus_server::config::ServerConfig;
 use chorus_server::firmware::Firmware;
 use chorus_server::hostreport::{
-    decide_memory_lock, register_ordinary_thread, scheduling_report, take_contract_for_this_thread,
-    ContractRefused, RealTimeOutcome, SchedulingVerdict,
+    decide_memory_lock, register_ordinary_thread, take_contract_for_this_thread, ContractRefused,
+    RealTimeOutcome,
 };
 use chorus_server::serve::{serve_stream, ServeError, ServeParams, ServeReport};
 use chorus_server::session::{IdentitySource, SessionContext};
 use chorus_server::slots::{serve_slots, SlotCommand, SlotEvent};
-use chorus_server::source::{self, PcmSource};
+use chorus_server::source::PcmSource;
 use chorus_server::startup::bind::Bound;
 use chorus_server::startup::media::Media;
+use chorus_server::startup::relay::open_relay;
 use chorus_server::startup::settings::Settings;
-use chorus_server::startup::{
-    port_of, Refused, EXIT_CONFIG, EXIT_CONTRACT, EXIT_INCOMPLETE_INVENTORY, EXIT_SOURCE,
-    EXIT_TRANSPORT, EXIT_UNDECLARED_THREAD,
-};
-use chorus_server::stream::{next_listener, FanoutSink};
-use chorus_server::tvrelay::{RelaySetup, TvRelay};
-
-/// Every status line carries the contract phrases, so a run that is missing
-/// part of the contract says so every time it says anything.
-#[derive(Clone)]
-struct Status {
-    real_time: String,
-    memory: String,
-}
-
-impl Status {
-    fn say(&self, line: &str) {
-        println!("chorus-server: {} {} {}", line, self.real_time, self.memory);
-    }
-}
-
-fn report(what: &str, detail: &str) {
-    let mut err = std::io::stderr();
-    let _ = writeln!(err, "chorus-server: {}: {}", what, detail);
-}
+use chorus_server::startup::threads::grade_threads;
+use chorus_server::startup::{port_of, Refused, EXIT_CONTRACT, EXIT_TRANSPORT};
+use chorus_server::status::{report, Status};
+use chorus_server::stream::FanoutSink;
+use chorus_server::supervise::{serve_single_stream, serve_slot_shape, Supervised};
 
 /// Say why a startup phase refused, the explanation and then the `stopped`
 /// line if it has one, and give the code to exit with.
@@ -187,21 +166,6 @@ fn refuse(refused: &Refused) -> ExitCode {
         println!("{line}");
     }
     ExitCode::from(refused.code)
-}
-
-/// The TV relay's UDP address: the audio listener's address, on
-/// `--low-latency-port` or, by default, the audio port plus one (ASSUMED; an
-/// ephemeral audio port gives an ephemeral UDP port).
-fn udp_address(listen: &str, port: Option<u16>) -> Option<std::net::SocketAddr> {
-    use std::net::ToSocketAddrs;
-    let mut audio = listen.to_socket_addrs().ok()?.next()?;
-    let port = match (port, audio.port()) {
-        (Some(p), _) => p,
-        (None, 0) => 0,
-        (None, p) => p.checked_add(1)?,
-    };
-    audio.set_port(port);
-    Some(audio)
 }
 
 /// What `--help` prints. The exit codes above are the contract; this is only
@@ -642,63 +606,17 @@ fn main() -> ExitCode {
     // population. Without line-ins there is no TV to relay and neither
     // exists.
     let mut relay_threads = 0usize;
-    let tv_relay = match (&line_ins, &control) {
-        (Some(_), Some((_, state))) => {
-            if let Err(e) = config.check_low_latency() {
-                report("configuration refused", &e.to_string());
-                println!(
-                    "chorus-server: stopped reason=configuration-refused chunks_sent=0 played=0"
-                );
-                return ExitCode::from(EXIT_CONFIG);
-            }
-            let address = match udp_address(&config.listen, config.low_latency_port) {
-                Some(a) => a,
-                None => {
-                    report(
-                        "the low-latency socket could not be bound",
-                        &format!("{} names no address", config.listen),
-                    );
-                    println!("chorus-server: stopped reason=bind-failed chunks_sent=0 played=0");
-                    return ExitCode::from(EXIT_TRANSPORT);
-                }
-            };
-            let socket = match std::net::UdpSocket::bind(address) {
-                Ok(s) => s,
-                Err(e) => {
-                    report(
-                        "the low-latency socket could not be bound",
-                        &format!("{}: {}", address, e),
-                    );
-                    println!("chorus-server: stopped reason=bind-failed chunks_sent=0 played=0");
-                    return ExitCode::from(EXIT_TRANSPORT);
-                }
-            };
-            let relay = {
-                let router = Arc::clone(&router);
-                let wake = Arc::clone(state);
-                let say = status.clone();
-                TvRelay::new(RelaySetup {
-                    socket,
-                    plan: config.low_latency_plan(),
-                    shape: (format.sample_rate_hz, format.channels, format.sample_format),
-                    timeline,
-                    send: Box::new(move |id, m| router.push_message(id, m)),
-                    wake: Box::new(move || wake.wake_conductor()),
-                    say: Box::new(move |line| say.say(line)),
-                    key: Box::new(|| chorus_server::session::random_32().ok()),
-                    loss: config.udp_loss,
-                })
-            };
-            match relay {
-                Ok(r) => Some(Arc::new(r)),
-                Err(e) => {
-                    report("the low-latency relay could not start", &e.to_string());
-                    println!("chorus-server: stopped reason=bind-failed chunks_sent=0 played=0");
-                    return ExitCode::from(EXIT_TRANSPORT);
-                }
-            }
-        }
-        _ => None,
+    let tv_relay = match open_relay(
+        &config,
+        &format,
+        timeline,
+        line_ins.as_deref(),
+        control.as_ref().map(|(_, state)| state),
+        &router,
+        &status,
+    ) {
+        Ok(relay) => relay,
+        Err(refused) => return refuse(&refused),
     };
     if let Some(relay) = &tv_relay {
         relay_threads = 1;
@@ -1196,56 +1114,8 @@ fn main() -> ExitCode {
         + player_threads
         + soloist_threads
         + upnp_threads;
-    let mut up = 0usize;
-    while came_up.recv().is_ok() {
-        up += 1;
-    }
-    if up != expected {
-        report(
-            "the thread inventory could not be completed",
-            &format!(
-                "{} of {} threads reported themselves before the scheduling report was taken, so \
-                 this run cannot say whether a thread is real-time without having been reported, \
-                 and it will not claim that it can",
-                up, expected
-            ),
-        );
-        println!(
-            "chorus-server: stopped reason=incomplete-thread-inventory chunks_sent=0 played=0"
-        );
-        return ExitCode::from(EXIT_INCOMPLETE_INVENTORY);
-    }
-
-    let (lines, verdict) = scheduling_report(&registry);
-    for line in &lines {
-        println!("chorus-server: {}", line);
-    }
-    match verdict {
-        SchedulingVerdict::Agreed => {}
-        SchedulingVerdict::Undeclared { count } => {
-            report(
-                "the scheduling report and the kernel disagree",
-                &format!(
-                    "{} threads run under a real-time policy that was not reported",
-                    count
-                ),
-            );
-            return ExitCode::from(EXIT_UNDECLARED_THREAD);
-        }
-        SchedulingVerdict::InventoryIncomplete { reason } => {
-            report(
-                "the thread inventory could not be completed",
-                &format!(
-                    "{}; so this run cannot say whether a thread is real-time without having \
-                     been reported, and it will not claim that it can",
-                    reason
-                ),
-            );
-            println!(
-                "chorus-server: stopped reason=incomplete-thread-inventory chunks_sent=0 played=0"
-            );
-            return ExitCode::from(EXIT_INCOMPLETE_INVENTORY);
-        }
+    if let Err(refused) = grade_threads(&came_up, expected, &registry) {
+        return refuse(&refused);
     }
 
     status.say(&format!(
@@ -1296,114 +1166,26 @@ fn main() -> ExitCode {
         return ExitCode::from(EXIT_TRANSPORT);
     }
 
+    let run = Supervised {
+        config: &config,
+        format,
+        chirp: chirp.as_ref(),
+        sources: &sources,
+        keep: &keep,
+        status: &status,
+    };
     if config.slots > 0 {
-        return serve_slot_shape(
-            &config,
-            format,
-            chirp.as_ref(),
-            &sources,
-            &slot_outcomes,
-            &slots_stopped,
-            &keep,
-            &status,
-        );
+        return serve_slot_shape(run, &slot_outcomes, &slots_stopped);
     }
     drop(slot_commands);
-
-    // One stream, or one stream after another. `--serve-forever` clears
-    // `config.once`, and `deploy/run-server.sh` and `deploy/Dockerfile` both
-    // pass it, so this loop is the deployed shape and the single stream is the
-    // default one every `tools/` entry point takes.
-    loop {
-        // A client is waited for before a chunk is cut, so that nothing is
-        // produced into an empty room and the stream a listener joins starts
-        // where the audio does. The clients of a stream that has ended had
-        // their end-of-stream signal and are leaving, so their arrivals are
-        // passed over. One that attached after that end starts the next
-        // stream, even if it did so before this thread got back here.
-        if next_listener(&arrivals, &fanout).is_none() {
-            report(
-                "a client connection failed",
-                "the acceptor stopped before a client attached",
-            );
-            break ExitCode::from(EXIT_TRANSPORT);
-        }
-
-        let pcm = match source::open(
-            &config.source,
-            format,
-            config.chunk_us,
-            config.tone_ms,
-            chirp.as_ref(),
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                report(
-                    "the PCM source could not be opened",
-                    &format!("{}: {}", config.source, e),
-                );
-                break ExitCode::from(EXIT_SOURCE);
-            }
-        };
-        status.say(&format!("source {}", pcm.describe()));
-
-        if sources.send(pcm).is_err() {
-            keep.store(false, Ordering::SeqCst);
-            report("the stream stopped", "the chunk emitter is gone");
-            status.say("stopped reason=stream-failed");
-            break ExitCode::from(EXIT_TRANSPORT);
-        }
-
-        let outcome = match stream_outcomes.recv() {
-            Ok(o) => o,
-            Err(_) => {
-                keep.store(false, Ordering::SeqCst);
-                report("the stream stopped", "the chunk emitter panicked");
-                status.say("stopped reason=stream-failed");
-                break ExitCode::from(EXIT_TRANSPORT);
-            }
-        };
-
-        match outcome {
-            Ok(served) => {
-                status.say(&format!(
-                    "stream done chunks_sent={} frames_sent={} bytes_discarded={} \
-                     ended_cleanly={} final_sequence={} clients={} dropped_for_slow_clients={}",
-                    served.chunks_sent,
-                    served.frames_sent,
-                    served.bytes_discarded,
-                    u8::from(served.ended_cleanly),
-                    served.final_sequence,
-                    fanout.subscribers(),
-                    fanout.dropped()
-                ));
-                if let Some(state) = &control_state {
-                    status.say(&state.report());
-                }
-                if config.once {
-                    keep.store(false, Ordering::SeqCst);
-                    // The end of the stream is queued for every client; the
-                    // process does not exit under the writers delivering it.
-                    let delivered = busy.wait_idle(Duration::from_secs(2));
-                    status.say(&format!(
-                        "stopped reason=stream-ended clients_finished={}",
-                        u8::from(delivered)
-                    ));
-                    break ExitCode::SUCCESS;
-                }
-                status.say("stream ended, waiting for the next client");
-            }
-            Err(e) => {
-                keep.store(false, Ordering::SeqCst);
-                report("the stream stopped", &e.to_string());
-                status.say("stopped reason=stream-failed");
-                break match e {
-                    ServeError::Source(_) => ExitCode::from(EXIT_SOURCE),
-                    _ => ExitCode::from(EXIT_TRANSPORT),
-                };
-            }
-        }
-    }
+    serve_single_stream(
+        run,
+        &stream_outcomes,
+        &arrivals,
+        &fanout,
+        control_state.as_deref(),
+        &busy,
+    )
 }
 
 /// Attach one connection to the stream: audio out, requests in, replies back.
@@ -1448,84 +1230,4 @@ fn attach(
         pool.busy().count()
     ));
     true
-}
-
-/// The slot shape's supervision: the configured stream opened and handed to
-/// the audio thread, and again each time it ends, until the run is stopped or
-/// the source fails. A slot never ends, so there is no `stream_end` and no
-/// "serve once": the process serves until it is stopped.
-#[allow(clippy::too_many_arguments)]
-fn serve_slot_shape(
-    config: &ServerConfig,
-    format: StreamFormat,
-    chirp: Option<&chorus_measure::ChirpSpec>,
-    sources: &mpsc::Sender<Box<dyn PcmSource>>,
-    ended: &mpsc::Receiver<SlotEvent>,
-    failed: &mpsc::Receiver<ServeError>,
-    keep: &Arc<AtomicBool>,
-    status: &Status,
-) -> ExitCode {
-    loop {
-        let pcm = match source::open(
-            &config.source,
-            format,
-            config.chunk_us,
-            config.tone_ms,
-            chirp,
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                keep.store(false, Ordering::SeqCst);
-                report(
-                    "the PCM source could not be opened",
-                    &format!("{}: {}", config.source, e),
-                );
-                return ExitCode::from(EXIT_SOURCE);
-            }
-        };
-        status.say(&format!("source {}", pcm.describe()));
-        if sources.send(pcm).is_err() {
-            keep.store(false, Ordering::SeqCst);
-            report("the stream stopped", "the chunk emitter is gone");
-            status.say("stopped reason=stream-failed");
-            return ExitCode::from(EXIT_TRANSPORT);
-        }
-        // Wait for it to end, or for the audio thread to stop.
-        loop {
-            if let Ok(e) = failed.try_recv() {
-                keep.store(false, Ordering::SeqCst);
-                report("the stream stopped", &e.to_string());
-                status.say("stopped reason=stream-failed");
-                return match e {
-                    ServeError::Source(_) => ExitCode::from(EXIT_SOURCE),
-                    _ => ExitCode::from(EXIT_TRANSPORT),
-                };
-            }
-            match ended.recv_timeout(Duration::from_millis(200)) {
-                Ok(SlotEvent::StreamEnded { chunks }) => {
-                    status.say(&format!(
-                        "stream ended chunks={}; its slots play silence until it is reopened",
-                        chunks
-                    ));
-                    // A source that ends at once (an empty file) is not
-                    // reopened in a tight loop.
-                    thread::sleep(Duration::from_millis(200));
-                    break;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if let Ok(e) = failed.try_recv() {
-                        keep.store(false, Ordering::SeqCst);
-                        report("the stream stopped", &e.to_string());
-                        status.say("stopped reason=stream-failed");
-                        return ExitCode::from(EXIT_SOURCE);
-                    }
-                    keep.store(false, Ordering::SeqCst);
-                    report("the stream stopped", "the chunk emitter is gone");
-                    status.say("stopped reason=stream-failed");
-                    return ExitCode::from(EXIT_TRANSPORT);
-                }
-            }
-        }
-    }
 }
