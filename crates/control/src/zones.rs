@@ -940,8 +940,8 @@ impl Zones {
                     return Err(Refusal::rejected(
                         "group",
                         format!(
-                            "saved group '{}' is the target of {}; give each another target or \
-                             delete it first",
+                            "saved group '{}' is the target of {}; give each another target \
+                             first (an alarm can be deleted instead)",
                             group,
                             users.join(", ")
                         ),
