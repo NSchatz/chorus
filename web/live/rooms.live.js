@@ -136,6 +136,23 @@ test("a mute made through the button appears in the server's /api/state, and so 
   await until("the living room's mute button", () => shown(LIVING.id).muted, "false");
 });
 
+test("a room renamed on its card has that name in the server's /api/state", async () => {
+  const name = 'Live "Test" Den 🎧';
+  getByLabel(app, "Rename den").click();
+  await until("the name's field", () => queryAllByLabel(app, "New name for den").length, 1);
+  const field = getByLabel(app, "New name for den");
+  field.value = name;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  await until("the save button", () => getByLabel(app, "Save the new name of den").disabled, false);
+  getByLabel(app, "Save the new name of den").click();
+  await until("the den's name on the server", async () => (await serverRoom(DEN.id)).name, name);
+  await until("the den's name on its card", () => shown(DEN.id).name, name);
+  await until("the field, closed", () => queryAllByLabel(app, `New name for ${name}`).length, 0);
+  // Back to what the tests after this one call it.
+  await otherClient('{"v":1,"t":"name","zone":"den","name":"den"}');
+  await until("the den's name on its card", () => shown(DEN.id).name, "den");
+});
+
 test("a change made by another client appears in the page without a reload", async () => {
   const den = cardOf(DEN.id);
   const slider = getByLabel(app, "Volume for den");

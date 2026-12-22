@@ -13,9 +13,13 @@ import {
   RETRY_MS,
   SILENCE_MS,
   createClient,
+  groupDeleteCommand,
+  groupSaveCommand,
   groupVolumeCommand,
+  inputLabelCommand,
   joinCommand,
   muteCommand,
+  roomNameCommand,
   takeCommand,
   volumeCommand,
   volumeLiteral,
@@ -47,6 +51,22 @@ test("the volume and mute commands are the catalog's own bytes", () => {
   assert.equal(volumeCommand("kitchen", 500), fixture("volume.json"));
   assert.equal(muteCommand("kitchen", true), fixture("mute.json"));
   assert.equal(muteCommand("den", false), '{"v":1,"t":"mute","zone":"den","muted":false}');
+});
+
+test("the name, group save, group delete and input label commands are the catalog's own bytes", () => {
+  assert.equal(roomNameCommand("kitchen", "Kitchen"), fixture("name.json"));
+  assert.equal(groupSaveCommand("downstairs", "Downstairs #1", ["kitchen", "living"]), fixture("v2/group_save.json"));
+  assert.equal(groupDeleteCommand("downstairs"), fixture("v2/group_delete.json"));
+  assert.equal(inputLabelCommand("endpoint-c/line-1", "Living room streamer", "streamer"), fixture("v2/input_label.json"));
+  assert.equal(inputLabelCommand("endpoint-c/line-1", ""), fixture("v2/input_label-clear.json"));
+  // The catalog takes an empty name with the role "line-in" alone.
+  assert.equal(inputLabelCommand("endpoint-c/line-1", "", "streamer"), fixture("v2/input_label-clear.json"));
+  // A quote, a backslash, a space and an emoji are a name like any other.
+  const name = 'The "Den" \\ 🎧 up';
+  assert.equal(JSON.parse(roomNameCommand("den", name)).name, name);
+  assert.equal(roomNameCommand("den", '"🎧"'), '{"v":1,"t":"name","zone":"den","name":"\\"🎧\\""}');
+  assert.equal(JSON.parse(groupSaveCommand("den-2", name, ["den", "study"])).name, name);
+  assert.equal(JSON.parse(inputLabelCommand("a/line-1", name)).name, name);
 });
 
 test("the sound command is the catalog's own bytes, and carries only the fields it is given", () => {

@@ -238,3 +238,34 @@ test("activating a saved group fills it", async () => {
   await until("the living room's group on the server", async () => zoneOf(await house.state(), "living").group, SAVED.id);
   await pageMatchesServer("after extending the saved group");
 });
+
+test("a live group is saved and a saved group deleted through the app, as /api/state has them", async () => {
+  // Out of the saved group, two rooms form a live one again.
+  for (const id of ROOMS) await house.command(JSON.stringify({ v: 2, t: "take", target: id }));
+  await house.command('{"v":2,"t":"join","zone":"living","target":"den"}');
+  await until("the live group's save button", () => queryAllByLabel(app, "Save living + den as a group").length, 1);
+  getByLabel(app, "Save living + den as a group").click();
+  await until("the name's field", () => queryAllByLabel(app, "Name to save living + den under").length, 1);
+  const field = getByLabel(app, "Name to save living + den under");
+  // A room's own name: its identifier is one the server refuses for a group.
+  field.value = "Den";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  await until("the save button", () => getByLabel(app, "Save living + den under this name").disabled, false);
+  getByLabel(app, "Save living + den under this name").click();
+  const added = { id: "den-2", name: "Den", zones: ["living", "den"], active: false };
+  await until("the saved groups on the server", async () => (await house.state()).saved_groups, [added, { ...SAVED, active: false }]);
+  await until("the group cards", () => groupCards().map((card) => card.group.id), ["den-2", SAVED.id, "live-1"]);
+
+  // While an alarm rings in it the app offers no "Yes".
+  const alarm = { v: 2, t: "alarm_set", alarm: "wake", target: SAVED.id, time: "07:00", days: [], source: "chime:bell" };
+  await house.command(`${JSON.stringify(alarm).slice(0, -1)},"volume":0.300,"ramp_s":0,"duration_min":1,"enabled":false}`);
+  await until("the alarm in the store", () => store.view().state.alarms.length, 1);
+  getByLabel(app, `Delete ${SAVED.name}`).click();
+  await until("the question", () => queryAllByLabel(app, `Keep ${SAVED.name}`).length, 1);
+  assert.deepEqual(queryAllByLabel(app, `Yes, delete ${SAVED.name}`), []);
+  await house.command('{"v":2,"t":"alarm_delete","alarm":"wake"}');
+  await until("the question's Yes", () => queryAllByLabel(app, `Yes, delete ${SAVED.name}`).length, 1);
+  getByLabel(app, `Yes, delete ${SAVED.name}`).click();
+  await until("the saved groups on the server", async () => (await house.state()).saved_groups, [added]);
+  await until("the group cards", () => groupCards().map((card) => card.group.id), ["den-2", "live-1"]);
+});

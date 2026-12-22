@@ -49,6 +49,11 @@ export function muteCommand(zone, muted) {
   return `{"v":1,"t":"mute","zone":${JSON.stringify(zone)},"muted":${muted ? "true" : "false"}}`;
 }
 
+// `name`: the name a person gives a room. Its id stays what it was.
+export function roomNameCommand(zone, name) {
+  return `{"v":1,"t":"name","zone":${JSON.stringify(zone)},"name":${JSON.stringify(name)}}`;
+}
+
 // The grouping commands of catalog version 2 (docs/control-plane.md, "The
 // commands catalog version 2 adds"), in the same canonical encoding;
 // fixtures/control/v2 has the vector of each.
@@ -71,6 +76,19 @@ export function takeCommand(target) {
 // formed, named by its own id, so no room moves.
 export function takeSourceCommand(target, source) {
   return `{"v":2,"t":"take","target":${JSON.stringify(target)},"source":${JSON.stringify(source)}}`;
+}
+
+// `group_save`: a saved group's definition, created or replaced whole: its
+// name and its rooms, two or more. The id is one no room has.
+export function groupSaveCommand(group, name, zones) {
+  return `{"v":2,"t":"group_save","group":${JSON.stringify(group)},"name":${JSON.stringify(name)},"zones":${JSON.stringify(
+    zones,
+  )}}`;
+}
+
+// `group_delete`: the definition is forgotten; its rooms stay where they are.
+export function groupDeleteCommand(group) {
+  return `{"v":2,"t":"group_delete","group":${JSON.stringify(group)}}`;
 }
 
 // `group_volume` (K77): the server scales every room of the group; this
@@ -254,6 +272,17 @@ export function sourceStoreCommand(id, kind, value, name) {
 // an alarm plays it.
 export function sourceForgetCommand(id) {
   return `{"v":2,"t":"source_forget","id":${JSON.stringify(id)}}`;
+}
+
+// `input_label`: a person's name for an input (`<endpoint>/<input>`) and what
+// is wired to it, one of INPUT_ROLES. An empty name removes the label, and the
+// catalog takes that with the role "line-in" alone, so that is what is written.
+export const INPUT_ROLES = Object.freeze(["line-in", "streamer"]);
+
+export function inputLabelCommand(input, name, role = "line-in") {
+  return `{"v":2,"t":"input_label","input":${JSON.stringify(input)},"name":${JSON.stringify(name)},"role":${JSON.stringify(
+    name === "" ? "line-in" : role,
+  )}}`;
 }
 
 // Speakers (docs/control-plane.md, "Speakers: adoption, names and rooms"), in
