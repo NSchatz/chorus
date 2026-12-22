@@ -325,8 +325,17 @@ impl<R: Read> Buffered<R> {
     /// The next byte, or `None` at the end of the stream.
     fn byte(&mut self) -> io::Result<Option<u8>> {
         if self.start == self.end {
-            self.start = 0;
-            self.end = self.inner.read(&mut self.buf)?;
+            // Emptied before the read: after one that fails, the bytes handed
+            // out already must not be handed out again.
+            (self.start, self.end) = (0, 0);
+            self.end = loop {
+                match self.inner.read(&mut self.buf) {
+                    // Nothing was read and nothing is wrong. A caller that saw
+                    // this would lose the line it is in the middle of.
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    read => break read?,
+                }
+            };
             if self.end == 0 {
                 return Ok(None);
             }
@@ -512,6 +521,10 @@ pub(crate) enum Chunk {
     Data(u64),
     /// At the CRLF after a chunk's data.
     DataEnd,
+    /// Nowhere known: an error came with a line between the chunks half read,
+    /// or the line made no sense. What follows cannot be told from a chunk
+    /// size, so every later read is an error.
+    Lost,
 }
 
 /// The framing a response head declares.
@@ -624,11 +637,23 @@ impl<R: Hold> Body<R> {
         Ok(())
     }
 
+    /// One line between the chunks. It leaves the body [`Chunk::Lost`], and a
+    /// caller that made sense of the line says where the body is now. Only an
+    /// error before the line's first byte, which loses nothing, leaves the body
+    /// where it was, to be read again. (In the trailers that is `Lost` from the
+    /// second line on, which is safe: all of the content is in.)
     fn chunk_line(&mut self, budget: &mut usize) -> io::Result<Vec<u8>> {
+        let (before, whole) = (self.framing, *budget);
+        self.framing = Framing::Chunked(Chunk::Lost);
         match self.conn.line(budget, None) {
             Ok(Some(line)) => Ok(line),
             Ok(None) => Err(cut_short("the connection closed inside a chunked body")),
-            Err(Some(e)) => Err(e),
+            Err(Some(e)) => {
+                if *budget == whole {
+                    self.framing = before;
+                }
+                Err(e)
+            }
             Err(None) => Err(bad_chunk("a line is too long")),
         }
     }
@@ -728,6 +753,9 @@ impl<R: Hold> Body<R> {
                         return Err(bad_chunk("no line end after a chunk"));
                     }
                     self.framing = Framing::Chunked(Chunk::Size);
+                }
+                Framing::Chunked(Chunk::Lost) => {
+                    return Err(bad_chunk("read on after an error between its chunks"));
                 }
             }
         }
@@ -953,6 +981,7 @@ pub(crate) fn content_range(value: &str) -> Option<(u64, Option<u64>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
     use std::time::Duration;
 
     /// A reader that hands out its bytes in pieces of a fixed size.
@@ -1202,6 +1231,93 @@ mod tests {
             body_of(&long, chunked, 64, 8).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    /// A reader that hands out its pieces in turn; an empty one is a timeout.
+    struct Stalls(VecDeque<&'static [u8]>);
+
+    impl Read for Stalls {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            match self.0.pop_front() {
+                None => Ok(0),
+                Some([]) => Err(io::ErrorKind::TimedOut.into()),
+                Some(piece) => {
+                    let n = piece.len().min(out.len());
+                    out[..n].copy_from_slice(&piece[..n]);
+                    if n < piece.len() {
+                        self.0.push_front(&piece[n..]);
+                    }
+                    Ok(n)
+                }
+            }
+        }
+    }
+
+    impl Hold for Stalls {
+        fn hold_to(&mut self, _: Option<Instant>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn stalling(pieces: &[&'static [u8]]) -> Body<Stalls> {
+        let conn = Buffered::new(Stalls(pieces.iter().copied().collect()));
+        Body::new(conn, Framing::Chunked(Chunk::Size), PATIENCE)
+    }
+
+    #[test]
+    fn a_chunked_body_that_lost_its_place_stays_failed() {
+        // Read on, each of these came to a clean end that the server never sent
+        // or that came after an error.
+        let cases: [&[&'static [u8]]; 4] = [
+            // Inside a chunk size: 1000 is not 10, and not 00.
+            &[b"10", b"", b"00\r\n\r\n"],
+            // Between a chunk size and its line end.
+            &[b"5", b"", b"\r\nhello\r\n0\r\n\r\n"],
+            // Inside the trailers, before a line that looks like a last chunk.
+            &[b"0\r\nA: b\r\n", b"", b"0\r\n\r\n"],
+            // No timeout: something other than a line end after a chunk.
+            &[b"1\r\naX\n\r\n0\r\n\r\n"],
+        ];
+        for pieces in cases {
+            let mut body = stalling(pieces);
+            let mut buf = [0u8; 8];
+            while let Ok(n) = body.read(&mut buf) {
+                assert!(n > 0, "{pieces:?} ended before its error");
+            }
+            for _ in 0..8 {
+                let again = body.read(&mut buf);
+                assert!(again.is_err(), "{pieces:?} then read {again:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bytes_handed_out_are_not_handed_out_again_after_a_read_that_failed() {
+        let mut conn = Buffered::new(Stalls([&b"ab"[..], b"", b"c"].into()));
+        assert_eq!(conn.byte().unwrap(), Some(b'a'));
+        assert_eq!(conn.byte().unwrap(), Some(b'b'));
+        assert_eq!(conn.byte().unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(conn.byte().unwrap(), Some(b'c'));
+        assert_eq!(conn.byte().unwrap(), None);
+    }
+
+    #[test]
+    fn a_timeout_that_loses_nothing_can_be_read_past() {
+        // Inside a chunk's data, before its line end, before a chunk size.
+        let mut body = stalling(&[b"5\r\nhe", b"", b"llo", b"", b"\r\n", b"", b"0\r\n\r\n"]);
+        let (mut got, mut timeouts) = (Vec::new(), 0);
+        let mut buf = [0u8; 8];
+        loop {
+            match body.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(e) => {
+                    assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+                    timeouts += 1;
+                }
+            }
+        }
+        assert_eq!((got.as_slice(), timeouts), (&b"hello"[..], 3));
     }
 
     #[test]
