@@ -248,7 +248,13 @@ pub struct ControlState {
     /// ([`ControlState::artwork_through`], `crate::artwork`); a state
     /// without one answers that route `503`.
     artwork: OnceLock<crate::artwork::Artwork>,
+    /// What a test runs, once, between a state's encoding and its fanout.
+    #[cfg(test)]
+    before_broadcast: Mutex<Option<BeforeBroadcast>>,
 }
+
+#[cfg(test)]
+type BeforeBroadcast = Box<dyn FnOnce(&ControlState) + Send>;
 
 /// The files the browser is served: the page, what it loads, and the document
 /// every region of the page links to. The document is served rather than only
@@ -300,6 +306,8 @@ impl ControlState {
             announcer: OnceLock::new(),
             measurer: OnceLock::new(),
             artwork: OnceLock::new(),
+            #[cfg(test)]
+            before_broadcast: Mutex::new(None),
         }
     }
 
@@ -362,7 +370,7 @@ impl ControlState {
         player: Source,
         volume: Option<chorus_control::Volume>,
     ) -> Result<chorus_control::zones::Announced, Refusal> {
-        let (announced, state) = {
+        let announced = {
             let mut held = self.locked();
             let mut announced = None;
             Self::commit(&mut held, |zones| {
@@ -370,10 +378,10 @@ impl ControlState {
                 Ok(())
             })?;
             self.persist(&held.zones);
-            (announced, held.zones.encode_state())
+            self.applied.fetch_add(1, Ordering::Relaxed);
+            self.publish(&held);
+            announced
         };
-        self.applied.fetch_add(1, Ordering::Relaxed);
-        self.publish(state);
         announced
             .ok_or_else(|| Refusal::rejected("t", "the announcement did not start".to_string()))
     }
@@ -397,7 +405,7 @@ impl ControlState {
         target: &str,
         volume: Option<chorus_control::Volume>,
     ) -> Result<chorus_control::zones::Announced, Refusal> {
-        let (announced, state) = {
+        let announced = {
             let mut held = self.locked();
             let mut announced = None;
             Self::commit(&mut held, |zones| {
@@ -405,10 +413,10 @@ impl ControlState {
                 Ok(())
             })?;
             self.persist(&held.zones);
-            (announced, held.zones.encode_state())
+            self.applied.fetch_add(1, Ordering::Relaxed);
+            self.publish(&held);
+            announced
         };
-        self.applied.fetch_add(1, Ordering::Relaxed);
-        self.publish(state);
         announced
             .ok_or_else(|| Refusal::rejected("t", "the announcement did not start".to_string()))
     }
@@ -430,14 +438,11 @@ impl ControlState {
         &self,
         announcements: Vec<chorus_control::zones::Announcement>,
     ) -> bool {
-        let state = {
-            let mut held = self.locked();
-            if !held.zones.set_announcements(announcements) {
-                return false;
-            }
-            held.zones.encode_state()
-        };
-        self.publish(state);
+        let mut held = self.locked();
+        if !held.zones.set_announcements(announcements) {
+            return false;
+        }
+        self.publish(&held);
         true
     }
 
@@ -550,12 +555,11 @@ impl ControlState {
                 Ok(())
             })?;
             self.persist(&held.zones);
-            (measured, held.zones.encode_state())
+            self.applied.fetch_add(1, Ordering::Relaxed);
+            (measured, self.publish(&held))
         };
-        self.applied.fetch_add(1, Ordering::Relaxed);
-        self.publish(state.clone());
         measured
-            .map(|measured| (measured, state))
+            .map(|measured| (measured, String::clone(&state)))
             .ok_or_else(|| Refusal::rejected("t", "the sweep did not start".to_string()))
     }
 
@@ -598,14 +602,11 @@ impl ControlState {
     /// the receiver manager's hook. Fanned out only when something changed;
     /// nothing is persisted.
     pub fn set_soloist(&self, soloist: Option<chorus_control::rooms::SoloistState>) -> bool {
-        let state = {
-            let mut held = self.locked();
-            if !held.zones.set_soloist(soloist) {
-                return false;
-            }
-            held.zones.encode_state()
-        };
-        self.publish(state);
+        let mut held = self.locked();
+        if !held.zones.set_soloist(soloist) {
+            return false;
+        }
+        self.publish(&held);
         true
     }
 
@@ -674,14 +675,11 @@ impl ControlState {
         group: &str,
         playing: Option<NowPlaying>,
     ) -> Result<bool, Refusal> {
-        let state = {
-            let mut held = self.locked();
-            if !held.zones.set_now_playing(group, playing)? {
-                return Ok(false);
-            }
-            held.zones.encode_state()
-        };
-        self.publish(state);
+        let mut held = self.locked();
+        if !held.zones.set_now_playing(group, playing)? {
+            return Ok(false);
+        }
+        self.publish(&held);
         Ok(true)
     }
 
@@ -764,11 +762,29 @@ impl ControlState {
 
     /// Fan a new state out: to every subscriber, to the event writer that
     /// writes their streams, and to the conductor that carries it to the
-    /// audio sessions.
-    fn publish(&self, state: String) {
-        self.fanout.broadcast(Arc::new(state));
+    /// audio sessions. Returns the state that was sent.
+    ///
+    /// It is called with the room model still held, which `held` is the proof
+    /// of: states are then sent in the order of the changes that made them,
+    /// and the last one a subscriber receives is the last one there was.
+    /// Nothing here blocks or takes that lock again: the fanout's own lock is
+    /// a leaf, and every send is a `try_send`.
+    fn publish(&self, held: &Held) -> Arc<String> {
+        let state = Arc::new(held.zones.encode_state());
+        #[cfg(test)]
+        self.run_before_broadcast();
+        self.fanout.broadcast(Arc::clone(&state));
         self.events.wake();
         self.wake_conductor();
+        state
+    }
+
+    #[cfg(test)]
+    fn run_before_broadcast(&self) {
+        let step = lock(&self.before_broadcast).take();
+        if let Some(step) = step {
+            step(self);
+        }
     }
 
     /// Serve the room model on `slots` stream slots (`--slots S`, S > 0).
@@ -810,7 +826,7 @@ impl ControlState {
     /// (its source `none`), reported as a `Log` effect, the rule
     /// [`ControlState::serve_on_slots`] applies at start.
     pub fn runtime(&self, change: impl FnOnce(&mut Zones) -> Vec<Effect>) -> Vec<Effect> {
-        let (mut effects, state) = {
+        let mut effects = {
             let mut held = self.locked();
             let before = held.zones.serial();
             let mut next = held.zones.clone();
@@ -847,12 +863,11 @@ impl ControlState {
             if effects.contains(&Effect::Persist) {
                 self.persist(&held.zones);
             }
-            let changed = held.zones.serial() != before;
-            (effects, changed.then(|| held.zones.encode_state()))
+            if held.zones.serial() != before {
+                self.publish(&held);
+            }
+            effects
         };
-        if let Some(state) = state {
-            self.publish(state);
-        }
         effects.retain(|e| *e != Effect::Persist);
         effects
     }
@@ -868,15 +883,12 @@ impl ControlState {
     /// changed. The time is the caller's: this reads no clock. Returns whether
     /// anything changed.
     pub fn set_civil_time(&self, now: Option<CivilTime>) -> bool {
-        let state = {
-            let mut held = self.locked();
-            if !held.zones.set_civil_time(now) {
-                return false;
-            }
-            self.persist(&held.zones);
-            held.zones.encode_state()
-        };
-        self.publish(state);
+        let mut held = self.locked();
+        if !held.zones.set_civil_time(now) {
+            return false;
+        }
+        self.persist(&held.zones);
+        self.publish(&held);
         true
     }
 
@@ -1127,11 +1139,10 @@ impl ControlState {
             // this process, and saying it was refused would be a lie in the
             // other direction.
             self.persist(&held.zones);
-            held.zones.encode_state()
+            self.applied.fetch_add(1, Ordering::Relaxed);
+            self.publish(&held)
         };
-        self.applied.fetch_add(1, Ordering::Relaxed);
-        self.publish(state.clone());
-        Ok(state)
+        Ok(String::clone(&state))
     }
 
     /// Apply what an endpoint's button asked for (its `controller_command`)
@@ -1173,32 +1184,36 @@ impl ControlState {
                 });
             zone.and_then(|zone| {
                 let action = translate(&held.zones, &zone, command)?;
-                let mut changed = None;
                 if let ControllerAction::Apply(change) = &action {
                     Self::commit(&mut held, |zones| zones.apply(change))?;
                     lock(&self.applied_commands).push(change.clone());
                     self.persist(&held.zones);
-                    changed = Some(held.zones.encode_state());
                 }
                 let z = held.zones.zone(&zone).expect("translate found the zone");
                 let state = controller_state_of(z, held.zones.now_playing(&z.group));
-                Ok((
-                    ControllerApplied {
-                        zone,
-                        action,
-                        state,
-                    },
-                    changed,
-                ))
+                let applied = ControllerApplied {
+                    zone,
+                    action,
+                    state,
+                };
+                self.pressed(endpoint, command, &applied);
+                if matches!(applied.action, ControllerAction::Apply(_)) {
+                    self.applied.fetch_add(1, Ordering::Relaxed);
+                    self.publish(&held);
+                }
+                Ok(applied)
             })
         };
-        let (applied, changed) = match result {
-            Ok(v) => v,
-            Err(refusal) => {
-                self.refused.fetch_add(1, Ordering::Relaxed);
-                return Err(refusal);
-            }
-        };
+        if result.is_err() {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+        }
+        result
+    }
+
+    /// Tell everyone who follows button presses of one that was accepted.
+    /// Called with the room model held, before the state the press may have
+    /// changed is published, so nothing here may block or take that lock.
+    fn pressed(&self, endpoint: &str, command: &ControllerCommand, applied: &ControllerApplied) {
         let outcome = match &applied.action {
             ControllerAction::Apply(_) => "applied",
             ControllerAction::Transport(_) => "waits-for-an-input",
@@ -1233,11 +1248,6 @@ impl ControlState {
             .encode(),
         ));
         self.events.wake();
-        if let Some(state) = changed {
-            self.applied.fetch_add(1, Ordering::Relaxed);
-            self.publish(state);
-        }
-        Ok(applied)
     }
 
     /// (voice, P8) The voice path, and the one address a run's audio is
@@ -1352,17 +1362,14 @@ impl ControlState {
 
     /// Mark an endpoint as gone and fan out the result.
     fn endpoint_left(&self, endpoint: &str) {
-        let state = {
-            let mut held = self.locked();
-            if !held.zones.endpoint_left(endpoint) {
-                return;
-            }
-            if let Some(path) = &self.state_file {
-                let _ = persist::write_file(path, &held.zones);
-            }
-            held.zones.encode_state()
-        };
-        self.publish(state);
+        let mut held = self.locked();
+        if !held.zones.endpoint_left(endpoint) {
+            return;
+        }
+        if let Some(path) = &self.state_file {
+            let _ = persist::write_file(path, &held.zones);
+        }
+        self.publish(&held);
     }
 }
 
@@ -1378,24 +1385,21 @@ impl ControlState {
     /// that could not be listed.
     pub fn adopt_through(&self, adoptions: Arc<Adoptions>) -> Vec<String> {
         let mut unlisted = Vec::new();
-        let state = {
-            let mut held = self.locked();
-            let before = held.zones.serial();
-            let mut created = false;
-            for (id, key) in adoptions.pins() {
-                match held.zones.speaker_adopted(&id, &key) {
-                    Ok(made) => created |= made,
-                    Err(why) => unlisted.push(not_listed_line(&id, &why)),
-                }
+        let mut held = self.locked();
+        let before = held.zones.serial();
+        let mut created = false;
+        for (id, key) in adoptions.pins() {
+            match held.zones.speaker_adopted(&id, &key) {
+                Ok(made) => created |= made,
+                Err(why) => unlisted.push(not_listed_line(&id, &why)),
             }
-            if created {
-                self.persist(&held.zones);
-            }
-            (held.zones.serial() != before).then(|| held.zones.encode_state())
-        };
+        }
+        if created {
+            self.persist(&held.zones);
+        }
         let _ = self.adoptions.set(adoptions);
-        if let Some(state) = state {
-            self.publish(state);
+        if held.zones.serial() != before {
+            self.publish(&held);
         }
         unlisted
     }
@@ -1434,57 +1438,48 @@ impl ControlState {
             .map(|(_, name)| name.to_string())
             .collect();
         let mut lines = Vec::new();
-        let state = {
-            let mut held = self.locked();
-            let before = held.zones.serial();
-            match held.zones.speaker_adopted(id, key) {
-                Ok(true) => {
-                    self.persist(&held.zones);
-                    let name = held
-                        .zones
-                        .speakers()
-                        .get(id)
-                        .map(|s| s.name.clone())
-                        .unwrap_or_default();
-                    lines.push(format!(
-                        "speaker listed id={} name=\"{}\" named=0",
-                        id, name
-                    ));
-                }
-                Ok(false) => {}
-                Err(why) => lines.push(not_listed_line(id, &why)),
+        let mut held = self.locked();
+        let before = held.zones.serial();
+        match held.zones.speaker_adopted(id, key) {
+            Ok(true) => {
+                self.persist(&held.zones);
+                let name = held
+                    .zones
+                    .speakers()
+                    .get(id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "speaker listed id={} name=\"{}\" named=0",
+                    id, name
+                ));
             }
-            held.zones.speaker_session_up(id, software, &names);
-            (held.zones.serial() != before).then(|| held.zones.encode_state())
-        };
-        if let Some(state) = state {
-            self.publish(state);
+            Ok(false) => {}
+            Err(why) => lines.push(not_listed_line(id, &why)),
+        }
+        held.zones.speaker_session_up(id, software, &names);
+        if held.zones.serial() != before {
+            self.publish(&held);
         }
         lines
     }
 
     /// A session of `id` has ended.
     pub fn speaker_session_down(&self, id: &str) {
-        let (changed, present) = {
-            let mut held = self.locked();
-            let changed = held
-                .zones
-                .speaker_session_down(id)
-                .then(|| held.zones.encode_state());
-            let present = held
-                .zones
-                .speakers()
-                .get(id)
-                .is_some_and(|s| s.now.present());
-            (changed, present)
-        };
+        let mut held = self.locked();
+        let changed = held.zones.speaker_session_down(id);
+        let present = held
+            .zones
+            .speakers()
+            .get(id)
+            .is_some_and(|s| s.now.present());
         // Its last session took its telemetry with it (`GET /metrics`
         // exposes a report only "this session").
         if !present {
             self.telemetry.forget(id);
         }
-        if let Some(state) = changed {
-            self.publish(state);
+        if changed {
+            self.publish(&held);
         }
     }
 
@@ -1492,33 +1487,27 @@ impl ControlState {
     /// surfaced in the state message's `key_changes`, where the app and Home
     /// Assistant read it, and not only in the log.
     pub fn speaker_key_changed(&self, id: &str, pinned: &str, offered: &str) {
-        let state = {
-            let mut held = self.locked();
-            let change = KeyChange {
-                id: id.to_string(),
-                pinned: pinned.to_string(),
-                offered: offered.to_string(),
-            };
-            if !held.zones.speaker_key_changed(change) {
-                return;
-            }
-            held.zones.encode_state()
+        let mut held = self.locked();
+        let change = KeyChange {
+            id: id.to_string(),
+            pinned: pinned.to_string(),
+            offered: offered.to_string(),
         };
-        self.publish(state);
+        if !held.zones.speaker_key_changed(change) {
+            return;
+        }
+        self.publish(&held);
     }
 
     /// (voice, P8) Speaker `id` said what its mic gate is (`mic_state`): the
     /// room's `mic_muted` follows, and the state is fanned out when it
     /// changed. Never persisted; no command reaches this.
     pub fn speaker_mic_gate(&self, id: &str, live: bool) {
-        let state = {
-            let mut held = self.locked();
-            if !held.zones.speaker_mic_gate(id, live) {
-                return;
-            }
-            held.zones.encode_state()
-        };
-        self.publish(state);
+        let mut held = self.locked();
+        if !held.zones.speaker_mic_gate(id, live) {
+            return;
+        }
+        self.publish(&held);
     }
 
     /// (voice, P8) The room `endpoint` is in right now (the rule
@@ -1543,14 +1532,11 @@ impl ControlState {
     /// runtime fact, [`SpeakerNow`]) and fan the state out when it changed.
     /// Never persisted. Returns whether anything changed.
     pub fn speaker_now(&self, id: &str, change: impl FnOnce(&mut SpeakerNow)) -> bool {
-        let state = {
-            let mut held = self.locked();
-            if !held.zones.speaker_now(id, change) {
-                return false;
-            }
-            held.zones.encode_state()
-        };
-        self.publish(state);
+        let mut held = self.locked();
+        if !held.zones.speaker_now(id, change) {
+            return false;
+        }
+        self.publish(&held);
         true
     }
 }
@@ -1618,15 +1604,10 @@ impl ControlState {
     /// session. Nothing is offered to anybody by this.
     pub fn firmware_through(&self, firmware: Arc<Firmware>) {
         let images = firmware.scan();
-        let state = {
-            let mut held = self.locked();
-            held.zones
-                .set_firmware_images(images)
-                .then(|| held.zones.encode_state())
-        };
+        let mut held = self.locked();
         let _ = self.firmware.set(firmware);
-        if let Some(state) = state {
-            self.publish(state);
+        if held.zones.set_firmware_images(images) {
+            self.publish(&held);
         }
     }
 
@@ -1807,6 +1788,51 @@ mod tests {
             applied,
             "including the subscriber that did not send the command"
         );
+    }
+
+    /// Two changes at once: the second is tried at the worst moment, when the
+    /// first one's state is encoded and not yet sent, by whoever finds the
+    /// room model free. A subscriber must be left with the state as it is.
+    #[test]
+    fn the_last_state_a_subscriber_is_sent_is_the_state_as_it_stands() {
+        type Change = fn(&ControlState);
+        let changes: [(&str, Change); 4] = [
+            ("a command", |s| {
+                s.apply(r#"{"v":1,"t":"volume","zone":"kitchen","volume":0.250}"#)
+                    .unwrap();
+            }),
+            ("the runtime", |s| {
+                s.runtime(|zones| {
+                    zones
+                        .runtime_volume("kitchen", chorus_control::Volume::SILENT)
+                        .unwrap();
+                    Vec::new()
+                });
+            }),
+            ("a session up", |s| {
+                s.speaker_session_up("den", "aaaa:bbbb:cccc:dddd", "sw 1", roles::PLAYER);
+            }),
+            ("a refused key", |s| {
+                s.speaker_key_changed("den", "1111:2222:3333:4444", "5555:6666:7777:8888");
+            }),
+        ];
+        for (name, change) in changes {
+            let mut zones = Zones::new("127.0.0.1:4010");
+            zones.add(Zone::new("kitchen")).unwrap();
+            let state = ControlState::new(zones, None);
+            let subscriber = state.fanout.subscribe();
+            *lock(&state.before_broadcast) = Some(Box::new(|state: &ControlState| {
+                if state.held.try_lock().is_ok() {
+                    state
+                        .apply(r#"{"v":1,"t":"mute","zone":"kitchen","muted":true}"#)
+                        .unwrap();
+                }
+            }));
+            change(&state);
+            assert!(lock(&state.before_broadcast).is_none(), "{name}: published");
+            let last = subscriber.try_iter().last().expect("a state was sent");
+            assert_eq!(*last, state.encoded_state(), "{name}");
+        }
     }
 
     /// Goal 14: the speakers a server lists are the ones its pins hold, a
