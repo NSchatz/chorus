@@ -8,7 +8,9 @@
 
 pub mod bind;
 pub mod media;
+pub mod relay;
 pub mod settings;
+pub mod threads;
 
 /// The configuration was refused.
 pub const EXIT_CONFIG: u8 = 2;

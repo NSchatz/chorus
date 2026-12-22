@@ -261,6 +261,72 @@ fn volume<'a>(state: &'a Value, target: &Target) -> Result<(&'a Value, String), 
     }
 }
 
+/// `on`, `off`, or `-` where the state has no such member.
+fn switch(value: &Value, key: &str) -> &'static str {
+    match value.get(key).and_then(Value::as_bool) {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "-",
+    }
+}
+
+/// How a room sounds, each setting under the word `sound set` takes.
+fn sound(zone: &Value) -> String {
+    let none = Value::Null;
+    let tone = zone.get("sound").unwrap_or(&none);
+    let sub = zone.get("bass_management").unwrap_or(&none);
+    let used = match sub.get("active").and_then(Value::as_bool) {
+        Some(false) => " (no sub in the room's bonded set)",
+        _ => "",
+    };
+    format!(
+        "bass: {} dB\ntreble: {} dB\nloudness: {}\nnight: {}\nspeech: {}\ntv-upmix: {}\n\
+         sub: crossover {} Hz, level {} dB, polarity {}{}\nav-trim: {} ms\n",
+        cell(tone, "bass"),
+        cell(tone, "treble"),
+        switch(tone, "loudness"),
+        switch(tone, "night"),
+        switch(tone, "speech"),
+        cell(tone, "tv_upmix"),
+        cell(sub, "crossover_hz"),
+        cell(sub, "sub_level_db"),
+        cell(sub, "sub_polarity"),
+        used,
+        cell(zone, "av_trim_ms"),
+    )
+}
+
+/// Every room's object cut down to `keys`.
+fn zones_with(state: &Value, keys: &[&str]) -> Value {
+    let cut = |zone: &Value| {
+        object(
+            keys.iter()
+                .filter_map(|key| zone.get(key).map(|value| (*key, value.clone())))
+                .collect(),
+        )
+    };
+    Value::Arr(items(state, "zones").iter().map(cut).collect())
+}
+
+/// The bonded sets, each member as `bonds set` takes it.
+fn bonds(state: &Value) -> String {
+    let rows: Vec<Vec<String>> = items(state, "zones")
+        .iter()
+        .filter(|z| !items(z, "bond").is_empty())
+        .map(|z| {
+            let members: Vec<String> = items(z, "bond")
+                .iter()
+                .map(|m| format!("{}:{}", cell(m, "endpoint"), cell(m, "role")))
+                .collect();
+            vec![cell(z, "id"), members.join(" ")]
+        })
+        .collect();
+    if rows.is_empty() {
+        return "no bonded sets\n".to_string();
+    }
+    table(&["ROOM", "MEMBERS"], &rows)
+}
+
 fn inputs(state: &Value) -> String {
     let inputs = items(state, "inputs");
     if inputs.is_empty() {
@@ -336,6 +402,21 @@ fn soloist(state: &Value) -> String {
     text
 }
 
+/// The `days` of an alarm or a quiet-hours window.
+fn days(value: &Value) -> String {
+    match value.get("days") {
+        Some(Value::Arr(days)) if days.is_empty() => "once".to_string(),
+        Some(Value::Arr(days)) if days.len() == 7 => "daily".to_string(),
+        _ => cell(value, "days"),
+    }
+}
+
+/// Seconds under `key` as whole minutes, rounded up.
+fn minutes_up(value: &Value, key: &str) -> Option<u64> {
+    let seconds = value.get(key).and_then(Value::as_num)?;
+    Some(seconds.parse::<u64>().ok()?.div_ceil(60))
+}
+
 fn alarms(state: &Value) -> String {
     let alarms = items(state, "alarms");
     if alarms.is_empty() {
@@ -344,21 +425,12 @@ fn alarms(state: &Value) -> String {
     let rows: Vec<Vec<String>> = alarms
         .iter()
         .map(|a| {
-            let days = match a.get("days") {
-                Some(Value::Arr(days)) if days.is_empty() => "once".to_string(),
-                Some(Value::Arr(days)) if days.len() == 7 => "daily".to_string(),
-                _ => cell(a, "days"),
-            };
             let yes = |key: &str| a.get(key).and_then(Value::as_bool) == Some(true);
             // A snoozed alarm is not ringing; a one-shot one that rang is off
             // while its snooze still counts down, so the snooze comes first.
-            let snoozed = a
-                .get("snoozed_s")
-                .and_then(Value::as_num)
-                .and_then(|s| s.parse::<u64>().ok());
-            let now = match snoozed {
+            let now = match minutes_up(a, "snoozed_s") {
                 _ if yes("ringing") => "ringing".to_string(),
-                Some(s) => format!("snoozed {} min", s.div_ceil(60)),
+                Some(minutes) => format!("snoozed {} min", minutes),
                 None if yes("enabled") => "on".to_string(),
                 None => "off".to_string(),
             };
@@ -366,7 +438,7 @@ fn alarms(state: &Value) -> String {
                 cell(a, "alarm"),
                 now,
                 cell(a, "time"),
-                days,
+                days(a),
                 cell(a, "target"),
                 cell(a, "source"),
                 cell(a, "volume"),
@@ -377,6 +449,71 @@ fn alarms(state: &Value) -> String {
         &["ALARM", "NOW", "TIME", "DAYS", "TARGET", "SOURCE", "VOLUME"],
         &rows,
     )
+}
+
+fn sleep(state: &Value) -> String {
+    let timers = items(state, "sleep");
+    if timers.is_empty() {
+        return "no sleep timers\n".to_string();
+    }
+    let rows: Vec<Vec<String>> = timers
+        .iter()
+        .map(|t| {
+            let left = minutes_up(t, "remaining_s");
+            vec![
+                cell(t, "target"),
+                cell(t, "minutes"),
+                left.map_or("-".to_string(), |minutes| format!("{} min", minutes)),
+            ]
+        })
+        .collect();
+    table(&["TARGET", "MINUTES", "LEFT"], &rows)
+}
+
+/// One row per window. A room switched off with no window has a row too: a
+/// window set there would cap nothing until `quiet on`.
+fn quiet(state: &Value) -> String {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for zone in items(state, "zones") {
+        let off = switch(zone, "quiet_enabled") == "off";
+        let windows = items(zone, "quiet");
+        for w in windows {
+            let now = match w.get("active").and_then(Value::as_bool) {
+                _ if off => "off",
+                Some(true) => "active",
+                _ => "on",
+            };
+            rows.push(vec![
+                cell(zone, "id"),
+                now.to_string(),
+                days(w),
+                format!("{}-{}", cell(w, "start"), cell(w, "end")),
+                cell(w, "limit"),
+            ]);
+        }
+        if off && windows.is_empty() {
+            let mut row = vec![cell(zone, "id"), "off".to_string()];
+            row.resize(5, "-".to_string());
+            rows.push(row);
+        }
+    }
+    if rows.is_empty() {
+        return "no quiet hours\n".to_string();
+    }
+    table(&["ROOM", "NOW", "DAYS", "HOURS", "LIMIT"], &rows)
+}
+
+fn announcements(state: &Value) -> String {
+    let announcements = items(state, "announcements");
+    if announcements.is_empty() {
+        return "no announcements\n".to_string();
+    }
+    let keys = ["id", "target", "rooms", "state", "reason"];
+    let rows: Vec<Vec<String>> = announcements
+        .iter()
+        .map(|a| keys.iter().map(|key| cell(a, key)).collect())
+        .collect();
+    table(&["ID", "TARGET", "ROOMS", "STATE", "REASON"], &rows)
 }
 
 fn sources(state: &Value) -> String {
@@ -563,6 +700,11 @@ pub fn render(state: &Value, view: &View, as_json: bool) -> Result<String, Strin
             let (value, line) = volume(state, target)?;
             either(value.clone(), line)
         }
+        View::Sound(id) => {
+            let zone = room(state, id)?;
+            either(zone.clone(), sound(zone))
+        }
+        View::Bonds => either(zones_with(state, &["id", "bond"]), bonds(state)),
         View::Inputs => either(array(items(state, "inputs")), inputs(state)),
         View::InputLabels => either(array(items(state, "input_labels")), input_labels(state)),
         View::Alarms => either(array(items(state, "alarms")), alarms(state)),
@@ -573,6 +715,12 @@ pub fn render(state: &Value, view: &View, as_json: bool) -> Result<String, Strin
                 alarm
             ),
         ),
+        View::Sleep => either(array(items(state, "sleep")), sleep(state)),
+        View::Quiet => either(
+            zones_with(state, &["id", "quiet", "quiet_enabled"]),
+            quiet(state),
+        ),
+        View::Announcements => either(array(items(state, "announcements")), announcements(state)),
         View::Sources => either(array(items(state, "stored_sources")), sources(state)),
         View::Endpoints => either(
             object(vec![
@@ -659,6 +807,26 @@ a      snoozed 5 min  06:45  once     bedroom  chime:bell  0.300
 b      on             07:00  daily    bedroom  stream      0.300
 c      off            07:30  sat,sun  kitchen  stream      0.200
 d      ringing        08:00  sat      kitchen  stream      0.200
+"
+        );
+    }
+
+    #[test]
+    fn a_quiet_window_says_whether_it_caps_its_room_now() {
+        let state = json::parse(
+            r#"{"zones":[
+{"id":"a","quiet":[{"days":["fri"],"start":"22:00","end":"07:00","limit":0.200,"active":true},{"days":["mon","tue","wed","thu","fri","sat","sun"],"start":"13:00","end":"15:00","limit":0.400,"active":false}],"quiet_enabled":true},
+{"id":"b","quiet":[],"quiet_enabled":true},
+{"id":"c","quiet":[],"quiet_enabled":false}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            quiet(&state),
+            "\
+ROOM  NOW     DAYS   HOURS        LIMIT
+a     active  fri    22:00-07:00  0.200
+a     on      daily  13:00-15:00  0.400
+c     off     -      -            -
 "
         );
     }

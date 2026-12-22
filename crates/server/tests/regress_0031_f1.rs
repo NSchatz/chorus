@@ -110,8 +110,8 @@ fn serve_forever_still_serves_a_second_client_after_the_first_stream_ends() {
             "a second client could not connect after the first stream ended, so --serve-forever \
              served exactly one client and exited. ServerConfig::once documents the flag as \
              \"Serve one client and exit, rather than serving one client after another\" and \
-             deploy/run-server.sh passes --serve-forever; crates/server/src/main.rs no longer \
-             reads config.once anywhere"
+             deploy/run-server.sh passes --serve-forever; crates/server/src/supervise.rs no \
+             longer reads config.once anywhere"
         ),
     };
     let second_bytes = drain(second);
