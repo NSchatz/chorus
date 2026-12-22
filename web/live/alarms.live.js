@@ -242,9 +242,10 @@ test("an alarm of each of the four source kinds, set through the screen, rings a
 
   // None of them is the fallback: no chime rang in another source's place,
   // the stream was fetched, and the fake Soloist was told to play the URI.
+  // The server prints an alarm's line after its state says it rings, so the lines are waited for.
+  await house.said(new RegExp(`schedule alarm=live-radio-alarm started stored=${RADIO.id} plays=player:p0`));
+  await house.said(new RegExp(`schedule alarm=live-spotify started stored=${PLAYLIST.id} plays=soloist:r0`));
   assert.doesNotMatch(house.log(), /fallback=chime/);
-  assert.match(house.log(), new RegExp(`schedule alarm=live-radio-alarm started stored=${RADIO.id} plays=player:p0`));
-  assert.match(house.log(), new RegExp(`schedule alarm=live-spotify started stored=${PLAYLIST.id} plays=soloist:r0`));
   assert.equal(stream.opened(), 1, "the server fetched the stored stream");
   assert.ok((await receiver.commands()).includes(`play ${PLAYLIST.uri}`), "the fake Soloist was told to play the stored URI");
   const state = await house.state();
