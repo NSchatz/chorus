@@ -8,11 +8,12 @@ mod common;
 
 use std::io::{ErrorKind, Read, SeekFrom, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chorus_fetch::{open, FetchError, Policy};
+use chorus_fetch::{open, open_cancellable, FetchError, Policy};
 use common::pki::Authority;
 use common::{pattern, policy, read_all, redirect, respond, status, Server};
 
@@ -217,6 +218,10 @@ fn a_server_that_does_not_speak_tls_is_a_tls_error() {
 enum Dripped {
     Handshake,
     Head,
+    /// The record that holds the body.
+    Body,
+    /// The record that holds the trailer section, after a whole chunked body.
+    Trailers,
 }
 
 /// Sends what the connection has to send, a byte every 20 ms when `slowly`.
@@ -235,7 +240,7 @@ fn send(tls: &mut rustls::ServerConnection, sock: &mut TcpStream, slowly: bool) 
     })
 }
 
-/// A TLS server for one connection that drips one part of it. Either part is
+/// A TLS server for one connection that drips one part of it. Every part is
 /// over 600 bytes, so more than 12 s of dripping.
 fn dripping_server(config: Arc<rustls::ServerConfig>, dripped: Dripped) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -259,9 +264,33 @@ fn dripping_server(config: Arc<rustls::ServerConfig>, dripped: Dripped) -> Socke
                 return;
             }
         }
-        let head = format!("HTTP/1.1 200 OK\r\nX-Pad: {}\r\n\r\n", "p".repeat(600));
-        tls.writer().write_all(head.as_bytes()).unwrap();
-        send(&mut tls, &mut sock, dripped == Dripped::Head);
+        let pad = "p".repeat(600);
+        // What comes at once, then what drips, each in a record of its own.
+        let (whole, slow) = match dripped {
+            Dripped::Handshake => (format!("HTTP/1.1 200 OK\r\nX-Pad: {pad}\r\n\r\n"), None),
+            Dripped::Head => (
+                String::new(),
+                Some(format!("HTTP/1.1 200 OK\r\nX-Pad: {pad}\r\n\r\n")),
+            ),
+            Dripped::Body => (
+                "HTTP/1.1 200 OK\r\nContent-Length: 610\r\n\r\nfirst half".into(),
+                Some(pad),
+            ),
+            Dripped::Trailers => (
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+                 a\r\nfirst half\r\na\r\nother half\r\n0\r\n"
+                    .into(),
+                Some(format!("X-Pad: {pad}\r\n\r\n")),
+            ),
+        };
+        tls.writer().write_all(whole.as_bytes()).unwrap();
+        if !send(&mut tls, &mut sock, false) {
+            return;
+        }
+        if let Some(slow) = slow {
+            tls.writer().write_all(slow.as_bytes()).unwrap();
+            send(&mut tls, &mut sock, true);
+        }
     });
     addr
 }
@@ -302,6 +331,63 @@ fn a_tls_record_dripped_slowly_is_bounded_as_a_whole() {
             began.elapsed()
         );
     }
+    std::fs::remove_file(bundle).unwrap();
+}
+
+/// Trailers that drip in are given up at the read timeout, counted for all of
+/// them, and the body, whose last chunk had arrived, is a whole one.
+#[test]
+fn trailers_dripped_slowly_end_the_body_at_the_read_timeout() {
+    let authority = Authority::new("chorus test root J");
+    let bundle = authority.bundle("trailers");
+    let impatient = Policy {
+        ca_bundle: Some(bundle.clone()),
+        read_timeout: Duration::from_secs(1),
+        ..policy()
+    };
+    let config = authority.server(&[], &[[127, 0, 0, 1]]);
+    let addr = dripping_server(config, Dripped::Trailers);
+    let mut stream = open(&format!("https://{addr}/"), &impatient).unwrap();
+    let began = Instant::now();
+    assert_eq!(read_all(&mut stream).unwrap(), b"first halfother half");
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    std::fs::remove_file(bundle).unwrap();
+}
+
+/// A record whose bytes come faster than a cancel slice never lets a wait on
+/// the socket time out, and a stop is seen all the same.
+#[test]
+fn a_stop_is_seen_while_a_record_drips_in() {
+    let authority = Authority::new("chorus test root K");
+    let bundle = authority.bundle("stopped");
+    let trusting = Policy {
+        ca_bundle: Some(bundle.clone()),
+        ..policy()
+    };
+    let config = authority.server(&[], &[[127, 0, 0, 1]]);
+    let addr = dripping_server(config, Dripped::Body);
+    let stop = Arc::new(AtomicBool::new(false));
+    let asked = Arc::clone(&stop);
+    let cancel = Arc::new(move || asked.load(Ordering::SeqCst));
+    let mut stream = open_cancellable(&format!("https://{addr}/"), &trusting, cancel).unwrap();
+    let mut half = [0u8; 10];
+    stream.read_exact(&mut half).unwrap();
+    assert_eq!(&half, b"first half");
+    let stopper = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        stop.store(true, Ordering::SeqCst);
+        Instant::now()
+    });
+    let error = stream.read(&mut half).unwrap_err();
+    let ended = Instant::now();
+    let late = ended.saturating_duration_since(stopper.join().unwrap());
+    assert_eq!(error.kind(), ErrorKind::TimedOut);
+    assert_eq!(error.to_string(), "the fetch was cancelled");
+    assert!(late < Duration::from_secs(3), "{late:?}");
     std::fs::remove_file(bundle).unwrap();
 }
 
