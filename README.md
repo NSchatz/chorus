@@ -373,7 +373,7 @@ The program's phases (BRIEF.md section 8.1):
 | Voice and announcements (20) | built in software; no microphone has been chosen or bought |
 | The app (21, 22) | built, both parts; never opened on a phone |
 | Acoustic design tools (23) | belongs to the owner's shared Python library, not this repository |
-| The speaker designs (24 to 26) | designed: the compact speaker, the two-way, the subwoofer and the LCR set, each landed in the owner's devices repo ([`docs/hardware/`](docs/hardware/), decisions 0233 and 0234); no rack amp and no soundbar ([P13](docs/proposals/P13-rack-amp-zones.md), decision 0231); nothing built or bought |
+| The speaker designs (24 to 26) | designed: the compact speaker, the two-way, the subwoofer and the LCR set, each landed in the owner's private devices repo ([`docs/hardware/`](docs/hardware/), decisions 0233 and 0234); no rack amp and no soundbar ([P13](docs/proposals/P13-rack-amp-zones.md), decision 0231); nothing built or bought, and the builds are parked since 2026-12-21, when the devices repo dropped them |
 | Finale (27) | under way: the docs, the pins ([`docs/pins.md`](docs/pins.md)) and the parity checklist; release v0.2.0 |
 
 Since 2026-10-04 the remaining work arrives as tasks from the owner's agent harness rather than as
