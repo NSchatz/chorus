@@ -922,6 +922,31 @@ impl Zones {
                 upsert(&mut self.saved, saved, |g| g.id.clone());
             }
             Command::GroupDelete { group } => {
+                // An alarm or a rule left pointing at a group that is gone is a state file the
+                // loader refuses, so nothing would be saved from then on.
+                let users: Vec<String> = self
+                    .alarms
+                    .iter()
+                    .filter(|a| a.target == *group)
+                    .map(|a| format!("alarm '{}'", a.id))
+                    .chain(
+                        self.autoplay
+                            .iter()
+                            .filter(|r| r.target == *group)
+                            .map(|r| format!("the autoplay rule of '{}'", r.input.literal())),
+                    )
+                    .collect();
+                if !users.is_empty() && self.saved.iter().any(|g| g.id == *group) {
+                    return Err(Refusal::rejected(
+                        "group",
+                        format!(
+                            "saved group '{}' is the target of {}; give each another target or \
+                             delete it first",
+                            group,
+                            users.join(", ")
+                        ),
+                    ));
+                }
                 let before = self.saved.len();
                 self.saved.retain(|g| g.id != *group);
                 if self.saved.len() == before {
