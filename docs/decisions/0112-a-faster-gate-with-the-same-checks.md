@@ -204,20 +204,19 @@ as seven jobs. `make gate-full` with nothing set still runs everything in one ru
   images and the packages. When it is about to save a new one it also runs clippy once, whose
   half of the dependencies is otherwise built only in `checks`.
 
-Measured: the step times of one serial nightly of 2026-12-21, 2,650 s in all, and the setup steps
-of run 50894144638 (about 20 s for any job, ESP-IDF 111 s, Chromium 20 s). **The job times are an
-estimate, not a measurement**, until a run of the parts replaces them:
+Measured: the step times are one serial nightly's, of 2026-12-21, 2,650 s in all. The job times,
+setup included, are the first run of the parts, 50976098140 of 2026-12-22: green, 1,989 tests, and
+13 min 54 s from the start of the first job to the end of the last.
 
-| Part | Steps | Steps' time, measured | Job, estimated |
+| Part | Steps | Steps' time in one run | Job |
 |---|---|---|---|
-| `checks` | the conventions checks, `fmt`, `clippy` | 81 s | 2 min |
-| `app` | the Home Assistant and web steps, `build`, `firmware-check`, the images, `endpoint-packages` | 640 s | 12 min |
-| `test` | `test` | 433 s | 9 min |
-| `determinism` | `determinism`, `verify`, `alsa-null` | 510 s | 10 min |
-| `firmware` | the five board images | 507 s | 11 min |
-| `emulator` | the emulator's image, `qemu-boot`, `ota-qemu` | 479 s | 11 to 12 min |
-| `verdict` | `firmware-profiles` | 0 s | under 1 min |
+| `checks` | the conventions checks, `fmt`, `clippy` | 81 s | 110 s |
+| `app` | the Home Assistant and web steps, `build`, `firmware-check`, the images, `endpoint-packages` | 640 s | 694 s |
+| `test` | `test` | 433 s | 526 s |
+| `determinism` | `determinism`, `verify`, `alsa-null` | 510 s | 583 s |
+| `firmware` | the five board images | 507 s | 583 s |
+| `emulator` | the emulator's image, `qemu-boot`, `ota-qemu` | 479 s | 568 s |
+| `verdict` | `firmware-profiles` | 0 s | 24 s |
 
-`test`, `determinism` and `emulator` build the workspace themselves, about 1 minute each, counted
-in the estimate. The whole run is then about 14 to 15 minutes. `tools/gate-targets-test.sh` runs
+One run is one sample: a nightly's times vary by some minutes. `tools/gate-targets-test.sh` runs
 every part and one run on stubs of their tools and compares the commands.
