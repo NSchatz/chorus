@@ -380,8 +380,7 @@ pub const NOUNS: &[Noun] = &[
             },
             Verb {
                 name: "set",
-                operands: "<id> <target> <time> <days> <source> <volume> [--ramp <seconds>] \
-                           [--duration <minutes>] [--off]",
+                operands: "<id> <target> <time> <days> <source> <volume> [flags]",
                 flags: &["--ramp", "--duration", "--off"],
                 about: "make an alarm, or replace the one with this id",
                 sends: &["alarm_set"],

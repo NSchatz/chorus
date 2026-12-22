@@ -566,6 +566,13 @@ pub fn render(state: &Value, view: &View, as_json: bool) -> Result<String, Strin
         View::Inputs => either(array(items(state, "inputs")), inputs(state)),
         View::InputLabels => either(array(items(state, "input_labels")), input_labels(state)),
         View::Alarms => either(array(items(state, "alarms")), alarms(state)),
+        View::Snooze(alarm) => either(
+            array(items(state, "alarms")),
+            format!(
+                "{}: snoozed if it was ringing; 'chorusctl alarms list' shows the time left\n",
+                alarm
+            ),
+        ),
         View::Sources => either(array(items(state, "stored_sources")), sources(state)),
         View::Endpoints => either(
             object(vec![

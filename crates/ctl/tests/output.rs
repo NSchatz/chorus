@@ -344,6 +344,23 @@ fn a_mutating_verb_prints_what_it_changed_and_with_json_the_whole_answer() {
 }
 
 #[test]
+fn a_snooze_does_not_read_the_answer_as_the_alarms_present_state() {
+    // The server answers with the alarm no longer ringing and its snooze not
+    // yet recorded: a listing of that state would call it `on`.
+    let state = vector("v2/state-rich").replace(r#""ringing":true"#, r#""ringing":false"#);
+    let fake = Fake::answering(&[("200 OK", &state)]);
+    let outcome = ctl(&fake.address, &["alarms", "snooze", "wake"]);
+    assert_eq!(
+        (outcome.code, outcome.stdout.as_str()),
+        (
+            0,
+            "wake: snoozed if it was ringing; 'chorusctl alarms list' shows the time left\n"
+        )
+    );
+    fake.requests();
+}
+
+#[test]
 fn a_mutating_verb_whose_subject_is_gone_from_the_answer_says_ok() {
     // `endpoints name` shows the speaker; this answer has no such speaker, as
     // the state after a concurrent `forget` would not.

@@ -96,11 +96,11 @@ inputs: the line inputs endpoints offer
   unlabel <input>              remove an input's label
 
 alarms: the alarms: set, stop, snooze and delete them
-  list                                                                                                 every alarm: when, where, what it plays, and if it rings or snoozes
-  set <id> <target> <time> <days> <source> <volume> [--ramp <seconds>] [--duration <minutes>] [--off]  make an alarm, or replace the one with this id
-  stop <id>                                                                                            stop an alarm that is ringing, and clear its snooze
-  snooze <id> [<minutes>]                                                                              snooze a ringing alarm, 1 to 1440 minutes; default 9
-  delete <id>                                                                                          delete an alarm
+  list                                                       every alarm: when, where, what it plays, and if it rings or snoozes
+  set <id> <target> <time> <days> <source> <volume> [flags]  make an alarm, or replace the one with this id
+  stop <id>                                                  stop an alarm that is ringing, and clear its snooze
+  snooze <id> [<minutes>]                                    snooze a ringing alarm, 1 to 1440 minutes; default 9
+  delete <id>                                                delete an alarm
 
 sources: the stored sources an alarm can play (stored:<id>)
   list                              every stored source: kind, name, value
@@ -237,17 +237,21 @@ A label is kept whether or not the input is offered now.
 | `alarms snooze <id> [<minutes>]` | `alarm_snooze` | the state message |
 | `alarms delete <id>` | `alarm_delete` | the state message |
 
-`alarms set` makes an alarm or replaces the whole of the one with that id: what the line does not
-say is the default, not what the alarm had. The target is a room or a saved group, the time is
-`HH:MM` on the server's clock, and the days are names in week order (`mon,wed,fri`), `daily`, or
-`once` for the next time it is that time. The source is `stream`, `chime:<name>`,
-`line-in:<endpoint>/<input>`, `player:<id>` or `stored:<id>` (`sources`, below). The defaults are
-the app's: `--ramp 30`, `--duration 60`. `--duration 0` plays until stopped, and `--off` keeps the
-alarm without letting it ring.
+`alarms set` makes an alarm or replaces the whole of the one with that id, clearing its snooze:
+what the line does not say is the default, not what the alarm had. The target is a room or a saved
+group, the time is `HH:MM` in the server's time zone (its `--tz`), and the days are names in week
+order (`mon,wed,fri`), `daily`, or `once` for the next time it is that time. The source is
+`stream`, `chime:<name>`, `line-in:<endpoint>/<input>` or `stored:<id>` (`sources`, below); the
+catalog also takes `none` and `player:<id>`, and an alarm on either rings the fallback chime. The
+defaults are the app's: `--ramp 30`, `--duration 60`. `--duration 0` plays until stopped, and
+`--off` keeps the alarm without letting it ring.
 
-`alarms snooze` with no minutes leaves the length to the server, 9 minutes (ADR 0281). Stopping or
-snoozing an alarm that is not ringing is not an error; the list printed says what each alarm is
-doing now: `ringing`, `snoozed 5 min` (the minutes left, rounded up), `on` or `off`.
+`alarms list` says what each alarm is doing now: `ringing`, `snoozed 5 min` (the minutes left,
+rounded up), `on` or `off`. `alarms snooze` with no minutes leaves the length to the server, 9
+minutes (ADR 0281). The server answers a snooze before its schedule has recorded it, so the verb
+prints no list and its `--json` state does not show the snooze yet; `alarms list` a moment later
+does. Stopping or snoozing an alarm that is not ringing is not an error; an id no alarm has is the
+server's refusal (exit 3).
 
 ### sources
 

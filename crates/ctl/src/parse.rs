@@ -47,6 +47,9 @@ pub enum View {
     InputLabels,
     /// The alarms.
     Alarms,
+    /// What a snooze asked for. The server answers before its schedule has
+    /// recorded the snooze, so the state it answers cannot show one.
+    Snooze(String),
     /// The stored sources.
     Sources,
     /// The speakers and the endpoints.
@@ -532,7 +535,8 @@ fn build(
                     ))
                 }
             };
-            send(Command::AlarmSnooze { alarm, minutes }, View::Alarms)
+            let shows = View::Snooze(alarm.clone());
+            send(Command::AlarmSnooze { alarm, minutes }, shows)
         }
         ("alarms", "delete") => {
             let [alarm] = exactly(operands, line)?;
