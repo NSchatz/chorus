@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# The release path (ADR 0235's note of 2026-12-21), with a stub registry and a stub `gh`: what
+# tools/push-images.sh and tools/publish-release.sh do in each state a run can find, and the
+# shape of the workflows that call them. Builds nothing, publishes nothing, needs no network.
+#
+#   bash tools/release-path-test.sh
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+fails=0
+pass() { echo "ok   $1"; }
+fail() {
+    echo "FAIL $1: $2" >&2
+    fails=$((fails + 1))
+}
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY IMAGES_OUT REGISTRY_TOKEN
+
+# --- stubs -------------------------------------------------------------------
+
+mkdir -p "$T/bin"
+# `mise exec <crane> -- crane <args>`: a registry in $REG, one file per name:tag holding its
+# digest. $REG/broken-<name> makes reading that name an error, $REG/nopush-<name> its push.
+cat > "$T/bin/mise" <<'STUB'
+#!/usr/bin/env bash
+while [ "$1" != -- ]; do shift; done
+shift 2
+key() { local r="${1##*/}"; echo "${r/:/@}"; }
+case "$1" in
+    digest)
+        k="$(key "$2")"
+        if [ -e "$REG/broken-${k%@*}" ]; then echo "Error: GET $2: UNAUTHORIZED: denied" >&2; exit 1; fi
+        if [ -e "$REG/$k" ]; then cat "$REG/$k"; exit 0; fi
+        echo "Error: GET $2: MANIFEST_UNKNOWN: manifest unknown" >&2
+        exit 1
+        ;;
+    push)
+        k="$(key "$3")"
+        [ ! -e "$REG/nopush-${k%@*}" ] || { echo "Error: broken pipe" >&2; exit 1; }
+        jq -r '.manifests[0].digest' "$2/index.json" > "$REG/$k"
+        echo "push $k" >> "$REG/log"
+        ;;
+    *) exit 64 ;;
+esac
+STUB
+# `gh release view|create|upload|edit`: one release in $REL (state, files/, body).
+cat > "$T/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+[ "$1" = release ] || exit 64
+verb="$2"
+shift 3
+[ ! -e "$REL/broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+echo "$verb $*" >> "$REL/log"
+case "$verb" in
+    view)
+        [ -e "$REL/state" ] || { echo "release not found" >&2; exit 1; }
+        for f in "$REL"/files/*; do
+            [ -e "$f" ] || continue
+            jq -n --arg n "${f##*/}" --arg d "sha256:$(sha256sum < "$f" | cut -d' ' -f1)" '{name: $n, digest: $d}'
+        done | jq -s --arg s "$(cat "$REL/state")" '{isDraft: ($s == "draft"), assets: .}'
+        ;;
+    create)
+        [[ " $* " == *" --draft "* && " $* " == *" --verify-tag "* ]] || exit 65
+        mkdir -p "$REL/files"
+        echo draft > "$REL/state"
+        ;;
+    upload)
+        for f in "$@"; do
+            case "$f" in --*) continue ;; esac
+            if [ "${f##*/}" = "$(cat "$REL/noupload" 2> /dev/null)" ]; then echo "HTTP 500" >&2; exit 1; fi
+            cp "$f" "$REL/files/"
+        done
+        ;;
+    edit)
+        while [ $# -gt 0 ]; do
+            [ "$1" != --notes-file ] || cp "$2" "$REL/body"
+            shift
+        done
+        echo published > "$REL/state"
+        ;;
+    *) exit 64 ;;
+esac
+STUB
+chmod +x "$T/bin/mise" "$T/bin/gh"
+PATH="$T/bin:$PATH"
+
+A="sha256:$(printf 'a%.0s' {1..64})"
+B="sha256:$(printf 'b%.0s' {1..64})"
+C="sha256:$(printf 'c%.0s' {1..64})"
+# layout <tar> <digest>...: an OCI layout tarball whose index lists those manifests.
+layout() {
+    local out="$1" d
+    shift
+    mkdir -p "$T/layout"
+    for d in "$@"; do jq -n --arg d "$d" '{digest: $d}'; done | jq -s '{manifests: .}' > "$T/layout/index.json"
+    tar -cf "$out" -C "$T/layout" index.json
+}
+layout "$T/server.tar" "$A"
+layout "$T/soloist.tar" "$B"
+layout "$T/two.tar" "$A" "$B"
+
+# expect <case> <0|1> <text> <command...>: the exit code, and the text in what it printed.
+expect() {
+    local name="$1" code="$2" text="$3" got=0
+    shift 3
+    "$@" > "$T/out" 2>&1 || got=$?
+    if [ "$got" != "$code" ]; then
+        fail "$name" "exit $got, not $code: $(cat "$T/out")"
+        return 1
+    elif ! grep -q -F -- "$text" "$T/out"; then
+        fail "$name" "did not print '$text': $(cat "$T/out")"
+        return 1
+    fi
+}
+# same <case> <file> <expected>: the file holds exactly this ('' also when it is absent).
+same() {
+    local got
+    got="$(cat "$2" 2> /dev/null || true)"
+    [ "$got" = "$3" ] || { fail "$1" "$2 holds '$got', not '$3'"; return 1; }
+}
+
+# --- tools/push-images.sh ----------------------------------------------------
+
+registry() { REG="$(mktemp -d "$T/reg.XXXX")"; export REG; }
+push() {
+    bash tools/push-images.sh ghcr.io/o 1.2.3 \
+        "chorus-server=${SERVER:-$T/server.tar}=${WANT:-}" "chorus-soloist=$T/soloist.tar"
+}
+both="push chorus-server@1.2.3
+push chorus-soloist@1.2.3"
+
+n=push_absent_pushes_both
+registry
+expect "$n" 0 "ghcr.io/o/chorus-soloist:1.2.3@$B" env IMAGES_OUT="$T/images.md" bash tools/push-images.sh \
+    ghcr.io/o 1.2.3 "chorus-server=$T/server.tar=$A" "chorus-soloist=$T/soloist.tar" &&
+    same "$n" "$REG/log" "$both" &&
+    same "$n" "$T/images.md" "- \`ghcr.io/o/chorus-server:1.2.3@$A\`
+- \`ghcr.io/o/chorus-soloist:1.2.3@$B\`" && pass "$n"
+
+n=push_again_pushes_nothing
+: > "$REG/log"
+expect "$n" 0 "is there already" push && same "$n" "$REG/log" "" && pass "$n"
+
+n=push_resumes_after_a_failed_push
+registry
+touch "$REG/nopush-chorus-soloist"
+expect "$n" 1 "the push failed" push && rm "$REG/nopush-chorus-soloist" &&
+    expect "$n" 0 "pushed" push && same "$n" "$REG/log" "$both" && pass "$n"
+
+n=push_refuses_another_digest_before_any_push
+registry
+echo "$C" > "$REG/chorus-soloist@1.2.3"
+expect "$n" 1 "is not replaced" push && same "$n" "$REG/log" "" && pass "$n"
+
+n=push_refuses_an_unreadable_registry
+registry
+touch "$REG/broken-chorus-soloist"
+expect "$n" 1 "could not tell" push && same "$n" "$REG/log" "" && pass "$n"
+
+n=push_refuses_an_unexpected_build
+registry
+WANT="$C" expect "$n" 1 "expected $C" push && same "$n" "$REG/log" "" && pass "$n"
+
+n=push_refuses_two_manifests
+registry
+SERVER="$T/two.tar" expect "$n" 1 "exactly one manifest" push && same "$n" "$REG/log" "" && pass "$n"
+
+# --- tools/publish-release.sh ------------------------------------------------
+
+mkdir "$T/dist"
+echo "the notes" > "$T/dist/NOTES.md"
+echo one > "$T/dist/one.bin"
+echo two > "$T/dist/two.bin"
+release() { REL="$(mktemp -d "$T/rel.XXXX")"; export REL; }
+publish() { bash tools/publish-release.sh v1.2.3 "$T/dist" "$T/images.md"; }
+
+n=release_is_created_with_the_images_in_its_notes
+release
+expect "$n" 0 "published v1.2.3: 2 assets" publish && same "$n" "$REL/state" published &&
+    same "$n" "$REL/body" "the notes
+
+Images in the registry, by digest:
+$(cat "$T/images.md")" && pass "$n"
+
+n=release_again_changes_nothing
+: > "$REL/log"
+expect "$n" 0 "published already" publish && same "$n" "$REL/log" "view --json isDraft,assets" && pass "$n"
+
+n=release_published_with_other_files_is_refused
+echo other > "$REL/files/two.bin"
+: > "$REL/log"
+expect "$n" 1 "a release is not changed" publish && same "$n" "$REL/log" "view --json isDraft,assets" && pass "$n"
+
+n=release_stays_a_draft_until_whole_and_resumes
+release
+echo two.bin > "$REL/noupload"
+expect "$n" 1 "still a draft" publish && same "$n" "$REL/state" draft && rm "$REL/noupload" &&
+    expect "$n" 0 "published v1.2.3: 2 assets" publish && same "$n" "$REL/state" published && pass "$n"
+
+n=release_draft_with_a_foreign_file_is_refused
+release
+mkdir "$REL/files"
+echo draft > "$REL/state"
+echo x > "$REL/files/foreign.bin"
+expect "$n" 1 "does not hold exactly" publish && same "$n" "$REL/state" draft && pass "$n"
+
+n=release_unreadable_is_refused
+release
+touch "$REL/broken"
+expect "$n" 1 "could not tell" publish && pass "$n"
+
+n=release_without_pushed_images_is_refused
+release
+expect "$n" 1 "no pushed chorus-server image" bash tools/publish-release.sh v1.2.3 "$T/dist" /dev/null &&
+    same "$n" "$REL/log" "" && pass "$n"
+
+# --- the workflows -----------------------------------------------------------
+
+rel=.github/workflows/release.yml
+# job <workflow> <id>: that job's block.
+job() { awk -v id="  $2:" '$0 == id {on = 1; print; next} on && /^  [a-z]/ {exit} on' "$1"; }
+
+n=only_release_yml_starts_on_a_tag
+tagged="$(grep -l -E '^    tags:' .github/workflows/*.yml | paste -sd' ' -)"
+if [ "$tagged" = "$rel" ]; then pass "$n"; else fail "$n" "started by a tag: $tagged"; fi
+
+n=release_jobs_run_in_order
+bad=()
+grep -qx '    needs: build' <<< "$(job "$rel" images)" || bad+=("images does not need build")
+grep -qx '    needs: \[build, images\]' <<< "$(job "$rel" release)" || bad+=("release does not need build and images")
+# A status function in a job's `if` would run it after a failure.
+if grep -n -E 'always\(\)|failure\(\)|cancelled\(\)|continue-on-error' "$rel" > "$T/out"; then
+    bad+=("a job can run after a failed one: $(cat "$T/out")")
+fi
+for j in images release; do
+    grep -qx "    if: github.event_name == 'push' || !inputs.dry-run" <<< "$(job "$rel" "$j")" || bad+=("$j runs in a dry run")
+done
+if [ "${#bad[@]}" -eq 0 ]; then pass "$n"; else fail "$n" "${bad[*]}"; fi
+
+n=jobs_that_write_build_nothing
+bad=()
+for w in .github/workflows/*.yml; do
+    while read -r j; do
+        block="$(job "$w" "$j")"
+        grep -q -E '^      [a-z-]+: write$' <<< "$block" || continue
+        ! grep -q -E '\b(make|cargo) [a-z]' <<< "$(grep -v '^ *\(#\|- name:\|name:\)' <<< "$block")" || bad+=("$w $j")
+    done < <(sed -n '/^jobs:$/,$ s/^  \([a-z][a-z0-9-]*\):$/\1/p' "$w")
+done
+if [ "${#bad[@]}" -eq 0 ]; then pass "$n"; else fail "$n" "a job with a write permission builds: ${bad[*]}"; fi
+
+if [ "$fails" -ne 0 ]; then
+    echo "release path: $fails failed" >&2
+    exit 1
+fi
