@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The release path (ADR 0235's note of 2026-12-21), with a stub registry and a stub `gh`: what
-# tools/push-images.sh and tools/publish-release.sh do in each state a run can find, and the
-# shape of the workflows that call them. Builds nothing, publishes nothing, needs no network.
+# tools/push-images.sh and tools/publish-release.sh do in each state a run can find, the
+# shape of the workflows that call them, and tools/release.sh's refusal without an ESP-IDF
+# environment. Builds nothing, publishes nothing, needs no network.
 #
 #   bash tools/release-path-test.sh
 set -euo pipefail
@@ -215,6 +216,42 @@ n=release_without_pushed_images_is_refused
 release
 expect "$n" 1 "no pushed chorus-server image" bash tools/publish-release.sh v1.2.3 "$T/dist" /dev/null &&
     same "$n" "$REL/log" "" && pass "$n"
+
+# --- tools/release.sh: the ESP-IDF environment -------------------------------
+
+# In a directory that is no repository, so whatever gets past the refusal stops at once.
+mkdir -p "$T/tree/tools"
+cp tools/release.sh "$T/tree/tools/"
+cp Makefile "$T/tree/"
+echo 'version = "1.2.3"' > "$T/tree/Cargo.toml"
+# release_in <VAR=value>...: make release there, with only these ESP-IDF variables set.
+release_in() {
+    env -u IDF_PATH -u CHORUS_IDF_ENV -u MAKEFLAGS -u MAKELEVEL GIT_CEILING_DIRECTORIES="$T" "$@" \
+        make -s -C "$T/tree" -o tools-executable release VERSION=1.2.3
+}
+
+n=release_refuses_without_an_idf_environment
+expect "$n" 2 "set CHORUS_IDF_ENV" release_in && pass "$n"
+
+n=release_refuses_an_idf_environment_that_is_no_file
+expect "$n" 2 "CHORUS_IDF_ENV=$T/absent.sh is not a file" release_in CHORUS_IDF_ENV="$T/absent.sh" && pass "$n"
+
+n=release_takes_the_idf_environment_it_is_given
+bad=()
+: > "$T/idf.sh"
+for v in CHORUS_IDF_ENV="$T/idf.sh" IDF_PATH="$T"; do
+    release_in "$v" > "$T/out" 2>&1 || true
+    ! grep -q 'IDF' "$T/out" && grep -q 'not a git repository' "$T/out" || bad+=("$v: $(cat "$T/out")")
+done
+if [ "${#bad[@]}" -eq 0 ]; then pass "$n"; else fail "$n" "${bad[*]}"; fi
+
+n=release_yml_sets_the_idf_environment
+# shellcheck disable=SC2016 # the workflow's own text
+if grep -q 'echo "CHORUS_IDF_ENV=$HOME/idf-env.sh" >> "$GITHUB_ENV"' .github/workflows/release.yml; then
+    pass "$n"
+else
+    fail "$n" "release.yml's build does not set CHORUS_IDF_ENV"
+fi
 
 # --- the workflows -----------------------------------------------------------
 

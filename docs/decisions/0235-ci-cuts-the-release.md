@@ -63,6 +63,8 @@ release attached. Amended:
    `full-gate` pull request runs on a test merge, not on the squash commit. No run, one in
    progress, a red one and an API error each refuse by name (`tools/full-gate-green.sh`). A dry
    run asks and only warns, so it stays possible without one.
+8. **`tools/release.sh` names no machine's ESP-IDF.** It fell back to a path that exists on one
+   host; it now refuses first of all when neither `CHORUS_IDF_ENV` nor `IDF_PATH` is set.
 
 `tools/release-path-test.sh` (`make verify`) holds the two scripts, on a stub registry and a stub
 `gh`, and the order and permissions of the jobs; `tools/full-gate-green-test.sh` holds item 7.

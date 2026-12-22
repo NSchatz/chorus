@@ -34,6 +34,7 @@
 # before the digests are written, so the two cannot drift apart.
 #
 # Refuses by name when: the version does not match Cargo.toml's workspace version,
+# no ESP-IDF environment is named (IDF_PATH, or CHORUS_IDF_ENV: the script that exports it),
 # the tree is dirty, HEAD is not on origin/main, or ESP-IDF is not the pinned one
 # (tools/firmware-image.sh's own refusal).
 
@@ -78,6 +79,14 @@ VER="${1:-${VERSION:-}}"
 [ -n "$VER" ] || { echo "release: REFUSED: no version (make release VERSION=x.y.z)"; exit 2; }
 CARGO_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
 [ "$VER" = "$CARGO_VER" ] || { echo "release: REFUSED: VERSION=$VER but Cargo.toml says $CARGO_VER"; exit 2; }
+# Asked here, not after the images are built: step 3 needs it.
+if [ -z "${IDF_PATH:-}" ]; then
+    if [ -z "${CHORUS_IDF_ENV:-}" ]; then
+        echo "release: REFUSED: no ESP-IDF environment: set CHORUS_IDF_ENV to the script that exports the pinned ESP-IDF (firmware/config/endpoint.conf), or IDF_PATH in an environment already exported"
+        exit 2
+    fi
+    [ -f "$CHORUS_IDF_ENV" ] || { echo "release: REFUSED: CHORUS_IDF_ENV=$CHORUS_IDF_ENV is not a file; set it to the script that exports the pinned ESP-IDF"; exit 2; }
+fi
 [ -z "$(git status --porcelain)" ] || { echo "release: REFUSED: the tree is not clean"; git status --short; exit 2; }
 git fetch -q origin main
 git merge-base --is-ancestor HEAD origin/main || { echo "release: REFUSED: HEAD $(git rev-parse --short HEAD) is not on origin/main"; exit 2; }
@@ -135,7 +144,7 @@ SOLOIST_SNAPSHOT="$(sed -n 's/^# snapshot = //p' deploy/soloist/debian-sources.p
 # 3. The endpoint firmware image (ESP-IDF at the pinned version; guard-checked).
 if [ -z "${IDF_PATH:-}" ]; then
     # shellcheck disable=SC1090 # the rootless install's environment script
-    . "${CHORUS_IDF_ENV:-/cache/esp/chorus-idf-export.sh}" > /dev/null
+    . "$CHORUS_IDF_ENV" > /dev/null
 fi
 FW="$TD/release-fw-$VER"
 rm -rf "$FW"

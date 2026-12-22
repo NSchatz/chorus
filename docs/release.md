@@ -58,7 +58,7 @@ release. Nothing is built on a workstation or the agent host.
    | Job | Token | Does |
    |---|---|---|
    | `gate` | read-only | `tools/full-gate-green.sh` refuses unless the full gate is green on the tagged commit |
-   | `build` | read-only | `make release VERSION=<ver>` on the tagged commit. `tools/release.sh` refuses by name on a dirty tree, a commit not on `origin/main`, a version that differs from `Cargo.toml`, or an ESP-IDF that is not the pinned one, and holds `dist/v<ver>/` to `tools/release.sh --list`; the directory is the workflow artifact `chorus-v<ver>` |
+   | `build` | read-only | `make release VERSION=<ver>` on the tagged commit. `tools/release.sh` refuses by name on a dirty tree, a commit not on `origin/main`, a version that differs from `Cargo.toml`, no ESP-IDF environment named (`CHORUS_IDF_ENV` or `IDF_PATH`; the job sets the first), or an ESP-IDF that is not the pinned one, and holds `dist/v<ver>/` to `tools/release.sh --list`; the directory is the workflow artifact `chorus-v<ver>` |
    | `images` | `packages: write` | `tools/push-images.sh` pushes the two image tarballs of that directory, the very ones the build tested, as `ghcr.io/nschatz/chorus-server:<ver>` and `ghcr.io/nschatz/chorus-soloist:<ver>` |
    | `release` | `contents: write` | `tools/publish-release.sh` creates the GitHub release: `NOTES.md` and the pushed `image@digest` lines as the notes, every other file attached. It stays a draft until it holds exactly those files by sha256 |
 
