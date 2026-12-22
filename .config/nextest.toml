@@ -36,7 +36,7 @@ firmware-build = { max-threads = 1 }
 filter = '''
 package(chorus-server) & (
     binary(tv_low_latency) | binary(tv_capture_rate_match) | binary(alarms_sleep_autoplay)
-    | binary(regress_0031_f1) | binary(dsp_end_to_end) | binary(front_panel)
+    | binary(dsp_end_to_end) | binary(front_panel)
     | binary(cec_tv) | binary(fifo_source) | binary(player_port) | binary(media_player)
     | binary(upnp_control_point) | binary(openhome_control_point)
     | (binary(line_in_sharing) & test(~a_second_group_sharing))
@@ -101,11 +101,6 @@ slow-timeout = { period = "150s", terminate-after = 1 }
 [[profile.default.overrides]]
 filter = 'package(chorus-server) & binary(adoption) & test(=a_new_speaker_is_adopted_named_and_assigned_a_room)'
 slow-timeout = { period = "80s", terminate-after = 1 }
-
-# 20.723 s.
-[[profile.default.overrides]]
-filter = 'package(chorus-server) & binary(regress_0031_f1) & test(=serve_forever_still_serves_a_second_client_after_the_first_stream_ends)'
-slow-timeout = { period = "70s", terminate-after = 1 }
 
 # 22.778 s.
 [[profile.default.overrides]]

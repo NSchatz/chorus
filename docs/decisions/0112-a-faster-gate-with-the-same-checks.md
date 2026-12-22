@@ -154,3 +154,16 @@ The gate's own before and after are in the pull request that adds this record.
 - **The second runner-only failure**: systemd 255's `systemd-analyze verify` on the runner does
   not flag the misspelt directive `tools/endpoint-package.sh` plants to prove the check works.
   Not trivial; it matters only if CI's triggers come back.
+
+## Shortening the wall-clock chain (2026-12-21)
+
+The chain is as long as the whole test step: 432.3 s of 432.308 s in run 50853838295, 422.4 s of
+422.428 s in run 50882153405. Decision 2's group is for tests graded on time, so a test in it
+that is not graded on time only makes the chain longer.
+
+- `regress_0031_f1` leaves the group. Its 20.9 s was two reads that each ended at their 10 s
+  read timeout, because the server keeps a connection open after `stream_end`. Each read now
+  ends at `stream_end`, and a stream without one fails the test. The second client connects once
+  the server says it waits for one: `main.rs` discards the arrivals of the stream that ended, and
+  a client that connects between `stream_end` and that moment can be discarded with them. The
+  timeouts left in it only bound a hang.

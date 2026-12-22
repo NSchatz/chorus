@@ -53,3 +53,11 @@ both runs and keeps the 60 s default.
 slower one's limit covers it. The slowest test left at the default is
 `chorus-client-linux::soak_72h seventy_two_modelled_hours_hold_the_bound_and_every_resync_has_a_name`,
 19.331 s at its slower, 0.67 s under a third of 60 s.
+
+## Changed since (2026-12-21)
+
+The table above is what those two runs measured, and is kept as it was. These rows no longer
+describe a limit in `.config/nextest.toml`; no time after the change is claimed here:
+
+- `regress_0031_f1`: its reads end at the stream's end instead of at a 10 s timeout (ADR 0112,
+  the note of 2026-12-21), so it has the 60 s default.
