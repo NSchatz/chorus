@@ -34,16 +34,21 @@ use crate::status::report;
 /// works again, and that a run which is stopping does not wait for it.
 const RETRY: Duration = Duration::from_millis(100);
 
+/// After how many failed tries in a row a listener is said again, about once
+/// a minute at [`RETRY`]: an error that does not pass leaves a port nobody
+/// can connect to, and the newest lines of the log must show it.
+const SAY_AGAIN: u64 = 600;
+
 /// Accept on `listener`, which the log calls `name`, and hand every
 /// connection to `hand_over`, until `keep` is cleared.
 ///
-/// An error that passes is said once and tried again ([`accept_from`]). One
+/// An error that may pass is said and tried again ([`accept_from`]). One
 /// that says there is no listener any more never passes, and then the process
-/// ends, with the exit code of a socket that could not be bound: what starts
-/// it again (`restart:` in `deploy/compose.yaml`) is what gives it a listener
-/// again, and a server that nobody can reach must not look like one that
-/// works. It ends from here because the supervisor may be waiting, with no
-/// timeout, for a client that can no longer connect (`crate::supervise`).
+/// ends, with the exit code of a speakers' port that could not be bound: what
+/// starts it again (`restart:` in `deploy/compose.yaml`) is what gives it a
+/// listener again, and a server that nobody can reach must not look like one
+/// that works. It ends from here because the supervisor may be waiting, with
+/// no timeout, for a client that can no longer connect (`crate::supervise`).
 pub fn accept_each(
     name: &str,
     listener: &TcpListener,
@@ -74,8 +79,8 @@ pub fn accept_each(
 ///
 /// The first error in a row is said, and tried again at once: one that was a
 /// single connection's is gone with it. The next ones rest for [`RETRY`]
-/// each, whatever they are, so that no error can make this loop spin. The
-/// first connection after them is said too.
+/// each, whatever they are, so that no error can make this loop spin, and
+/// every [`SAY_AGAIN`]th is said. The first connection after them is said too.
 fn accept_from<C>(
     name: &str,
     keep: &AtomicBool,
@@ -100,12 +105,13 @@ fn accept_from<C>(
             Err(e) if no_listener(&e) => return Err(e),
             Err(e) => {
                 failed += 1;
-                if failed == 1 {
+                if failed % SAY_AGAIN == 1 {
                     say(
                         &format!("{} could not take a connection, and goes on trying", name),
                         &e.to_string(),
                     );
-                } else {
+                }
+                if failed > 1 {
                     rest(RETRY);
                 }
             }
@@ -268,6 +274,28 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn an_error_that_lasts_is_said_again_about_once_a_minute() {
+        let mut script: Vec<_> = (0..1_201).map(|_| Err(errno(24))).collect();
+        script.push(Ok(0));
+        let ran = run(script);
+        let failed = format!(
+            "the test listener could not take a connection, and goes on trying: {}",
+            errno(24)
+        );
+        assert_eq!(
+            ran.said,
+            [
+                failed.as_str(),
+                failed.as_str(),
+                failed.as_str(),
+                "the test listener takes connections again: failed_tries=1201",
+            ]
+        );
+        assert_eq!(ran.rests.len(), 1_200);
+        assert_eq!(RETRY * SAY_AGAIN as u32, Duration::from_secs(60));
     }
 
     #[test]

@@ -1886,8 +1886,9 @@ them. `crates/server/tests/control_thread_population.rs` grades it against
 A thread that ended would be missed until the server is started again, so the
 ones that accept and serve connections go on after a failure
 (`crates/server/src/listening.rs`). A listener (the speakers', the control
-plane's, the renderers') that cannot accept says so once in the log, tries again
-every tenth of a second, and says when it takes connections again. A worker that
+plane's, the renderers') that cannot accept says so in the log, and again about
+once a minute while it lasts, tries again every tenth of a second, and says when
+it takes connections again. A worker that
 panics on one connection, or either thread of a speaker's slot, closes that
 connection and takes the next. Only a listener whose socket is gone for good
 ends anything, and that is the whole server, with exit code 4: nobody could

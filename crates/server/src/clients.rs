@@ -738,8 +738,8 @@ mod tests {
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        let (reader, writer) = v2_endpoint(client);
-        assert_answered(reader, writer);
+        let (mut reader, mut writer) = v2_endpoint(client);
+        assert_answered(&mut reader, &mut writer);
         assert_eq!(router.count(), 1);
     }
 
@@ -769,12 +769,12 @@ mod tests {
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        let (reader, writer) = v2_endpoint(client);
-        assert_answered(reader, writer);
+        let (mut reader, mut writer) = v2_endpoint(client);
+        assert_answered(&mut reader, &mut writer);
     }
 
-    /// One time-sync exchange over an endpoint's session.
-    fn assert_answered(mut reader: SecureReader<TcpStream>, mut writer: SecureWriter<TcpStream>) {
+    /// One time-sync exchange over an endpoint's session, which stays open.
+    fn assert_answered(reader: &mut SecureReader<TcpStream>, writer: &mut SecureWriter<TcpStream>) {
         let request = encode(&Message::TimeSync(TimeSync {
             t0_ns: 77,
             t1_ns: 0,
