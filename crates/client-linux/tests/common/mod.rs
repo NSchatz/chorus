@@ -34,6 +34,15 @@
 //! report their delay the way `alsa` defines it, and neither infers an
 //! underrun from that delay.
 //!
+//! # Who starts a modelled card
+//!
+//! The sink over it. A card keeps what it is handed and plays none of it until
+//! it is started, and by itself it starts only when its whole ring is full, which
+//! the client never makes it. Both models are like that, and `never_started` puts
+//! them under a sink that forgets. That the shipped sink does not forget, at the
+//! first write and after an underrun, is held in `crates/alsa`, where it starts
+//! the card, against a modelled card behind the library's own entry points.
+//!
 //! An hour of modelled time is a MODELLED result and is never a measurement.
 //! `docs/verification-record.md` says so where the numbers are recorded.
 //!
@@ -69,11 +78,14 @@ pub struct ModelledDevice {
     played: u64,
     last_tick: Instant,
     in_xrun: bool,
-    /// True between a drain and the next write. A stopped device is not an
-    /// underrunning one: a real `snd_pcm_drain` leaves the stream in SETUP,
-    /// not in XRUN, which is exactly why draining is the right way to end a
-    /// run and letting the ring dry out is not.
+    /// Not playing: nothing has started it yet, or it ran dry, or it was
+    /// drained. A drained device is not an underrunning one: a real
+    /// `snd_pcm_drain` leaves the stream in SETUP, not in XRUN, which is exactly
+    /// why draining is the right way to end a run and letting the ring dry out
+    /// is not.
     stopped: bool,
+    /// Whether the sink over this card starts it, as the shipped one does.
+    started_by_write: bool,
     underruns: u64,
     /// Set to make every call fail, which is how a device going away mid-run
     /// is modelled.
@@ -95,10 +107,16 @@ impl ModelledDevice {
             last_tick: Instant::now(),
             in_xrun: false,
             stopped: true,
+            started_by_write: true,
             underruns: 0,
             fails_from: Arc::new(Mutex::new(None)),
             reports_zero_delay: false,
         }
+    }
+
+    /// Put it under a sink that never starts its card.
+    pub fn never_started(&mut self) {
+        self.started_by_write = false;
     }
 
     /// A handle that makes the device fail from now on, modelling a device
@@ -120,6 +138,14 @@ impl ModelledDevice {
 
     fn failed(&self) -> bool {
         self.fails_from.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    /// Start the card, if it is not playing already.
+    fn start(&mut self) {
+        if self.stopped {
+            self.stopped = false;
+            self.last_tick = Instant::now();
+        }
     }
 
     /// Advance the model to now: the DAC has consumed frames at the nominal
@@ -149,7 +175,9 @@ impl ModelledDevice {
             // signals XRUN here, and `alsa` warns that its reported delay
             // "will not necessarily got down to 0", which is why the client
             // must never infer this from the delay.
+            // It has stopped, and stays so until it is started again.
             self.queued = 0.0;
+            self.stopped = true;
             if !self.in_xrun {
                 self.in_xrun = true;
                 self.underruns += 1;
@@ -180,10 +208,10 @@ impl PcmSink for ModelledDevice {
         }
         let frames = (pcm.len() / self.frame_len) as u64;
         let mut spun = 0;
-        if self.stopped {
-            // A write after a drain restarts the stream, as a prepare would.
-            self.stopped = false;
-            self.last_tick = Instant::now();
+        self.tick();
+        if self.queued + frames as f64 >= self.ring_frames as f64 {
+            // What fits fills the ring, and a full ring starts the card.
+            self.start();
         }
         loop {
             self.tick();
@@ -205,6 +233,9 @@ impl PcmSink for ModelledDevice {
             self.in_xrun = false;
         }
         self.queued += frames as f64;
+        if self.started_by_write && frames > 0 {
+            self.start();
+        }
         Ok(SinkWrite {
             frames_written: frames,
             underran,
@@ -445,6 +476,10 @@ pub struct ModelledDac {
     played: f64,
     last_tick_ns: u64,
     in_xrun: bool,
+    /// Not playing: nothing has started it yet, or it ran dry.
+    stopped: bool,
+    /// Whether the sink over this card starts it, as the shipped one does.
+    started_by_write: bool,
     underruns: u64,
     fault: DacFault,
     /// Bytes actually handed over, so a test can check WHAT was written.
@@ -472,6 +507,8 @@ impl ModelledDac {
             played: 0.0,
             last_tick_ns,
             in_xrun: false,
+            stopped: true,
+            started_by_write: true,
             underruns: 0,
             fault: DacFault::None,
             written: Vec::new(),
@@ -482,6 +519,11 @@ impl ModelledDac {
     /// Keep every byte handed over, so a test can look at it.
     pub fn keep_written(&mut self) {
         self.keep_written = true;
+    }
+
+    /// Put it under a sink that never starts its card.
+    pub fn never_started(&mut self) {
+        self.started_by_write = false;
     }
 
     /// Make it refuse to report its delay from now on.
@@ -508,7 +550,7 @@ impl ModelledDac {
         let now = self.clock.now_ns();
         let elapsed_ns = now.saturating_sub(self.last_tick_ns);
         self.last_tick_ns = now;
-        if elapsed_ns == 0 {
+        if elapsed_ns == 0 || self.stopped {
             return;
         }
         let consumable = elapsed_ns as f64 / 1e9 * self.true_rate_hz();
@@ -521,6 +563,7 @@ impl ModelledDac {
         self.played += played;
         if self.queued <= 0.0 {
             self.queued = 0.0;
+            self.stopped = true;
             if !self.in_xrun {
                 self.in_xrun = true;
                 self.underruns += 1;
@@ -548,6 +591,9 @@ impl PcmSink for ModelledDac {
         let underran = self.in_xrun;
         self.in_xrun = false;
         self.queued += frames as f64;
+        if self.started_by_write && frames > 0 {
+            self.stopped = false;
+        }
         if self.keep_written {
             self.written.extend_from_slice(pcm);
         }

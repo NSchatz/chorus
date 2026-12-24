@@ -1050,6 +1050,65 @@ fn a_correction_past_the_clamp_is_applied_clamped_and_reported_as_clamped() {
 }
 
 // -------------------------------------------------------------------------
+// The first moments: the first write starts the card, and the first correction
+// places what comes after it.
+// -------------------------------------------------------------------------
+
+#[test]
+fn the_first_correction_measures_from_the_card_the_first_write_started() {
+    let config = sync();
+    let mut endpoint = ModelledEndpoint::new(params(), config);
+    let ran = endpoint.run(10_000_000_000);
+    let tick = ran
+        .samples
+        .iter()
+        .position(|s| s.loop_error_ns.is_some())
+        .expect("the loop formed an error");
+
+    // The fill is heard from the moment it is written. Its last chunk is sent
+    // one chunk short of a fill after its first, and the server asked for the
+    // first one a playout latency after its stamp, so the fill is 80 ms early.
+    let early_ns = ran.samples[tick - 1].true_error_ns;
+    let expected_ns =
+        (config.playout_latency_ns + params().chunk_ns - params().start_fill_ns) as f64;
+    assert!(
+        (early_ns - expected_ns).abs() < BOUND_NS,
+        "the fill is {} ns early, not {} ns",
+        early_ns,
+        expected_ns
+    );
+
+    // Nobody tells the loop when the card started. It reads the delay, which is
+    // a distance to the DAC once the card runs, so the first error it forms is
+    // the true one, and one step puts the next chunk where the server asked for
+    // it, to stay.
+    let formed_ns = ran.samples[tick].loop_error_ns.unwrap_or(f64::NAN);
+    assert!(
+        (formed_ns - early_ns).abs() < BOUND_NS,
+        "the loop formed {} ns against a true {} ns",
+        formed_ns,
+        early_ns
+    );
+    assert_eq!(ran.hard_resyncs_at_ns.len(), 1);
+    let placed_from_ns = ran.hard_resyncs_at_ns[0] + params().chunk_ns;
+    assert!(
+        ran.max_true_error_after(placed_from_ns) < BOUND_NS,
+        "after the step the playout is {} ns off",
+        ran.max_true_error_after(placed_from_ns)
+    );
+
+    // And the counterfactual: a card nobody started holds the fill for ever, so
+    // the distance the loop reads never shrinks, and every tick is another step.
+    let mut endpoint = ModelledEndpoint::new(params(), config);
+    endpoint.dac().never_started();
+    let ran = endpoint.run(10_000_000_000);
+    assert_eq!(endpoint.dac().frames_played().expect("it answers"), 0);
+    let formed = ran.samples.iter().filter(|s| s.loop_error_ns.is_some());
+    assert_eq!(ran.hard_resyncs_at_ns.len(), formed.count());
+    assert!(ran.hard_resyncs_at_ns.len() > 1);
+}
+
+// -------------------------------------------------------------------------
 // The constants, and the committed file they are also written in.
 // -------------------------------------------------------------------------
 
