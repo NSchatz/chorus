@@ -1,0 +1,2 @@
+- The control page, the app and the API answer a request only under a name that can be the server's own: its IP addresses, names of your own network (`chorus`, `chorus.local`, `chorus.lan`), or the name of a reverse proxy in front of it. None of these needs a setting. If you open the server's own port by a public DNS name, such as `http://nas.example.net:4020`, start it with `--control-host nas.example.net`; the page you get instead says so.
+- The UPnP renderers answer only under the server's IP addresses and names of your own network, which is how control points ask.

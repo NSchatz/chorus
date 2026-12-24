@@ -13,7 +13,7 @@ than inside it.
 Both run the deployable shape (R14, decided 2026-09-29 by the owner, K24, K34):
 host networking, so multicast DNS can work at all and endpoints reach the audio
 port with no NAT hop; the control plane on port 4020; the zone state persisted
-at `/var/lib/chorus`; `rtprio` 20, `memlock` 64 MiB and one CPU.
+at `/var/lib/chorus`; `rtprio` 20, `memlock` 384 MiB and one CPU.
 
 - `run-server.sh` passes `--advertise`, which `CHORUS_ADVERTISE=0` turns off on
   a host where another responder holds UDP 5353 (audit L-3).
@@ -44,6 +44,12 @@ An endpoint presenting a different key under an id already adopted is refused
 and logged as `endpoint key changed id=<id> pinned=<fp> offered=<fp>; refused`;
 a protocol v1 endpoint is refused as `client refused ... reason=protocol-v1`.
 
+`adopted-endpoints` holds one line per speaker. When a line of it cannot be read
+the server does not start (exit 2) and says which file, which line and why: no
+line is skipped, because a speaker whose line is gone is adopted afresh under
+whatever key it shows next. Correct that line, or delete it when that is what you
+want, and start the server again.
+
 A Linux endpoint (`chorus-client`) needs `--identity-dir <dir>` (its
 `endpoint.key` and the server pins in `server-pins`) and a stable
 `--endpoint-id` (default: its `--endpoint` name), because the server pins the
@@ -65,6 +71,48 @@ refused by name. It also needs `--players <n>` (and `--slots`), because a clip
 plays through a network media player; `deploy/compose.yaml` carries the lines,
 commented out. `GET /api/server` on the control port lists the origins in
 force (`announce_origins`) beside the server's stable `id`.
+
+## The names it is opened by
+
+The control port answers a request only when it is addressed to this server by a
+name that can be its own (`docs/control-plane.md`, "What a request must be
+addressed to"). Nothing has to be set for:
+
+- its IP addresses, `localhost`, its `.local` name, a machine's or a container's
+  short name, and the names a home router or DNS server gives out under `.lan`,
+  `.home.arpa`, `.internal`, `.home` or `.localdomain`;
+- a reverse proxy in front of it (Traefik, Caddy, nginx) with a public name of
+  its own, on port 80 or 443, or on any port for a browser when it speaks
+  `https`;
+- Home Assistant, Prometheus, `chorusctl` and the healthcheck, which reach it by
+  one of those.
+
+A public DNS name that leads straight to the control port, such as
+`http://nas.example.net:4020/app/`, has to be given: the browser shows a
+sentence that says so (`421`), and the log has
+`control request refused name=nas.example.net`. Start the server with
+`--control-host nas.example.net`, once for each such name, and only for names
+whose DNS records are yours. A name a router makes up under a public ending, such
+as `chorus.fritz.box:4020`, is refused too, and its records are not yours: use
+the IP address or the `.local` name instead. `--control-host` is also for a
+container's name with its network or namespace after a dot (`chorus.media`), for
+the public name of a proxy that speaks plain HTTP on another port than 80, and
+for a program that is not a browser behind an `https` proxy on another port than
+443.
+
+Two things to get right in front of it:
+
+- **A container on a bridge network** publishes the control port under the
+  number the server listens on: `--control-listen 0.0.0.0:80` with `80:80`, not
+  `80:4020`. The server tells a proxy's requests by the port, and it knows only
+  the one it listens on. The files here use host networking, where the two are
+  the same.
+- **A reverse proxy** gets a rule for the one name it serves chorus under (a
+  `Host` rule in Traefik, a site address in Caddy, `server_name` in nginx) and
+  not a rule for every name. In nginx `server_name` alone is not such a rule: a
+  name that no block has goes to the first `server` block of the port. So give
+  the port a default server that answers nothing as well:
+  `server { listen 80 default_server; return 444; }`.
 
 ## The healthcheck
 
@@ -135,6 +183,22 @@ is the page; `docs/decisions/0131-the-chorus-soloist-image.md` is the record. In
 - Reports all of it, and compares the report against `/proc/self/task` so that
   a thread running real-time without being reported is a hard failure rather
   than a surprise.
+
+## How much locked memory to grant
+
+`ulimits: memlock: 402653184` in a compose file, or `--ulimit memlock=402653184`
+on a run command: 384 MiB. **A compose file of your own needs it too.** With too
+little the server does not start: its log ends in `failed to spawn thread` and
+`Resource temporarily unavailable`, and Docker starts it again, for ever.
+
+The server locks everything it maps, and that is mostly its threads' stacks, 2 MiB
+each. It makes every thread at its start, two for each speaker it has a place for
+(`--max-clients`), so a small house needs about 50 MiB, each further speaker 4 MiB,
+and the largest setup the documentation sizes (8 rooms, 16 Spotify receivers, phone
+apps, 32 speakers) about 270 MiB. The grant is a ceiling: what the server does not
+map is not taken. `docs/proposals/P11-concurrent-streams.md` chose the number, and
+`make image` holds the compose files to it: it starts the server in those shapes and
+fails when less than a quarter of the grant would be left.
 
 ## What it does when the host grants nothing
 

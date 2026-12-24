@@ -28,9 +28,11 @@ from yarl import URL
 
 from . import commands
 from .errors import (
+    ChorusBusyError,
     ChorusCommandError,
     ChorusConnectionError,
     ChorusError,
+    ChorusNameError,
     ChorusProtocolError,
     ChorusRefusedError,
     ChorusUnsupportedError,
@@ -108,6 +110,13 @@ class ChorusClient:
                 "the server does not say who it is (no /api/server): it is older "
                 "than this client needs"
             )
+        if status == 421:
+            raise ChorusNameError(
+                f"the server does not answer to the name {self.host}: use its IP "
+                f"address, or start chorus-server with --control-host {self.host}"
+            )
+        if status == 503:
+            raise ChorusBusyError("GET /api/server answered 503: the server is busy")
         if status != 200:
             raise ChorusProtocolError(f"GET /api/server answered {status}")
         return ServerInfo.parse(body)

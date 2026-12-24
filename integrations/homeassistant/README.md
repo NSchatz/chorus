@@ -83,13 +83,15 @@ inside the directory.
 
 | Parameter | What it is |
 |---|---|
-| Host | The hostname or IP address of the chorus server |
-| Control port | The port of the server's control plane, its `--control-listen` port. Default `4020`. Not the audio port (`4010`) |
+| Host | The hostname or IP address of the chorus server. The address of its page as a browser shows it (`http://192.0.2.10:4020/app/`) works too; an `https` address does not, because the integration speaks plain HTTP to the server's own port |
+| Control port | The port of the server's control plane, its `--control-listen` port. Default `4020`. Not the audio port (`4010`). A port written with the host counts instead |
 
 Discovery (`_chorus-ctl._tcp.local.`) fills both in; it is a convenience, and the form is the
 primary way, because multicast does not cross every network. The server's own identifier
 (from `GET /api/server`, also in the advertisement's `id=`) is what makes an entry unique: the
-same server cannot be added twice, and a server discovered at a new address updates its entry.
+same server cannot be added twice. A server that has moved is followed: when it no longer
+answers at the entry's address and does answer, with its own identifier, at a newly discovered
+one, the entry changes to that. While it answers where it was, a discovery changes nothing.
 
 ### Updating
 
@@ -574,6 +576,8 @@ strong one).
 |---|---|
 | "The chorus server did not answer" in the form | Wrong host or port, the server is not running, or a firewall. The port is the control port (`4020`), not the audio port |
 | "Something answered, and it was not a chorus control plane" | Another service is on that port |
+| "That is not a host name or an IP address" | What was typed cannot be read as a host: enter the name or the address alone |
+| "The chorus server does not answer to that name" | The host is a public DNS name, and the server answers on its own port to its IP address and local names only (`docs/control-plane.md`, "What a request must be addressed to"). Enter its IP address, or start chorus-server with `--control-host` and the name |
 | A repair issue "The chorus server speaks an unsupported control catalog" | The server is older than this integration needs. Update the server (or install the matching integration), then reload the entry |
 | Every entity is unavailable | The event stream was lost. The log has one line saying so and one when the server is back; the integration reconnects on its own |
 | "The chorus server does not announce from this Home Assistant" | Start chorus-server with `--announce-origin` set to the URL in the message (Home Assistant's internal or external URL, scheme, host and port) |
@@ -586,7 +590,8 @@ strong one).
 | Saying the wake word does nothing | Voice enabled is off for the room (it is off by default), Mic muted is on (the speaker's own switch), or the stream of wake words is not attached (the log says so) |
 | "The chorus server could not play the announcement" | The server could not fetch or decode the clip; the message carries its reason |
 | "The chorus server did not say the announcement was over" | The server did not report the announcement's end within eleven minutes (it cuts a clip at ten) |
-| After a server restart Home Assistant offers the server as a new device and the old entry cannot connect or reconfigure ("a different chorus server") | The server runs with `--ephemeral-identity`, which gives it a new id at every start. Run it with a kept identity (`--identity-dir`) |
+| "Another chorus server answers at ..., not the one this entry was set up with" | When Home Assistant set the entry up, the address belonged to another chorus server, or the server had lost its identity (see the next row). The entry's devices are left as they are and the entry is tried again. **Reconfigure** it with its server's address, or delete it and add the server again when it has a new identity |
+| After a server restart Home Assistant offers the server as a new device and the old entry cannot connect or reconfigure ("a different chorus server") | The server runs with `--ephemeral-identity`, which gives it a new id at every start, or its identity directory was lost. Run it with a kept identity (`--identity-dir`) |
 | "chorus announces only media that Home Assistant itself serves" | The media id resolved to an address that is not this Home Assistant's internal or external URL. Set the internal URL under Settings > System > Network |
 | The group volume number is unavailable | The room is playing alone |
 | "The chorus server refused the sound setting" | The server did not accept a bass, treble, loudness, night mode or speech value; the message carries the server's own reason |
