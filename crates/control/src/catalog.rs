@@ -37,6 +37,7 @@
 //! the useful one on a network: a v1 command a v2 build writes is one a v1
 //! server still reads.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::json::{self, Value};
@@ -2703,6 +2704,26 @@ pub fn is_display_name(text: &str) -> bool {
         && text.trim() == text
 }
 
+/// `text` on one line, for a log line or a table that a person reads: each
+/// control character and each line or paragraph separator as its escape
+/// (`\n`, `\u{1b}`), everything else as it is. For text that somebody else
+/// chose, such as the software a speaker names.
+pub fn one_line(text: &str) -> Cow<'_, str> {
+    let escaped = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if !text.contains(escaped) {
+        return Cow::Borrowed(text);
+    }
+    let mut line = String::new();
+    for c in text.chars() {
+        if escaped(c) {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    Cow::Owned(line)
+}
+
 fn display_name(value: &Value, field: &str) -> Result<String, Refusal> {
     let text = match value.get(field).and_then(Value::as_str) {
         Some(t) => t,
@@ -2791,6 +2812,17 @@ mod tests {
             let bytes = command.encode();
             assert_eq!(decode_command(&bytes), Ok(command), "{}", bytes);
         }
+    }
+
+    #[test]
+    fn a_text_is_put_on_one_line_and_is_otherwise_as_it_was() {
+        for text in ["", "chorus-endpoint 0.1.0", " Gr\u{fc}n \"x\" \\n "] {
+            assert_eq!(one_line(text), text);
+        }
+        assert_eq!(
+            one_line("1.0\r\nbeta\t\u{1b}\u{85}\u{2028}\u{fc}"),
+            "1.0\\r\\nbeta\\t\\u{1b}\\u{85}\\u{2028}\u{fc}"
+        );
     }
 
     #[test]
