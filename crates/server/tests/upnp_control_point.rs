@@ -412,7 +412,6 @@ fn eventing_follows_gena_and_refuses_callbacks_off_the_subnets() {
     };
     thread::sleep(Duration::from_millis(300));
     let before = events.of(&rcs_sid).len();
-    let asked = Instant::now();
     home.ok(
         &kitchen,
         RCS,
@@ -423,13 +422,19 @@ fn eventing_follows_gena_and_refuses_callbacks_off_the_subnets() {
             ("DesiredVolume", "33"),
         ],
     );
+    // From the answer on: the room's state is saved before it, and how long
+    // a disk takes says nothing about the dead subscriber. The events leave
+    // on a thread of their own, woken just before the answer. Nobody listens
+    // where the dead one was, so it refuses at once: what a connection that
+    // hangs costs the others is not shown here.
+    let answered = Instant::now();
     let arrived = wait("the live subscriber's event", || {
         events.of(&rcs_sid).get(before).map(|n| n.at)
     });
-    let delay = arrived.duration_since(asked);
+    let delay = arrived.saturating_duration_since(answered);
     assert!(
         delay < Duration::from_millis(900),
-        "delivered after {delay:?}"
+        "delivered {delay:?} after the action's answer"
     );
     assert_eq!(
         request(client::renew_request(&rcs_event, "x", &dead, None)),
@@ -462,7 +467,7 @@ fn eventing_follows_gena_and_refuses_callbacks_off_the_subnets() {
     println!(
         "control-point: eventing: 3 subscriptions with SEQ 0 after the response; 50 SetVolume in \
          {} ms gave {} moderated events, last Volume 50; with a dead second subscriber the live \
-         one was served {} ms after the action; 11 bad SUBSCRIBE and UNSUBSCRIBE forms refused \
+         one was served {} ms after the answer; 11 bad SUBSCRIBE and UNSUBSCRIBE forms refused \
          (400 or 412)",
         burst.as_millis(),
         moderated.len(),

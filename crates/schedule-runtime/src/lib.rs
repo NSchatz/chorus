@@ -1075,7 +1075,8 @@ impl Runtime {
     }
 
     /// Put rooms back as their snapshots say: group, volume (clamped, like
-    /// every volume), mute, and the source of a group made only of them.
+    /// every volume), mute, and the source of a group made only of them,
+    /// except a player, which plays on only in a group that kept it.
     fn restore(&mut self, rooms: Vec<(String, Snapshot)>, zones: &mut Zones) {
         let mut pending: Vec<String> = rooms.iter().map(|(r, _)| r.clone()).collect();
         for (room, snap) in &rooms {
@@ -1126,19 +1127,27 @@ impl Runtime {
                 continue;
             };
             let all_ours = members(&group, zones).iter().all(|m| restored.contains(&m));
+            // (ADR 0119, the note of 2026-12-24) A player is not put back:
+            // it was given back when its group began to play what took the
+            // room, so nothing feeds it any more. The room would be silent
+            // under its name, and no other group could play it.
+            let source = match &snap.source {
+                Source::Player(_) => Source::None,
+                played => played.clone(),
+            };
             if all_ours
-                && zones.source(&group) != snap.source
-                && zones.set_group_source(&group, snap.source.clone()).is_err()
+                && zones.source(&group) != source
+                && zones.set_group_source(&group, source.clone()).is_err()
             {
-                // (goal 16) The one source that can be refused here: a
-                // player another group took while this one was away. The
-                // group is not left playing what the runtime gave it (an
-                // alarm's chime would ring on): it plays nothing.
+                // (goal 17) The one source that can be refused here: a
+                // Soloist receiver another group took while this one was
+                // away. The group is not left playing what the runtime gave
+                // it (an alarm's chime would ring on): it plays nothing.
                 let _ = zones.set_group_source(&group, Source::None);
                 self.log(format!(
-                    "schedule restore group={} source=none reason=player-busy wanted={}",
+                    "schedule restore group={} source=none reason=receiver-busy wanted={}",
                     group,
-                    snap.source.literal()
+                    source.literal()
                 ));
             }
         }

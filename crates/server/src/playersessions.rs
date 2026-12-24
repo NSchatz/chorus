@@ -847,6 +847,37 @@ mod tests {
         assert_eq!(rig.plays("kitchen"), "stream");
     }
 
+    /// The alarm's end must not leave the room on the cast's player: nobody
+    /// feeds it any more, and every play in another room would be refused
+    /// for it.
+    #[test]
+    fn after_an_alarm_took_a_casts_room_another_room_can_play_on_that_player() {
+        let rig = Rig::new();
+        rig.apply(
+            r#"{"v":2,"t":"alarm_set","alarm":"wake","target":"kitchen","time":"07:00","days":[],"source":"chime:bell","volume":0.300,"ramp_s":0,"duration_min":1,"enabled":true}"#,
+        );
+        let mut schedule = chorus_schedule_runtime::Runtime::new(chorus_schedule::Zone::utc());
+        // `s` seconds after 06:59:59 on some day.
+        let mut tick = |s: u64| {
+            let utc = 7 * 3_600 - 1 + s as i64;
+            rig.state
+                .runtime(|zones| schedule.tick(s * 1_000_000_000, utc, zones));
+        };
+        tick(0);
+        rig.sessions.play(&request("cast", "kitchen", 1)).unwrap();
+        tick(1);
+        assert_eq!(rig.plays("kitchen"), "chime:bell");
+        rig.sessions.reconcile();
+        assert!(!rig.sessions.in_session("cast"), "the cast is over");
+        // The alarm's minute ends, then its 2 s fade.
+        tick(61);
+        tick(63);
+        assert_eq!(rig.plays("kitchen"), "none");
+        // What a play in the study asks of the room model.
+        rig.apply(r#"{"v":2,"t":"take","target":"study","source":"player:p0"}"#);
+        assert_eq!(rig.plays("study"), "player:p0");
+    }
+
     #[test]
     fn a_clip_mixed_over_a_room_lives_until_its_end_though_no_group_plays_it() {
         let rig = Rig::new();

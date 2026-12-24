@@ -105,8 +105,9 @@ Two things to get right in front of it:
 - **A container on a bridge network** publishes the control port under the
   number the server listens on: `--control-listen 0.0.0.0:80` with `80:80`, not
   `80:4020`. The server tells a proxy's requests by the port, and it knows only
-  the one it listens on. The files here use host networking, where the two are
-  the same.
+  the one it listens on. The audio port too: a Linux speaker with `--control`
+  looks for it under the number after `--listen`. The files here use host
+  networking, where the two are the same.
 - **A reverse proxy** gets a rule for the one name it serves chorus under (a
   `Host` rule in Traefik, a site address in Caddy, `server_name` in nginx) and
   not a rule for every name. In nginx `server_name` alone is not such a rule: a

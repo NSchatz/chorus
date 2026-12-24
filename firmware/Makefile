@@ -153,6 +153,27 @@ VENDOR_OBJ := $(BUILD)/vendor/dr_flac.o \
 LIB_SRC += $(CODEC_SRC)
 CFLAGS += $(DRFLAC_DEFS) $(CODEC_INC)
 
+# --- the sanitizer build (SANITIZE=1) -------------------------------------------
+#
+# The same units and the same suites, compiled a second time with AddressSanitizer
+# and UndefinedBehaviorSanitizer in them. `sanitize` below makes it, in a directory
+# of its own, and runs it. It is never the build above, whose flags and verdicts it
+# does not touch. The crypto library and the vendored decoders are in it too: the
+# bytes of a record and of a coded chunk end up in them.
+#
+# -O1: readable reports and a short compile. float-cast-overflow is not part of
+# `undefined`, and is wanted: what a double outside an integer's range converts to
+# is undefined, so the host and the ESP32-S3 need not agree on it. -Wno-error comes
+# last because the sanitizers make gcc warn falsely (its manual advises against
+# -Werror with them); warnings are the other build's to judge.
+ifeq ($(SANITIZE),1)
+SAN_FLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined,float-cast-overflow \
+	-fno-sanitize-recover=all
+CFLAGS += $(SAN_FLAGS) -Wno-error
+PSA_CFLAGS += $(SAN_FLAGS)
+VENDOR_CFLAGS += $(SAN_FLAGS)
+endif
+
 # --- objects and header dependencies -------------------------------------------
 #
 # Every chorus unit compiles once, to its own object under $(OBJ), and every
@@ -182,19 +203,20 @@ SESSION_SUPPORT_OBJ := $(call fwobj,$(SESSION_SUPPORT))
 
 .PHONY: all check config-check golden-vectors sync-scenarios safety-scans amplifier clocking \
         telemetry wireless link console provisioning session-outage noise-vectors psa-tree codec codec-fixtures playout volume controls dsp lowlat \
-        identity discovery ota clean
+        identity discovery ota sanitize clean
 
 # Every binary this makefile builds, enumerated. There is no wildcard over
 # firmware/tests on purpose, and the cost of that is a test has to be named in
 # TWO places to run at all: here, and in the run target `check` depends on. A
 # test absent from either is a grading route pointing at something nothing
 # builds.
-all: $(BUILD)/chorus-endpoint-config-check $(BUILD)/chorus-endpoint-scan \
+BINARIES := $(BUILD)/chorus-endpoint-config-check $(BUILD)/chorus-endpoint-scan \
      $(BUILD)/chorus-endpoint-session $(BUILD)/test_protocol $(BUILD)/test_protocol_v2 \
      $(BUILD)/test_noise $(BUILD)/test_lowlat $(BUILD)/test_sync $(BUILD)/test_amp $(BUILD)/test_i2s $(BUILD)/test_scan $(BUILD)/test_telemetry \
      $(BUILD)/test_wifi $(BUILD)/test_link $(BUILD)/test_console $(BUILD)/test_codec $(BUILD)/test_playout $(BUILD)/test_volume $(BUILD)/test_controls $(BUILD)/test_dsp $(BUILD)/test_endpoint_dsp \
      $(BUILD)/test_identity $(BUILD)/test_discovery $(BUILD)/test_provision $(BUILD)/test_ota \
      $(BUILD)/chorus-endpoint-dsp-session $(BUILD)/opus_compare
+all: $(BINARIES)
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -305,9 +327,12 @@ $(BUILD)/test_discovery: $(BUILD)/test_%: $(LIB_OBJ) $(TEST_SUPPORT_OBJ) \
 
 # The decoders' test links the codec units and the vendored objects and nothing
 # else of the endpoint: the seam has no dependency on the session.
+# -fwrapv: dr_flac's 32-bit prediction wraps on a damaged frame, before the CRC
+# refuses it, which C leaves undefined for a signed int (third_party/README.md).
+# The image compiles it with the same flag (main/CMakeLists.txt).
 $(BUILD)/vendor/dr_flac.o: $(THIRD_PARTY)/dr_flac/dr_flac.c $(THIRD_PARTY)/dr_flac/dr_flac.h | $(BUILD)
 	mkdir -p $(dir $@)
-	$(CC) $(VENDOR_CFLAGS) $(DEPFLAGS) $(DRFLAC_DEFS) -c -o $@ $<
+	$(CC) $(VENDOR_CFLAGS) -fwrapv $(DEPFLAGS) $(DRFLAC_DEFS) -c -o $@ $<
 
 $(BUILD)/vendor/opus/%.o: $(OPUS_DIR)/%.c $(OPUS_LIST) | $(BUILD)
 	mkdir -p $(dir $@)
@@ -317,6 +342,10 @@ $(BUILD)/vendor/opus/%.o: $(OPUS_DIR)/%.c $(OPUS_LIST) | $(BUILD)
 $(BUILD)/test_codec: $(CODEC_OBJ) $(VENDOR_OBJ) $(OBJ)/tests/test_codec.o $(STAMP) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $(CODEC_OBJ) \
 		$(OBJ)/tests/test_codec.o $(VENDOR_OBJ) $(LDLIBS)
+
+# One planted fault per detector of the sanitizer build: `sanitize` runs it first.
+$(BUILD)/sanitizer_canary: $(OBJ)/tests/sanitizer_canary.o | $(BUILD)
+	$(CC) $(CFLAGS) -o $@ $<
 
 # libopus's conformance tool (RFC 6716 section 6, RFC 8251), vendored unchanged:
 # it judges a decode against the official reference decode.
@@ -488,6 +517,17 @@ codec-fixtures:
 check: config-check golden-vectors lowlat sync-scenarios safety-scans clocking amplifier telemetry \
        wireless link console playout volume controls dsp endpoint-dsp identity discovery ota \
        session-outage dsp-session codec provisioning
+
+# The sanitizer build and its run: gate step firmware-sanitize. A make of its own,
+# so that no object of one build is ever linked into the other. It runs every suite
+# of BINARIES, so a new one is in it without being named here, but the scanner's
+# (test_scan): host tooling that reads this repository's own files and nothing a
+# network sends, and minutes long under a sanitizer.
+SANITIZED := $(filter-out test_scan,$(notdir $(filter $(BUILD)/test_%,$(BINARIES))))
+sanitize:
+	$(MAKE) -f $(FW)/Makefile SANITIZE=1 BUILD=$(BUILD)/sanitize \
+		$(addprefix $(BUILD)/sanitize/,$(SANITIZED) sanitizer_canary opus_compare chorus-endpoint-session)
+	MAKEFLAGS= BUILD=$(BUILD)/sanitize bash $(FW)/tests/sanitized.sh $(SANITIZED)
 
 clean:
 	rm -rf $(BUILD)

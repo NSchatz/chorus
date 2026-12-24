@@ -33,7 +33,9 @@
 //! 1. **The control channel**, where there is one. The server is authoritative
 //!    about which group a zone is in and where that group's stream is served,
 //!    so a zone that has been grouped elsewhere is told, and this endpoint
-//!    moves.
+//!    moves. Where that address does not name the server from here
+//!    (`0.0.0.0`, from a server that listens on every address it has), the
+//!    host of `--control` takes its place and the port stays.
 //! 2. **Multicast DNS**, with `--discover`.
 //! 3. **The configured static address**, with `--server`.
 //!
@@ -52,7 +54,7 @@ use std::time::Duration;
 use chorus_audio::MonotonicTimeline;
 use chorus_client_linux::cec::CecRole;
 use chorus_client_linux::config::{ClientConfig, ClientMode};
-use chorus_client_linux::control::{ControlLink, ZoneWatch};
+use chorus_client_linux::control::{stand_in, ControlLink, ZoneWatch};
 use chorus_client_linux::delaylog::DelayLog;
 use chorus_client_linux::dsp::{self, DspSink};
 use chorus_client_linux::front_panel::{FrontPanel, LedWriter, PanelConfig};
@@ -400,7 +402,17 @@ fn load_identity(config: &ClientConfig) -> Result<EndpointIdentity, String> {
 fn where_to_play(config: &ClientConfig, watch: &ZoneWatch) -> Result<String, String> {
     let facts = watch.facts();
     if facts.known && !facts.audio.is_empty() {
-        return Ok(facts.audio);
+        // Dialled until it answers, whatever `--server` names: a server that
+        // restarts refuses for a moment, and that must not send a speaker to an
+        // older one that still answers.
+        let control = config.control.as_deref().unwrap_or_default();
+        let Some((address, because)) = stand_in(&facts.audio, control) else {
+            return Ok(facts.audio);
+        };
+        status(&format!(
+            "server-located how=control-host address={address} because={because}"
+        ));
+        return Ok(address);
     }
     let window = config.discover_ms.map(Duration::from_millis);
     let static_address = if config.server_configured {
