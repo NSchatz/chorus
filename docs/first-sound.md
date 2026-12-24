@@ -157,6 +157,10 @@ server ADDRESS:4010
 It answers `server set=...`, and within seconds a **quiet, steady tone** comes out of the speaker.
 That is the first sound. `status` then shows `amp=ok` and `audio=running`.
 
+The speaker keeps that address. Have the router always give the computer the same one (a "DHCP
+reservation"); if it changed anyway, open the console and type `server ADDRESS:4010` with the new
+one.
+
 ## 6. Play a song
 
 Stop the server with `Ctrl+C`, turn any music file into plain samples, quietly the first time, and

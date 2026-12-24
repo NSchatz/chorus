@@ -56,7 +56,12 @@ file's own comments list every argument worth setting. At least:
 - `--zone <zone>`: the room it plays.
 - `--discover` and/or `--server <host:4010>`: where the server is. With `--discover` the
   endpoint looks for the server by multicast DNS first and falls back to the static address.
-- `--control <host:4020>`: the server's control plane (volume, mute, grouping).
+  Have the router always give the server's computer the same address (a "DHCP reservation"):
+  this file holds it.
+- `--control <host:4020>`: the server's control plane (volume, mute, grouping). `<host>` is the
+  server's own address, the one `--server` has, and not a reverse proxy's: a server started with
+  `--listen 0.0.0.0:4010`, as in every guide here, names no address for its audio, and the
+  speaker then looks for it at this `<host>`.
 - `--device <name>`: the ALSA device; `aplay -L` (package `alsa-utils`) lists them.
 - `--max-volume <0.000-1.000>`: this speaker's own volume ceiling (default 1.000). Nothing the
   server or the control plane sends plays above it, and until the server's first `room_volume`
@@ -179,6 +184,20 @@ journal, fix `client.conf`, and `sudo systemctl restart chorus-client`.
 
 The first time the endpoint connects, the server has to adopt it (protocol v2 pins its key);
 the server's own documentation (deploy/README.md) says how.
+
+### If it does not reach the server
+
+`starting server=...` in the journal is the address the speaker tries. With `--control` it is the
+one the server gives, ahead of `--discover` and `--server`. A server started with
+`--listen 0.0.0.0:4010` gives none that a speaker can use, so the speaker takes the host of
+`--control`, and the line before says so (`server-located how=control-host ...`). If
+`the server could not be reached at start` follows, at once or, where a firewall drops the
+connection, up to about two minutes later:
+
+| The line before says | Look at |
+|---|---|
+| `the server says 0.0.0.0:4010, which is every address it has` | the host in `--control`: is it the server itself, and not a reverse proxy? Then the server's firewall (TCP port 4010) and, for a server in a container, whether the audio port is published under its own number |
+| `the server says 127.0.0.1:4010, which only its own machine can reach` | how the server was started: without `--listen 0.0.0.0:4010` it takes no speaker on another machine |
 
 ## The host probes (`make verify-host` on the endpoint)
 
