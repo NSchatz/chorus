@@ -85,6 +85,11 @@ source, date read and licence (Unlicense) in its header;
 `firmware/tests/test_noise.c` holds the C endpoint's key exchange to the same
 vector, and `tools/conventions/check-shared-fixtures.sh` maps `noise/` to both readers.
 
+`protocol/v2/noise/peer_ids.fields` says what may be a peer's id, the text in
+Noise messages 2 and 3 (`docs/protocol.md`, "What an id may be"): `take.<i>` are
+ids, `refuse.<i>` are not, each as the id's bytes in hex. Written by hand;
+`crates/protocol/tests/peer_ids.rs` and `firmware/tests/test_noise.c` read it.
+
 ### `protocol/lowlat/`
 
 The low-latency path's datagram layer (goal 13, `docs/protocol.md`

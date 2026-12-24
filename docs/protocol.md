@@ -256,6 +256,15 @@ XX:
   message 3 the endpoint's id, each as a `short text` of 1 to 255 bytes, both
   encrypted. The id is what a key is pinned to; it must be stable across
   restarts (an endpoint's configured id, not its address).
+- **What an id may be**: one line of text. It holds no control character
+  (U+0000 to U+001F, U+007F to U+009F) and no line or paragraph separator
+  (U+2028, U+2029), and it does not end in a space (U+0020), because both sides
+  keep it on a line of a text file. Every other character may appear, spaces
+  and letters outside ASCII included. A side refuses a peer with any other id
+  with `session_refused` `handshake_failed`, whose detail says what is wrong
+  with the id, and pins nothing.
+  `fixtures/protocol/v2/noise/peer_ids.fields` lists ids of both kinds and
+  holds the Rust and the C side to the same rule.
 - **Keys**: 32-byte X25519 secrets from the operating system's random source,
   a fresh ephemeral key per handshake. The long-term keys live with each side's
   state (server: its identity directory; endpoint: its own storage) and never
@@ -299,6 +308,7 @@ persisted with the server's state.
 | pinned | the pinned key | proceeds |
 | pinned | another key | **refuses**: sends `session_refused` `key_changed` naming the id and both fingerprints, records the change where people look (the server's log line `endpoint key changed id=<id> pinned=<fp> offered=<fp>; refused`, and its store of refused key changes), keeps the old pin, and closes |
 | removed by the owner | any | refuses with `not_adopted` |
+| not an id ("What an id may be", above) | any | refuses with `handshake_failed` and pins nothing |
 
 A fingerprint is the first 8 bytes of the SHA-256 of the public key, as four
 colon-separated groups of 4 hex digits, for example `1a2b:3c4d:5e6f:7081`.
@@ -326,7 +336,7 @@ refusal to its bytes.
 |---|---|---|
 | 1 | `protocol_version` | the peer spoke v1, or offered a version other than 2 |
 | 2 | `key_changed` | the peer's key is not the one pinned to its id |
-| 3 | `handshake_failed` | a malformed or undecryptable handshake message, or the wrong message |
+| 3 | `handshake_failed` | a malformed or undecryptable handshake message, the wrong message, or an id that is not one |
 | 4 | `unsupported_suite` | the peer asked for a suite this side does not offer |
 | 5 | `server_full` | no free slot for another endpoint |
 | 6 | `not_adopted` | the owner removed this endpoint |

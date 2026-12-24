@@ -636,4 +636,11 @@ chorus_encode_status_t chorus_v2_encode(const chorus_v2_message_t *message, uint
 /* Whether `len` bytes at `text` are UTF-8 as RFC 3629 defines it. */
 int chorus_v2_is_utf8(const uint8_t *text, size_t len);
 
+/* What keeps these bytes from being a peer's id, or NULL when nothing does. An
+ * id is one line of text: 1 to 255 bytes of UTF-8 with no control character, no
+ * line or paragraph separator, and no space at its end (docs/protocol.md, "The
+ * construction"). The Rust twin is `id_problem`, and
+ * fixtures/protocol/v2/noise/peer_ids.fields holds both to it. */
+const char *chorus_v2_id_problem(const uint8_t *id, size_t len);
+
 #endif /* CHORUS_PROTOCOL_V2_H */

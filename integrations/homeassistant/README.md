@@ -577,6 +577,7 @@ strong one).
 | "The chorus server did not answer" in the form | Wrong host or port, the server is not running, or a firewall. The port is the control port (`4020`), not the audio port |
 | "Something answered, and it was not a chorus control plane" | Another service is on that port |
 | "That is not a host name or an IP address" | What was typed cannot be read as a host: enter the name or the address alone |
+| "The chorus server does not answer to that name" | The host is a public DNS name, and the server answers on its own port to its IP address and local names only (`docs/control-plane.md`, "What a request must be addressed to"). Enter its IP address, or start chorus-server with `--control-host` and the name |
 | A repair issue "The chorus server speaks an unsupported control catalog" | The server is older than this integration needs. Update the server (or install the matching integration), then reload the entry |
 | Every entity is unavailable | The event stream was lost. The log has one line saying so and one when the server is back; the integration reconnects on its own |
 | "The chorus server does not announce from this Home Assistant" | Start chorus-server with `--announce-origin` set to the URL in the message (Home Assistant's internal or external URL, scheme, host and port) |

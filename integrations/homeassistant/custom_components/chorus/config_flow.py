@@ -22,6 +22,7 @@ from ._aiochorus import (
     ChorusClient,
     ChorusConnectionError,
     ChorusError,
+    ChorusNameError,
     ChorusUnsupportedError,
     ServerInfo,
 )
@@ -98,6 +99,8 @@ class ChorusConfigFlow(ConfigFlow, domain=DOMAIN):
             errors["base"] = "unsupported_catalog"
         except ChorusConnectionError:
             errors["base"] = "cannot_connect"
+        except ChorusNameError:
+            errors["base"] = "name_refused"
         except ChorusError:
             errors["base"] = "invalid_response"
         return None
