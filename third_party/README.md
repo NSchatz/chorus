@@ -50,6 +50,9 @@ Where each pin was read, 2026-09-30:
 - dr_flac: `DR_FLAC_NO_STDIO DR_FLAC_NO_OGG DR_FLAC_NO_WCHAR DR_FLAC_NO_SIMD`: no file API, no
   Ogg container, no wide characters (none is used: frames arrive in memory), and no SIMD, so the
   host decodes on the same scalar C the ESP32-S3 runs.
+- dr_flac with `-fwrapv`: on a damaged frame its 32-bit prediction overflows an `int`, before the
+  CRC at the frame's end refuses the frame. It relies on the sum wrapping (upstream says so to
+  clang's sanitizer only, on `drflac__calculate_prediction_32`), and the flag makes that defined C.
 - Both with the endpoint's floating-point flags (`-ffp-contract=off -fno-fast-math`) and
   without its warning set: the code is upstream's and stays byte for byte upstream's.
 

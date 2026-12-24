@@ -30,7 +30,7 @@ How the rules work:
 | 1 | Rust format | gate step `fmt`: `cargo fmt --all --check` |
 | 2 | Rust lints and unsafe | gate step `clippy`: `cargo clippy --workspace --all-targets --locked -- -D warnings`; `tools/conventions/check-rust-lints.sh` |
 | 3 | Rust toolchain | `tools/conventions/check-pins.sh`; gate steps `build`, `test` (`--locked`, on the pinned toolchain) |
-| 4 | C flags | `tools/conventions/check-c-flags.sh`; gate step `firmware-check` (builds with them) |
+| 4 | C flags | `tools/conventions/check-c-flags.sh`; gate step `firmware-check` (builds with them); gate step `firmware-sanitize` (the second build, with the sanitizers) |
 | 5 | C format | `tools/conventions/check-c-format.sh` |
 | 6 | C static analysis | `tools/conventions/check-cppcheck.sh` |
 | 7 | Shell scripts | `tools/conventions/check-shell.sh` |
@@ -109,6 +109,11 @@ firmware build file (a Makefile, CMake file or sdkconfig) adds a flag that relax
 point after them: `-ffast-math`, `-Ofast`, `-funsafe-math-optimizations`, `-ffinite-math-only`,
 `-fassociative-math` or `-freciprocal-math`. `check-c-flags.sh` fails if any required flag leaves
 `firmware/Makefile` or any forbidden one appears, and tests its own pattern first.
+
+`make firmware-sanitize` builds the same units a second time with the address and
+undefined-behaviour sanitizers added after these flags, and runs the host suites on that build too
+(`docs/decisions/0000-the-firmware-suites-run-under-the-sanitizers.md`). It adds to the build above
+and never stands in for it: the bit-exact verdicts are the plain build's.
 
 ## 5. C format
 

@@ -527,7 +527,7 @@ SANITIZED := $(filter-out test_scan,$(notdir $(filter $(BUILD)/test_%,$(BINARIES
 sanitize:
 	$(MAKE) -f $(FW)/Makefile SANITIZE=1 BUILD=$(BUILD)/sanitize \
 		$(addprefix $(BUILD)/sanitize/,$(SANITIZED) sanitizer_canary opus_compare chorus-endpoint-session)
-	BUILD=$(BUILD)/sanitize bash $(FW)/tests/sanitized.sh $(SANITIZED)
+	MAKEFLAGS= BUILD=$(BUILD)/sanitize bash $(FW)/tests/sanitized.sh $(SANITIZED)
 
 clean:
 	rm -rf $(BUILD)

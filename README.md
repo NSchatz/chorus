@@ -496,6 +496,7 @@ cargo test -p chorus-protocol                                  # one crate's tes
 cargo test -p chorus-client-linux --test zone_apply            # one test target
 make verify          # quick no-device checks: the refusal paths, and that unrun checks say so
 make firmware-check  # the ESP32-S3 endpoint on a host: no board, no ESP-IDF toolchain
+make firmware-sanitize  # its suites again, under the address and undefined-behaviour sanitizers
 make web-test        # the app's unit tests (node, no browser)
 make ha-test         # the Home Assistant integration under its pinned harness
 make gate-fast       # the conventions checks alone

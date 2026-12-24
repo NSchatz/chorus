@@ -85,6 +85,9 @@ make firmware-check          # everything, on a host. No ESP32-S3, no ESP-IDF
                              # toolchain (only the pinned tree's TF-PSA-Crypto
                              # sources, ADR 0043), no amplifier, no sound card,
                              # no privilege.
+make firmware-sanitize       # the same suites built again with the address and
+                             # undefined-behaviour sanitizers, and one session
+                             # against a real server. Under a minute.
 make firmware-image          # the image. Refuses by name without the ESP-IDF
                              # toolchain at the version endpoint.conf declares,
                              # and emits no partial image.
@@ -143,6 +146,7 @@ Graded on a host, with no hardware at all:
 | the gain ceiling, and every failure of the bus | the same simulated part |
 | the clock rules and the pin map | at build time. `make firmware-check` compiles nothing until `chorus-endpoint-config-check` has passed over `config/endpoint.conf` |
 | the safety scans | over the whole endpoint tree, with eight demonstrations that go red on a smuggled instance |
+| memory and undefined arithmetic | every suite above but the scanner's, and five boots of the session binary against a real server, built again with AddressSanitizer and UndefinedBehaviorSanitizer (`tests/sanitized.sh`). A canary with one planted fault per detector goes red first |
 | the rejoin | a real loopback socket, the `chorus-server` at HEAD killed with SIGKILL and replaced, three outage shapes, every connection a protocol v2 session; and a fourth shape, a server that comes back with another key, which the endpoint refuses (`session_refused` `key_changed`) and stops |
 
 NOT graded here, and not claimed:

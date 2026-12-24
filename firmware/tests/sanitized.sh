@@ -14,8 +14,8 @@
 #   3. Every suite, side by side: none is graded on time or shares a file.
 #   4. The session binary against a real chorus-server on loopback
 #      (identity-session.sh): firmware/src/session.c, which reads what a server
-#      sends, has no suite of its own. Its reports go to files, because a script that
-#      starts the endpoint may expect it to exit non-zero.
+#      sends, has no suite of its own. That script prints all the endpoint says and
+#      expects some runs to exit non-zero, so a report is looked for in the text.
 #
 #   BUILD=<the sanitizer build's directory> bash firmware/tests/sanitized.sh <suite>...
 
@@ -64,7 +64,7 @@ canary() {
     if [ "$rc" -ne 0 ] && grep -qF -- "$2" "$log"; then
         say "pass a planted $1 goes red: $(grep -m 1 -F -- "$2" "$log" | sed 's/^[=0-9]*//')"
     else
-        red "a planted $1 did not go red (exit $rc, no '$2'): $(tail -n 1 "$log")"
+        red "a planted $1 did not end with '$2' (exit $rc): $(grep -m 1 -E "$REPORT" "$log" || tail -n 1 "$log")"
     fi
 }
 rc=0
@@ -113,14 +113,12 @@ done
 # --- 4. the session over a real socket -------------------------------------------
 
 say ""
-export ASAN_OPTIONS="$ASAN_OPTIONS:log_path=$LOGS/session-report"
-export UBSAN_OPTIONS="$UBSAN_OPTIONS:log_path=$LOGS/session-report"
-BUILD="$BUILD" bash "$FW/tests/identity-session.sh" || red "the session on loopback did not hold (above)"
-for report in "$LOGS"/session-report*; do
-    [ -f "$report" ] || continue
-    red "the session: $(grep -m 1 -E "$REPORT" "$report" || echo "a report with no headline")"
-    head -n 40 "$report" | sed 's/^/    /'
-done
+if ! BUILD="$BUILD" bash "$FW/tests/identity-session.sh" 2>&1 | tee "$LOGS/session.log"; then
+    red "the session on loopback did not hold (above)"
+fi
+if grep -q -E "$REPORT" "$LOGS/session.log"; then
+    red "the session: $(grep -m 1 -E "$REPORT" "$LOGS/session.log")"
+fi
 
 say ""
 if [ "${#RED[@]}" -eq 0 ]; then

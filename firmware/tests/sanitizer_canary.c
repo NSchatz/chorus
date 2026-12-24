@@ -14,19 +14,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Where the leaking fault puts each block, and loses the one before. */
-static char *volatile last_block;
+/* The block in hand. Volatile, so that the compiler does not know its size: with
+ * the size in sight UBSan's object-size check reports the read first, and the
+ * canary would say nothing about AddressSanitizer. */
+static uint8_t *volatile block;
 
 /* A payload of `len` bytes, read at `at`: a decoder that believed a length. */
 static unsigned read_at(size_t len, size_t at)
 {
-    uint8_t *payload = malloc(len);
-    if (payload == NULL) {
+    block = malloc(len);
+    if (block == NULL) {
         return 0;
     }
-    memset(payload, 1, len);
-    unsigned got = payload[at];
-    free(payload);
+    memset(block, 1, len);
+    unsigned got = block[at];
+    free(block);
+    block = NULL;
     return got;
 }
 
@@ -46,10 +49,11 @@ int main(int argc, char **argv)
     if (strcmp(fault, "heap-read") == 0) {
         at = len;
     } else if (strcmp(fault, "leak") == 0) {
+        /* Each loses the one before: more than a stale register could still name. */
         for (size_t i = 0; i < len; i++) {
-            last_block = malloc(len);
+            block = malloc(len);
         }
-        last_block = NULL;
+        block = NULL;
     } else if (strcmp(fault, "signed-overflow") == 0) {
         near_the_top = INT32_MAX;
     } else if (strcmp(fault, "float-cast") == 0) {
