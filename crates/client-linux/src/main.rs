@@ -63,7 +63,7 @@ use chorus_client_linux::outmap;
 use chorus_client_linux::receive::{handshake, HandshakeError};
 use chorus_client_linux::run::{counter_lines, header_for, run_session, StopReason};
 use chorus_client_linux::session::{self, EndpointIdentity};
-use chorus_client_linux::sink::{AlsaSink, PcmSink};
+use chorus_client_linux::sink::{self, AlsaSink, PcmSink, Probed};
 use chorus_client_linux::source::{
     self, AlsaCapture, SharedWriter, SignalThresholds, SourceHandle, Upstream,
 };
@@ -475,15 +475,14 @@ fn probe_device(config: &ClientConfig) -> ExitCode {
         }
     };
 
-    // Does this device have a ring to report about? A device that accepts
-    // frames instantly and reports a delay of zero forever - the ALSA `null`
-    // device is exactly that - opens perfectly well and can verify nothing
-    // about a reported delay. Saying so here is what lets a verification that
-    // needs a real one refuse instead of reporting green.
-    let probe_frames = 48_000 / 5; // 200 ms
-    let silence = vec![0u8; probe_frames * sink.frame_len()];
-    let delay_us = match sink.write(&silence).and_then(|_| sink.delay_frames()) {
-        Ok(frames) => frames.max(0) * 1_000_000 / 48_000,
+    // Does this device play what it is handed, and say how far it is? A device
+    // that accepts frames instantly and reports a delay of zero forever - the
+    // ALSA `null` device is exactly that - opens perfectly well and can verify
+    // nothing about a reported delay, and one whose delay stands still is not
+    // playing at all. Saying so here is what lets a verification that needs a
+    // real one refuse instead of reporting green.
+    let Probed { delay_us, paces } = match sink::probe(&mut sink, sink::PROBE_WAIT) {
+        Ok(probed) => probed,
         Err(e) => {
             report("the audio device failed during the probe", &e.to_string());
             status(&format!(
@@ -493,8 +492,11 @@ fn probe_device(config: &ClientConfig) -> ExitCode {
             return ExitCode::from(EXIT_DEVICE);
         }
     };
-    let paces = delay_us > 0;
-    let _ = sink.drain();
+    // Draining waits until all of it is played, which a device that does not play
+    // never gets to.
+    if paces {
+        let _ = sink.drain();
+    }
 
     status(&format!(
         "device-probe device={} usable=1 paces={} probe_delay_us={} frame_len={}",
@@ -504,12 +506,22 @@ fn probe_device(config: &ClientConfig) -> ExitCode {
         sink.frame_len()
     ));
     if config.require_pacing && !paces {
+        let (what, why) = if delay_us > 0 {
+            (
+                "the audio device does not play",
+                "a second later it still holds all of it",
+            )
+        } else {
+            (
+                "the audio device reports no delay",
+                "it has no ring to report about and cannot verify anything about a reported delay",
+            )
+        };
         report(
-            "the audio device reports no delay",
+            what,
             &format!(
-                "'{}' accepted 200 ms of audio and still reports a delay of {} us, so it has no \
-                 ring to report about and cannot verify anything about a reported delay",
-                config.device, delay_us
+                "'{}' accepted 200 ms of audio and reports a delay of {} us: {}",
+                config.device, delay_us, why
             ),
         );
         return ExitCode::from(EXIT_DEVICE);

@@ -14,6 +14,8 @@
 //! here, so it cannot be reached from the binary at all.
 
 use std::fmt;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use chorus_alsa::{AlsaError, Format, Pcm};
 use chorus_protocol::SampleFormat;
@@ -128,6 +130,46 @@ impl<T: PcmSink + ?Sized> PcmSink for Box<T> {
     fn frames_played(&mut self) -> Result<u64, SinkError> {
         (**self).frames_played()
     }
+}
+
+/// How long [`probe`] waits for a device to play: longer than the 200 ms it is
+/// handed, because a card may say how far it is only once per period.
+pub const PROBE_WAIT: Duration = Duration::from_secs(1);
+
+/// What [`probe`] saw a device do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Probed {
+    /// The delay it reported right after it was handed the silence, in
+    /// microseconds.
+    pub delay_us: i64,
+    /// Whether it then played.
+    pub paces: bool,
+}
+
+/// Hand a device 200 ms of silence and see whether it plays it.
+///
+/// A delay alone does not say so: a card that nobody started reports the same
+/// 200 ms for ever. One that plays reports less after a while, or has run dry,
+/// so that is what is waited for, `wait` at most. A device that reports no delay
+/// at all, like ALSA's `null`, has nothing to wait for.
+pub fn probe<S: PcmSink + ?Sized>(sink: &mut S, wait: Duration) -> Result<Probed, SinkError> {
+    let rate_hz = sink.rate_hz();
+    sink.write(&vec![0u8; rate_hz as usize / 5 * sink.frame_len()])?;
+    let held = sink.delay_frames()?.max(0);
+    let give_up = Instant::now() + wait;
+    let paces = loop {
+        if sink.in_xrun()? || sink.delay_frames()? < held {
+            break true;
+        }
+        if held == 0 || Instant::now() >= give_up {
+            break false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    Ok(Probed {
+        delay_us: held * 1_000_000 / i64::from(rate_hz),
+        paces,
+    })
 }
 
 /// The ALSA device the shipped client plays through.

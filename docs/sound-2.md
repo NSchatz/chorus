@@ -332,9 +332,10 @@ the fix is one flag on the run command.
 
 ## What a device has to be able to do
 
-`chorus-client --probe-device` opens a device, writes 200 ms into it and asks
-for the delay. It reports `paces=1` when the delay came back nonzero and
-`paces=0` when it did not.
+`chorus-client --probe-device` opens a device, writes 200 ms into it and watches
+the delay for up to a second. It reports `paces=1` when the delay falls, which is
+the device playing, and `paces=0` when it does not. That the delay is not zero
+says nothing yet: a card that nobody started holds the 200 ms for ever.
 
 This distinction is load-bearing and easy to miss. The ALSA `null` device opens
 perfectly well, accepts every frame instantly and reports a delay of zero

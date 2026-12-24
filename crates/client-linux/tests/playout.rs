@@ -17,6 +17,7 @@ use chorus_client_linux::delaylog::DelayLog;
 use chorus_client_linux::logcheck::{grade, grade_no_rate_change, grade_underruns, parse};
 use chorus_client_linux::receive::handshake;
 use chorus_client_linux::run::{header_for, run_session, StopReason};
+use chorus_client_linux::sink::{probe, Probed};
 use chorus_client_linux::Counters;
 
 use common::{end_frame, paced_chunks, ModelledDevice};
@@ -578,4 +579,37 @@ fn a_stream_that_never_starts_is_not_a_run() {
     let mut source = Cursor::new(Vec::<u8>::new());
     let err = handshake(&mut source, &|| true).unwrap_err();
     assert!(err.to_string().contains("before any audio chunk arrived"));
+}
+
+#[test]
+fn the_probe_tells_a_card_that_plays_from_one_that_never_started_and_from_null() {
+    let card = || ModelledDevice::new("modelled", RATE_HZ, FRAME_LEN, 400_000);
+    let wait = Duration::from_millis(50);
+
+    let mut plays = card();
+    assert!(probe(&mut plays, wait).unwrap().paces);
+
+    // It holds the 200 ms, and a second look says the same. A delay that is not
+    // zero is not a card that plays.
+    let mut silent = card();
+    silent.never_started();
+    assert_eq!(
+        probe(&mut silent, wait).unwrap(),
+        Probed {
+            delay_us: 200_000,
+            paces: false
+        }
+    );
+
+    // `null` has no clock either, so it never runs dry.
+    let mut null = card();
+    null.never_started();
+    null.reports_zero_delay();
+    assert_eq!(
+        probe(&mut null, wait).unwrap(),
+        Probed {
+            delay_us: 0,
+            paces: false
+        }
+    );
 }

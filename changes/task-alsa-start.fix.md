@@ -1,0 +1,3 @@
+- A Linux speaker starts its sound card, and starts it again after a dropout. Until now it filled part of the card's buffer and waited for the card to play it, so it showed as connected and stayed silent. On PulseAudio a dropout inside the sound server can still silence it.
+- A line-in and a TV input on a sound card of their own start too, and again after a gap.
+- `chorus-client --probe-device` says `paces=1` only when the card plays what it was given. A card that holds the sound and never plays it is `paces=0`.
