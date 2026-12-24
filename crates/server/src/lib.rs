@@ -80,6 +80,7 @@ pub mod health;
 pub mod hostreport;
 pub mod lights;
 pub mod linein;
+pub mod listening;
 pub mod measure;
 pub mod mediaplayer;
 pub mod metrics;

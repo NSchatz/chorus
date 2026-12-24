@@ -62,6 +62,7 @@ use chorus_hostctl::ThreadRegistry;
 use chorus_protocol::v2::Message;
 
 use crate::hostreport::register_ordinary_thread;
+use crate::listening::outlive;
 use crate::session::{establish, route_controller, Greeting, SessionContext};
 use crate::stream::{read_requests_and_upstream, write_outbound, Outbound, SUBSCRIBER_QUEUE_LIMIT};
 
@@ -194,45 +195,16 @@ impl ClientPool {
                 let free_tx = free_tx.clone();
                 let busy = Arc::clone(&busy);
                 thread::spawn(move || {
-                    register_ordinary_thread(&format!("client-writer-{}", index), &registry);
+                    let role = format!("client-writer-{}", index);
+                    register_ordinary_thread(&role, &registry);
                     if ready.send(()).is_err() {
                         return;
                     }
                     drop(ready);
                     for job in jobs {
-                        let WriterJob {
-                            sink,
-                            inbox,
-                            life,
-                            greeting,
-                        } = job;
-                        let going = {
-                            let keep = Arc::clone(&keep);
-                            let life = Arc::clone(&life);
-                            move || keep.load(Ordering::SeqCst) && life.live.load(Ordering::SeqCst)
-                        };
-                        // Wait for the reader's session, or for the slot to
-                        // be released because the handshake failed or the
-                        // run stopped.
-                        let session = loop {
-                            match greeting.recv_timeout(GREETING_WAKE) {
-                                Ok(g) => break Some(g),
-                                Err(RecvTimeoutError::Timeout) if going() => continue,
-                                Err(_) => break None,
-                            }
-                        };
-                        if let Some(Greeting {
-                            sealer, messages, ..
-                        }) = session
-                        {
-                            let mut secure = SecureWriter::new(sink, sealer);
-                            if messages.iter().try_for_each(|m| secure.send(m)).is_ok() {
-                                let _ = write_outbound(&mut secure, timeline, &inbox, &going);
-                            }
-                        } else {
-                            drop(sink);
-                        }
-                        drop(inbox);
+                        let life = Arc::clone(&job.life);
+                        let peer = job.sink.peer_addr().ok();
+                        outlive(&role, peer, || write_session(job, timeline, &keep));
                         if !release(&life, index, &free_tx, &busy) {
                             return;
                         }
@@ -249,106 +221,25 @@ impl ClientPool {
                 let free_tx = free_tx.clone();
                 let busy = Arc::clone(&busy);
                 thread::spawn(move || {
-                    register_ordinary_thread(&format!("client-reader-{}", index), &registry);
+                    let role = format!("client-reader-{}", index);
+                    register_ordinary_thread(&role, &registry);
                     if ready.send(()).is_err() {
                         return;
                     }
                     drop(ready);
                     for job in jobs {
-                        let ReaderJob {
-                            source,
-                            out,
-                            life,
-                            greeting,
-                            peer,
-                        } = job;
-                        let going = {
-                            let keep = Arc::clone(&keep);
-                            let life = Arc::clone(&life);
-                            move || keep.load(Ordering::SeqCst) && life.live.load(Ordering::SeqCst)
-                        };
-                        // The handshake runs here, on this slot's own thread,
-                        // so a slow peer never stalls the acceptor.
-                        if let Some((mut reader, mut hello)) = establish(&source, peer, &session) {
-                            // Where it starts and what its greeting says,
-                            // from the room model (crate::router): the
-                            // room_volume is sealed before the first chunk,
-                            // which the router only starts handing this
-                            // session's queue once it is registered.
-                            // (goal 14) The speaker is listed and marked
-                            // present first, so its start is its room's.
-                            session.session_up(&hello);
-                            let start = session.start_for(&hello);
-                            if let Some(volume) = start.room_volume {
-                                hello.messages.push(Message::RoomVolume(volume));
-                            }
-                            // Then the room's sound (goal 12), before any
-                            // audio too.
-                            if let Some(sound) = &start.sound {
-                                hello.messages.push(Message::Sound(sound.clone()));
-                            }
-                            if let Some(state) = &start.controller_state {
-                                hello.messages.push(Message::ControllerState(state.clone()));
-                            }
-                            let id = session.router.register(
-                                &hello.endpoint_id,
-                                hello.roles,
-                                out.clone(),
-                                &start,
-                            );
-                            session.router.set_link(id, hello.features, peer.ip());
-                            if let Some(control) = &session.control {
-                                // Anything committed between the start and
-                                // the registration reaches it this way.
-                                control.wake_conductor();
-                            }
-                            route_controller(&mut reader, &session, &hello, id);
-                            let hello_id = hello.endpoint_id.clone();
-                            if greeting.send(hello).is_ok() {
-                                (session.on_session)(id);
-                                // A line-in's upstream chunks, into its port.
-                                let line_ins = session.line_ins.clone();
-                                let mut upstream = |m: &chorus_protocol::Message| {
-                                    if let (
-                                        Some(line_ins),
-                                        chorus_protocol::Message::AudioChunk(c),
-                                    ) = (&line_ins, m)
-                                    {
-                                        line_ins.chunk(id, &c.audio_data);
-                                    }
-                                };
-                                // (goal 14) Every time the reader looks up
-                                // from its socket (a frame, or its read
-                                // timeout) it tops up the firmware transfer
-                                // travelling in this session, if there is
-                                // one: the sender is this thread, not a new
-                                // one (crate::firmware).
-                                let looking = || {
-                                    session.pump_firmware(id);
-                                    going()
-                                };
-                                read_requests_and_upstream(
-                                    &mut reader,
-                                    timeline,
-                                    &out,
-                                    &looking,
-                                    &mut upstream,
-                                );
-                            }
-                            if let Some(line_ins) = &session.line_ins {
-                                line_ins.session_ended(id);
-                            }
-                            session.router.unregister(id);
-                            session.session_down(&hello_id, id);
-                            // The TV relay's streams of this session end on
-                            // the conductor's next pass (`crate::tvrelay`).
-                            if let Some(control) = &session.control {
-                                control.wake_conductor();
-                            }
+                        let peer = Some(job.peer);
+                        let mut up = None;
+                        outlive(&role, peer, || {
+                            read_session(&job, timeline, &keep, &session, &mut up)
+                        });
+                        // Apart from the serving, so that a session whose
+                        // serving panicked is taken back as well.
+                        if let Some(up) = up {
+                            outlive(&role, peer, || end_session(&session, &up));
                         }
-                        drop(greeting);
-                        drop(out);
-                        drop(source);
+                        let life = Arc::clone(&job.life);
+                        drop(job);
                         if !release(&life, index, &free_tx, &busy) {
                             return;
                         }
@@ -435,14 +326,139 @@ impl ClientPool {
                 })
                 .is_ok();
         if !handed_over {
-            // A slot thread is gone, which can only mean it panicked. The
-            // connection is not served and the slot is not returned to the free
-            // list: a slot with one half missing would serve the next client
-            // in one direction only, and half a connection is worse than none.
+            // A slot thread is gone. A panic while serving does not end one
+            // (`outlive`), so this is not expected. The connection is not
+            // served and the slot is not returned to the free list: a slot
+            // with one half missing would serve the next client in one
+            // direction only, and half a connection is worse than none.
             slot.life.live.store(false, Ordering::SeqCst);
             self.busy.fetch_sub(1, Ordering::SeqCst);
         }
         handed_over
+    }
+}
+
+/// The writer half of one connection: once its session is up, write what is
+/// queued for it.
+fn write_session(job: WriterJob, timeline: MonotonicTimeline, keep: &AtomicBool) {
+    let WriterJob {
+        sink,
+        inbox,
+        life,
+        greeting,
+    } = job;
+    let going = || keep.load(Ordering::SeqCst) && life.live.load(Ordering::SeqCst);
+    // Wait for the reader's session, or for the slot to be released because
+    // the handshake failed or the run stopped.
+    let session = loop {
+        match greeting.recv_timeout(GREETING_WAKE) {
+            Ok(g) => break Some(g),
+            Err(RecvTimeoutError::Timeout) if going() => continue,
+            Err(_) => break None,
+        }
+    };
+    if let Some(Greeting {
+        sealer, messages, ..
+    }) = session
+    {
+        let mut secure = SecureWriter::new(sink, sealer);
+        if messages.iter().try_for_each(|m| secure.send(m)).is_ok() {
+            let _ = write_outbound(&mut secure, timeline, &inbox, &going);
+        }
+    }
+}
+
+/// What the rest of the server has been told of a session, for
+/// [`end_session`] to take back.
+struct Up {
+    endpoint: String,
+    /// The router's id for it, and [`UNROUTED`] until the router carries it.
+    id: u64,
+}
+
+/// The id of no session: the router counts its own up from 0.
+const UNROUTED: u64 = u64::MAX;
+
+/// The reader half of one connection: the handshake, then its requests until
+/// it goes away. `up` is what [`end_session`] has to take back afterwards,
+/// written before anything is told, so that it is right wherever this ends.
+fn read_session(
+    job: &ReaderJob,
+    timeline: MonotonicTimeline,
+    keep: &AtomicBool,
+    session: &Arc<SessionContext>,
+    up: &mut Option<Up>,
+) {
+    let going = || keep.load(Ordering::SeqCst) && job.life.live.load(Ordering::SeqCst);
+    // The handshake runs here, on this slot's own thread, so a slow peer
+    // never stalls the acceptor.
+    let Some((mut reader, mut hello)) = establish(&job.source, job.peer, session) else {
+        return;
+    };
+    let up = up.insert(Up {
+        endpoint: hello.endpoint_id.clone(),
+        id: UNROUTED,
+    });
+    // Where it starts and what its greeting says, from the room model
+    // (crate::router): the room_volume is sealed before the first chunk,
+    // which the router only starts handing this session's queue once it is
+    // registered. (goal 14) The speaker is listed and marked present first,
+    // so its start is its room's.
+    session.session_up(&hello);
+    let start = session.start_for(&hello);
+    if let Some(volume) = start.room_volume {
+        hello.messages.push(Message::RoomVolume(volume));
+    }
+    // Then the room's sound (goal 12), before any audio too.
+    if let Some(sound) = &start.sound {
+        hello.messages.push(Message::Sound(sound.clone()));
+    }
+    if let Some(state) = &start.controller_state {
+        hello.messages.push(Message::ControllerState(state.clone()));
+    }
+    let id = session
+        .router
+        .register(&hello.endpoint_id, hello.roles, job.out.clone(), &start);
+    up.id = id;
+    session.router.set_link(id, hello.features, job.peer.ip());
+    if let Some(control) = &session.control {
+        // Anything committed between the start and the registration reaches
+        // it this way.
+        control.wake_conductor();
+    }
+    route_controller(&mut reader, session, &hello, id);
+    if job.greeting.send(hello).is_err() {
+        return;
+    }
+    (session.on_session)(id);
+    // A line-in's upstream chunks, into its port.
+    let mut upstream = |m: &chorus_protocol::Message| {
+        if let (Some(line_ins), chorus_protocol::Message::AudioChunk(c)) = (&session.line_ins, m) {
+            line_ins.chunk(id, &c.audio_data);
+        }
+    };
+    // (goal 14) Every time the reader looks up from its socket (a frame, or
+    // its read timeout) it tops up the firmware transfer travelling in this
+    // session, if there is one: the sender is this thread, not a new one
+    // (crate::firmware).
+    let looking = || {
+        session.pump_firmware(id);
+        going()
+    };
+    read_requests_and_upstream(&mut reader, timeline, &job.out, &looking, &mut upstream);
+}
+
+/// Tell the rest of the server that a session has ended.
+fn end_session(session: &SessionContext, up: &Up) {
+    if let Some(line_ins) = &session.line_ins {
+        line_ins.session_ended(up.id);
+    }
+    session.router.unregister(up.id);
+    session.session_down(&up.endpoint, up.id);
+    // The TV relay's streams of this session end on the conductor's next
+    // pass (`crate::tvrelay`).
+    if let Some(control) = &session.control {
+        control.wake_conductor();
     }
 }
 

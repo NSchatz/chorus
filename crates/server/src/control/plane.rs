@@ -12,6 +12,7 @@ use chorus_hostctl::ThreadRegistry;
 use super::routes::serve_connection;
 use super::{ControlRefused, ControlState};
 use crate::hostreport::register_ordinary_thread;
+use crate::listening::{accept_each, serve_each};
 
 /// One control worker's slot.
 struct Slot {
@@ -86,17 +87,15 @@ impl ControlPlane {
             let ready = ready.clone();
             let returning = free_tx.clone();
             thread::spawn(move || {
-                register_ordinary_thread(&format!("control-worker-{}", index), &registry);
+                let role = format!("control-worker-{}", index);
+                register_ordinary_thread(&role, &registry);
                 if ready.send(()).is_err() {
                     return;
                 }
                 drop(ready);
-                for connection in jobs {
+                serve_each(&role, index, jobs, &returning, |connection| {
                     serve_connection(connection, &state);
-                    if returning.send(index).is_err() {
-                        return;
-                    }
-                }
+                });
             });
             self.slots.push(Slot { to_worker });
             if free_tx.send(index).is_err() {
@@ -121,24 +120,25 @@ impl ControlPlane {
             free,
             ..
         } = self;
-        while keep.load(Ordering::SeqCst) {
-            let (connection, peer) = match listener.accept() {
-                Ok(v) => v,
-                Err(_) => return,
-            };
-            let _ = connection.set_nodelay(true);
-            let index = match free.try_recv() {
-                Ok(index) => index,
-                Err(_) => {
-                    state.turned_away.fetch_add(1, Ordering::Relaxed);
-                    refuse_busy(connection, peer, slots.len());
-                    continue;
+        accept_each(
+            "the control listener",
+            &listener,
+            &keep,
+            |connection, peer| {
+                let _ = connection.set_nodelay(true);
+                match free.try_recv() {
+                    // A free worker is waiting for this, whatever happened
+                    // to the connections it served before.
+                    Ok(index) => {
+                        let _ = slots[index].to_worker.send(connection);
+                    }
+                    Err(_) => {
+                        state.turned_away.fetch_add(1, Ordering::Relaxed);
+                        refuse_busy(connection, peer, slots.len());
+                    }
                 }
-            };
-            if slots[index].to_worker.send(connection).is_err() {
-                return;
-            }
-        }
+            },
+        );
     }
 }
 

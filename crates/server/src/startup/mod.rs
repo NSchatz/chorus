@@ -16,7 +16,8 @@ pub mod threads;
 pub const EXIT_CONFIG: u8 = 2;
 /// The host contract was refused.
 pub const EXIT_CONTRACT: u8 = 3;
-/// The socket could not be bound, or the client connection failed.
+/// The socket could not be bound, the client connection failed, or a listener
+/// is gone for good while the server runs (`crate::listening`).
 pub const EXIT_TRANSPORT: u8 = 4;
 /// The PCM source failed.
 pub const EXIT_SOURCE: u8 = 5;
