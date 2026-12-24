@@ -117,10 +117,11 @@ start_server() {
 
 # The control server, which also serves group "downstairs" its audio, and a
 # second audio server which is group "upstairs". Two streams, distinguishable
-# because they are two processes with two timelines and two sequence runs.
+# because they are two processes with two timelines and two sequence runs. The
+# rooms start at full scale, which the bytes below expect of the study.
 start_server "$AUDIO_A" "$OUT_DIR/server-a.log" \
     --control-listen "127.0.0.1:$CONTROL" --state-file "$STATE_FILE" \
-    --zone kitchen --zone study \
+    --zone kitchen --zone study --new-room-volume 1 \
     --group-audio "downstairs=127.0.0.1:$AUDIO_A" --group-audio "upstairs=127.0.0.1:$AUDIO_B"
 # Its own server id: two servers in one house are two identities, and an
 # endpoint pins each id's key on first contact. Under the same default id the

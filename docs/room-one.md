@@ -20,21 +20,23 @@ session, which has to stay on while music plays:
 ```
 
 - **The same identity directory as before**: the speaker knows this server by it.
-- `--zone living` makes one room. Rooms are read from here at the **first start only**; after that
-  the state file holds them. For more rooms, name them all before the first start (one `--zone`
-  each, and `--slots` as many), or stop the server, delete `zones.state` and set the rooms up again.
+- `--zone living` makes one room, which starts at 20 % volume. Rooms are read from here at the
+  **first start only**; after that the state file holds them, each at the volume it was last set
+  to. For more rooms, name them all before the first start (one `--zone` each, and `--slots` as
+  many), or stop the server, delete `zones.state` and set the rooms up again.
 - `--source` is what a room hears while nothing plays in it. `tone` here would be a hum all day.
 - A firewall must let in TCP 4010 (speakers), 4020 (the app) and 4030 (phone apps), and UDP 1900
   (how phone apps find the room). There is no login: keep it to the home network.
 
-## 2. Put the speaker in the room, quietly
+## 2. Put the speaker in the room
 
 Open `http://ADDRESS:4020/app/` on a phone or computer, with the server's address.
 
-1. **Turn the room down first.** A new room starts at 100 %. Set it to about 20 % on its card.
-2. Open "Speakers". The prototype is listed as new and "Connected"; if it is not, use its console
+1. Open "Speakers". The prototype is listed as new and "Connected"; if it is not, use its console
    as in the first session (`server ADDRESS:4010`). Give it a name, and choose the room.
-3. "Rename", on the room's card on the home screen, calls the room what the household calls it.
+2. "Rename", on the room's card on the home screen, calls the room what the household calls it.
+3. Once it plays (section 3), turn the room up on its card, a little at a time: a new room starts
+   at 20 %.
 4. "Limits", on the room's card, holds the loudest it may ever play. Set it once the speaker has
    been heard at a level that is loud enough.
 

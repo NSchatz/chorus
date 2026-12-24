@@ -83,7 +83,7 @@ start_server() {
         --control-listen "127.0.0.1:$CONTROL" \
         --control-workers 16 \
         --state-file "$STATE_FILE" \
-        --zone kitchen --zone study --zone hall --zone porch \
+        --zone kitchen --zone study --zone hall --zone porch --new-room-volume 1 \
         "${CONTRACT_ARGS[@]}" >"$log" 2>&1 &
     SERVER_PID=$!
     local waited=0

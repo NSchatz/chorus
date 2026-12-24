@@ -1,0 +1,2 @@
+- A new room starts at 20 % volume instead of 100 %. Rooms a server has already saved keep the volume they have.
+- `--new-room-volume`: the server option that chooses another volume for a new room.

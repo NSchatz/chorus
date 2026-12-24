@@ -27,6 +27,14 @@ repo, in its own conventions (a bind mount instead of the named volume, the
 control plane bound to the proxy bridge only, a healthcheck, the image pinned by
 digest), which the owner merges and applies (K28). Nothing here deploys anything.
 
+## A new room's volume
+
+A room is named with `--zone <id>` on the server's command, once for each. A new one starts at 20 %
+volume, because nobody knows yet what amplifier is behind it; `--new-room-volume <0-1>` chooses
+another. From then on the state file holds the room: a restart or an image upgrade brings it back at
+the volume it was left at, whatever the command says. A server without `--state-file` saves nothing,
+so each of its starts is a new house, with every room at 20 % again; both deployments pass one.
+
 ## Identity and adoption (protocol v2)
 
 Every audio connection is an encrypted protocol v2 session. The server keeps its
