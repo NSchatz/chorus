@@ -1,2 +1,2 @@
 - A Linux speaker set up with `--control` now plays from a server that listens on every address (`--listen 0.0.0.0:4010`, as in the guides): it used to look for the server on itself and stay silent.
-- When that server listens on its own machine alone, the speaker's journal says so, and what to start the server with.
+- When a server listens on its own machine alone, the journal of a Linux speaker with `--control` says so, and what to start the server with.

@@ -20,15 +20,15 @@ session, which has to stay on while music plays:
 ```
 
 - **The same identity directory as before**: the speaker knows this server by it.
-- **The same address as before**: have the router always give this computer the same one (a "DHCP
-  reservation"). If it changed anyway, open the app at the new address, and type
-  `server ADDRESS:4010` with it on the speaker's console, as in the first session.
 - `--zone living` makes one room. Rooms are read from here at the **first start only**; after that
   the state file holds them. For more rooms, name them all before the first start (one `--zone`
   each, and `--slots` as many), or stop the server, delete `zones.state` and set the rooms up again.
 - `--source` is what a room hears while nothing plays in it. `tone` here would be a hum all day.
 - A firewall must let in TCP 4010 (speakers), 4020 (the app) and 4030 (phone apps), and UDP 1900
   (how phone apps find the room). There is no login: keep it to the home network.
+- **Have the router always give this computer the same address** (a "DHCP reservation"): the speaker
+  keeps it, and so does the app on a phone. If it changed anyway, open the app at the new address,
+  and type `server ADDRESS:4010` with it on the speaker's console, as in the first session.
 
 ## 2. Put the speaker in the room, quietly
 

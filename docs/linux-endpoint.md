@@ -191,7 +191,8 @@ the server's own documentation (deploy/README.md) says how.
 one the server gives, ahead of `--discover` and `--server`. A server started with
 `--listen 0.0.0.0:4010` gives none that a speaker can use, so the speaker takes the host of
 `--control`, and the line before says so (`server-located how=control-host ...`). If
-`the server could not be reached at start` follows:
+`the server could not be reached at start` follows, at once or after about two minutes (a firewall
+that drops the connection):
 
 | The line before says | Look at |
 |---|---|
