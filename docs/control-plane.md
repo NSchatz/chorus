@@ -1619,7 +1619,9 @@ in no state message, and nothing is kept for a stream opened later.
 
 Every request is answered with `Connection: close`. A connection arriving when
 every worker is busy is answered `503` naming the ceiling and closed, rather
-than served by a thread nobody declared; see below.
+than served by a thread nobody declared; see below. When the server itself fails
+on a request (a panic, which is a bug and is in the log), the connection is
+closed with no answer and the worker goes back to the pool.
 
 ### What a request may be
 
@@ -1636,6 +1638,46 @@ most 2 MiB, checked against its declared length before the body is read
 ("Room correction: a recording, its fit and the undo"). Its request line and
 headers are held to the 16 KiB like any request's, the deadline is the same,
 and no other route, method or path reads a body past 16 KiB.
+
+### What a request must be addressed to
+
+Every route is answered only to a request addressed to this server by a name
+that can be its own. That is what its `Host` header says, or the host of a
+target in absolute form (`GET http://host/path`), which then counts instead of
+the header. It is looked at before the route: the page, the app, every read,
+event stream, upload and command, and a path that names nothing, alike
+(`docs/decisions/0330-the-control-plane-answers-to-its-own-names.md`).
+
+| the request is addressed to | answered |
+|---|---|
+| an IPv4 address, or an IPv6 address in brackets, on any port | yes |
+| a name of one label (`localhost`, `chorus`, a container's name), on any port | yes |
+| a name under `.local`, `.localhost`, `.test`, `.home.arpa`, `.internal`, `.lan`, `.home` or `.localdomain`, on any port | yes |
+| nothing: no `Host`, or an empty one (a script, an HTTP/1.0 client) | yes |
+| a name the server was started with (`--control-host <name>`, repeatable), on any port | yes |
+| any other name, with no port or port 80: a reverse proxy in front of this server | yes, unless this listener is on that port itself |
+| any other name and any other port, from a browser that used `https` (it sends `Sec-Fetch-Site`): a proxy on a port of its own | yes, unless it is this listener's port |
+| any other name otherwise | no: `421` |
+| two `Host` headers, or something that is not a name or an address with an optional port | no: `400` |
+
+Names compare without case and without a final dot, and `X-Forwarded-*` headers
+are not read. The `421 Misdirected Request` says what to do, as an `error`
+message under `/api/` and as plain text everywhere else:
+
+```
+this chorus server does not answer to the name nas.example.net: open it by its IP address or its .local name, or start it with --control-host nas.example.net
+```
+
+The first refusal of a name is logged, the later ones are not, and after 32
+names one line says that no further name gets one:
+
+```
+chorus-server: control request refused name=nas.example.net reason=not-a-name-of-this-server peer=192.0.2.7
+```
+
+A refusal changes no state; a refused `POST` counts as refused in
+`GET /api/report`. When to use the option, and what to look at with a proxy or
+a container in front, is in `deploy/README.md` ("The names it is opened by").
 
 ### The app under `/app/`
 
@@ -1730,7 +1772,8 @@ apply:
   with no preflight; it cannot send `application/json` without one, and this
   server approves no preflight.
 - An `Origin` header, when present, has to name this server: its host and port
-  have to be the request's `Host`. Any other `Origin`, `null` included, is
+  have to be the request's `Host`, which is one of this server's own names by
+  the rule above ("What a request must be addressed to"). Any other `Origin`, `null` included, is
   refused `403`. A browser sends `Origin` on every `POST`, and the control page
   posts from this server's own origin; an endpoint or a script sends none and is
   not refused for that. The scheme is not compared, so a page served over `https`
@@ -1881,6 +1924,17 @@ subscriber would be putting real-time threads on a host that also runs other
 things - and the report the host contract is graded on would never have seen
 them. `crates/server/tests/control_thread_population.rs` grades it against
 `/proc`, with `--slots 1` and `--slots 8` among its runs.
+
+A thread that ended would be missed until the server is started again, so the
+ones that accept and serve connections go on after a failure
+(`crates/server/src/listening.rs`). A listener (the speakers', the control
+plane's, the renderers') that cannot accept says so in the log, and again about
+once a minute while it lasts, tries again every tenth of a second, and says when
+it takes connections again. A worker that
+panics on one connection, or either thread of a speaker's slot, closes that
+connection and takes the next. Only a listener whose socket is gone for good
+ends anything, and that is the whole server, with exit code 4: nobody could
+reach it any more, and a restart opens the port again.
 
 ## Stream slots: every group served from one process (goal 11)
 
@@ -2083,9 +2137,14 @@ knows its position and the moment a second track, written straight after the
 first, starts to go out (gapless: the audio thread never sees a boundary). An
 alarm whose source is a `player:<id>` rings the `bell` chime (reason
 `player-source`): an alarm has no media to hand a player. A room that was
-playing a player when an alarm or an autoplay took it gets the player back
-when that ends, unless another group took the player meanwhile: then the room
-plays `none` (`schedule restore group=<id> source=none reason=player-busy`).
+playing a player when an alarm or an autoplay took it does not get it back when
+that ends: the player was given back when the room's group began to play
+something else (the app that cast to it shows it stopped), so the room plays
+`none` and the player is free for any group. A room that left a group for the
+alarm goes back to the group and hears what the group plays by then, the player
+included. A Soloist receiver stays its target's, so a room that played one gets
+it back, unless another group took it meanwhile: then the room plays `none`
+(`schedule restore group=<id> source=none reason=receiver-busy`).
 
 **Test clocks.** `--civil-time <day>-<HH:MM>` holds the civil clock at that
 weekday and time (of the week of Monday 2024-01-01, in the zone loaded);

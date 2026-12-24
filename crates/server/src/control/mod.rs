@@ -79,6 +79,7 @@ use chorus_control::Command;
 use chorus_protocol::v2::{roles, ControllerCommand, ControllerState};
 use chorus_schedule_runtime::Effect;
 
+use crate::addressed::ControlHosts;
 use crate::controller::{translate, ControllerAction};
 use crate::events::EventStreams;
 use crate::firmware::Firmware;
@@ -194,6 +195,8 @@ pub struct ControlState {
     turned_away: AtomicU64,
     /// The event streams the event writer holds, and how one is handed to it.
     events: EventStreams,
+    /// Whom a request may be addressed to ([`ControlState::set_control_hosts`]).
+    hosts: ControlHosts,
     /// Poked after every change, so the conductor carries it to the sessions
     /// it concerns. Bounded at one: a poke already waiting covers every
     /// change made before the conductor next looks.
@@ -286,6 +289,7 @@ impl ControlState {
             fitting: AtomicBool::new(false),
             turned_away: AtomicU64::new(0),
             events: EventStreams::new(crate::events::DEFAULT_EVENT_STREAMS),
+            hosts: ControlHosts::default(),
             conductor_wake,
             conductor_woken: Mutex::new(Some(woken)),
             applied_commands: Mutex::new(Vec::new()),
@@ -309,6 +313,12 @@ impl ControlState {
             #[cfg(test)]
             before_broadcast: Mutex::new(None),
         }
+    }
+
+    /// The names of `--control-host`: what this server answers to beside its
+    /// addresses, local names and a reverse proxy's (`crate::addressed`).
+    pub fn set_control_hosts(&mut self, listed: Vec<String>) {
+        self.hosts = ControlHosts::new(listed);
     }
 
     /// (goal 18) Say who this server is: its stable `id`

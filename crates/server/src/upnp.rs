@@ -97,9 +97,11 @@ use chorus_upnp::uuid::{udn, Target, Uuid, CHORUS_NAMESPACE};
 use chorus_upnp::xml::escape_text;
 use chorus_upnp::{connmgr, didl, error, Headers, Outputs, Service, UpnpError};
 
+use crate::addressed::{Addressed, Logged};
 use crate::config::UpnpFlags;
 use crate::control::ControlState;
 use crate::hostreport::register_ordinary_thread;
+use crate::listening::{accept_each, serve_each};
 use crate::mediaplayer::{Action, Event, MediaInfo, PlayerHandle, PlayerReport, Players};
 use crate::player::player_id;
 use crate::playersessions::{Metadata, PlayRequest, PlayerSessions};
@@ -587,6 +589,8 @@ pub struct Renderers {
     /// What kind an offered input (`<endpoint>/<input>`) is.
     input_kind: InputKinds,
     log: Box<dyn Fn(&str) + Send + Sync>,
+    /// The public names requests were refused for that the log has a line for.
+    refused_names: Logged,
 }
 
 /// Says what kind an offered input, named `<endpoint>/<input>`, is; `None`
@@ -642,6 +646,7 @@ fn reason_of(status: u16) -> &'static str {
         412 => "Precondition Failed",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
+        421 => "Misdirected Request",
         431 => "Request Header Fields Too Large",
         501 => "Not Implemented",
         503 => "Service Unavailable",
@@ -2566,6 +2571,31 @@ impl Renderers {
         }
     }
 
+    /// The status that refuses a request not addressed to these renderers. A
+    /// control point asks by the address `LOCATION` gave it, so no public
+    /// name is theirs, a reverse proxy's included (`crate::addressed`).
+    fn misdirected(&self, request: &Request, peer: IpAddr) -> Option<u16> {
+        let mut hosts = request
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("HOST"))
+            .map(|(_, value)| value);
+        let host = hosts.next();
+        if hosts.next().is_some() {
+            return Some(400);
+        }
+        match Addressed::read(host) {
+            Addressed::Here => None,
+            Addressed::Unreadable => Some(400),
+            Addressed::PublicName(name, _) => {
+                if let Some(line) = self.refused_names.line("upnp", &name) {
+                    (self.log)(&format!("{} peer={}", line, peer));
+                }
+                Some(421)
+            }
+        }
+    }
+
     fn serve(&self, mut stream: TcpStream) {
         let peer = match stream.peer_addr() {
             Ok(p) => p.ip(),
@@ -2573,7 +2603,10 @@ impl Renderers {
         };
         let (http10, reply, after) = match read_request(&mut stream) {
             Ok(request) => {
-                let (reply, after) = self.route(&request, peer);
+                let (reply, after) = match self.misdirected(&request, peer) {
+                    Some(status) => (Reply::empty(status, reason_of(status)), None),
+                    None => self.route(&request, peer),
+                };
                 (request.http10, reply, after)
             }
             Err(status) => (false, Reply::empty(status, reason_of(status)), None),
@@ -2684,6 +2717,7 @@ impl Upnp {
             wake_events,
             input_kind,
             log: Box::new(move |line: &str| session_log(line)),
+            refused_names: Logged::default(),
         });
         Upnp {
             shared,
@@ -2787,15 +2821,11 @@ impl Upnp {
             let (to_worker, jobs) = mpsc::sync_channel::<TcpStream>(1);
             let shared = Arc::clone(&shared);
             let returning = free_tx.clone();
+            let role = format!("upnp-worker-{}", index);
             start(
-                format!("upnp-worker-{}", index),
+                role.clone(),
                 Box::new(move || {
-                    for connection in jobs {
-                        shared.serve(connection);
-                        if returning.send(index).is_err() {
-                            return;
-                        }
-                    }
+                    serve_each(&role, index, jobs, &returning, |c| shared.serve(c));
                 }),
             );
             to_workers.push(to_worker);
@@ -2806,23 +2836,20 @@ impl Upnp {
             start(
                 "upnp-acceptor".to_string(),
                 Box::new(move || {
-                    while keep.load(Ordering::SeqCst) {
-                        let Ok((connection, _)) = listener.accept() else {
-                            return;
-                        };
+                    accept_each("the UPnP listener", &listener, &keep, |connection, _| {
                         let _ = connection.set_nodelay(true);
                         match free.try_recv() {
+                            // A free worker is waiting for this, whatever
+                            // happened to the connections it served before.
                             Ok(index) => {
-                                if to_workers[index].send(connection).is_err() {
-                                    return;
-                                }
+                                let _ = to_workers[index].send(connection);
                             }
                             // Every worker is busy: answered honestly and
                             // closed, never queued behind a thread that does
                             // not exist.
                             Err(_) => refuse_busy(connection, &shared.server),
                         }
-                    }
+                    });
                 }),
             );
         }

@@ -60,7 +60,7 @@ pub fn drain(session: &mut Session) -> usize {
 
 // --- the stream slots' and room volume's tests (goal 11) ----------------------
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -263,6 +263,7 @@ impl RunningServer {
     }
 
     /// `POST /api/command`: the status line and the body.
+    #[track_caller]
     pub fn command(&self, body: &str) -> (String, String) {
         http(
             &self.control,
@@ -276,6 +277,7 @@ impl RunningServer {
     }
 
     /// A command that must apply; its answer, the state.
+    #[track_caller]
     pub fn applied(&self, body: &str) -> String {
         let (status, answer) = self.command(body);
         assert!(
@@ -289,6 +291,7 @@ impl RunningServer {
     }
 
     /// `GET /api/state`'s body.
+    #[track_caller]
     pub fn state(&self) -> String {
         http(
             &self.control,
@@ -299,19 +302,73 @@ impl RunningServer {
 }
 
 /// One HTTP request on a fresh connection: the status line and the body.
+#[track_caller]
 pub fn http(address: &str, request: &str) -> (String, String) {
     let mut socket = TcpStream::connect(address).expect("the control plane listens");
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     socket.write_all(request.as_bytes()).unwrap();
-    let mut answer = String::new();
-    let _ = socket.read_to_string(&mut answer);
+    let answer = read_answer(&mut socket, request);
     let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
     (
         head.lines().next().unwrap_or("").to_string(),
         body.to_string(),
     )
+}
+
+/// Read the answer to `request`, which has just been sent, to its end.
+///
+/// An answer that does not arrive whole fails the test here, and says what a
+/// reader of a red run needs to know: how the read ended (a timeout, a reset
+/// or a close), how long after the request, and how many bytes had arrived.
+/// An answer that is whole stands, however its connection ended afterwards.
+#[track_caller]
+pub fn read_answer(socket: &mut TcpStream, request: &str) -> String {
+    let sent = Instant::now();
+    let mut answer = Vec::new();
+    let ended = socket.read_to_end(&mut answer);
+    let waited = sent.elapsed();
+    let text = String::from_utf8_lossy(&answer).into_owned();
+    if !is_whole(&answer, ended.is_ok()) {
+        let how = match ended {
+            Ok(_) => "the server closed the connection".to_string(),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                format!("the read timed out ({e})")
+            }
+            Err(e) => format!("the read failed ({e})"),
+        };
+        let (head, body) = request.split_once("\r\n\r\n").unwrap_or((request, ""));
+        panic!(
+            "no whole answer to {} {}: {}, {:.3} s after the request was sent and with {} bytes \
+             of an answer arrived: {:?}",
+            head.lines().next().unwrap_or(""),
+            body,
+            how,
+            waited.as_secs_f64(),
+            answer.len(),
+            text
+        );
+    }
+    text
+}
+
+/// Whether `answer` is a whole HTTP answer: a head, and as much body as its
+/// `Content-Length` says or, without one, all there was before the server
+/// closed the connection.
+fn is_whole(answer: &[u8], closed: bool) -> bool {
+    let Some(head) = answer.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let length = String::from_utf8_lossy(&answer[..head])
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok());
+    match length {
+        Some(length) => answer.len() - (head + 4) >= length,
+        None => closed,
+    }
 }
 
 /// A player session of a known endpoint id, reading its chunks and keeping

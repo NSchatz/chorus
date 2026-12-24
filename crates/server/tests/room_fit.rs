@@ -18,7 +18,7 @@
 
 mod common;
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -69,6 +69,7 @@ fn server(extra: &[&str]) -> RunningServer {
 
 /// One request with a body of bytes on a fresh connection: the status line
 /// and the body of the answer.
+#[track_caller]
 fn exchange(address: &str, head: &str, body: &[u8]) -> (String, String) {
     let mut socket = TcpStream::connect(address).expect("the control plane listens");
     socket
@@ -78,8 +79,7 @@ fn exchange(address: &str, head: &str, body: &[u8]) -> (String, String) {
     // A refusal decided from the head may close the connection under a
     // large body; what matters then is the answer, which is read below.
     let _ = socket.write_all(body);
-    let mut answer = String::new();
-    let _ = socket.read_to_string(&mut answer);
+    let answer = common::read_answer(&mut socket, head);
     let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
     (
         head.lines().next().unwrap_or("").to_string(),

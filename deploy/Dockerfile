@@ -65,6 +65,12 @@ COPY --from=build /src/target/release/chorus-wakeup-probe /usr/local/bin/chorus-
 # chorusctl rooms list` reaches this server on its control port.
 COPY --from=build /src/target/release/chorusctl /usr/local/bin/chorusctl
 ENV CHORUS_SERVER=127.0.0.1:4020
+# One malloc arena (mallopt(3), M_ARENA_MAX). glibc keeps 64 MiB of addresses
+# for each thread that allocates (measured on 2.41, 2026-12-24), and a server
+# that locks its memory pays for them out of its `memlock` limit: a few threads
+# would use up what deploy/compose.yaml grants for all of them. The released
+# image (tools/image.sh) is built on musl, which keeps no such reserve.
+ENV MALLOC_ARENA_MAX=1
 COPY config/verification.conf /etc/chorus/verification.conf
 # The notices the binary's third-party code asks for: libopus's licence text
 # (BSD-3-Clause) and where Symphonia's MPL-2.0 source is.

@@ -343,7 +343,12 @@ control point is told (`GetProtocolInfo`) has no AAC in it.
   is allowed only when `--upnp-listen` is itself a loopback address**, which
   is how the tests run; a server listening on the LAN refuses it.
 - **Requests**: a body over 64 KiB, a request that takes more than 5 seconds
-  to arrive, XML with a DOCTYPE, `M-POST`, a body that is not `text/xml`.
+  to arrive, XML with a DOCTYPE, `M-POST`, a body that is not `text/xml`; and
+  one whose `HOST` is a public DNS name (`421`), two `HOST` fields or a `HOST`
+  that is no name or address (`400`). A control point asks by the address in
+  `LOCATION`; a local name and no `HOST` at all are answered too
+  (`docs/control-plane.md`, "What a request must be addressed to", without its
+  reverse proxy and its `--control-host`).
 - **Searches** from one address faster than 8 a second are not answered.
 
 ## A host that already runs an SSDP program

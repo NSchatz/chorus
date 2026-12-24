@@ -1,5 +1,7 @@
 #include "chorus/identity.h"
 
+#include "chorus/protocol_v2.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -259,10 +261,11 @@ chorus_pin_verdict_t chorus_pins_check(chorus_pins_t *pins, const char *id,
                                                                     : CHORUS_PIN_CHANGED;
         }
     }
-    /* An id is one line of the text form: one that is empty, too long or holds
-     * a line break could be written and never read back as itself. */
+    /* An id is one line of the text form. The handshake has held the server to
+     * that; so does this, because one that is not could be written and never
+     * read back as itself. */
     size_t id_len = strlen(id);
-    if (id_len == 0 || id_len >= CHORUS_PIN_ID_MAX || strpbrk(id, "\r\n") != NULL) {
+    if (chorus_v2_id_problem((const uint8_t *)id, id_len) != NULL) {
         return CHORUS_PIN_UNSAVED;
     }
     for (size_t i = 0; i < CHORUS_PINS_MAX; i++) {
