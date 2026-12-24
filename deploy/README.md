@@ -44,6 +44,12 @@ An endpoint presenting a different key under an id already adopted is refused
 and logged as `endpoint key changed id=<id> pinned=<fp> offered=<fp>; refused`;
 a protocol v1 endpoint is refused as `client refused ... reason=protocol-v1`.
 
+`adopted-endpoints` holds one line per speaker. When a line of it cannot be read
+the server does not start (exit 2) and says which file, which line and why: no
+line is skipped, because a speaker whose line is gone is adopted afresh under
+whatever key it shows next. Correct that line, or delete it when that is what you
+want, and start the server again.
+
 A Linux endpoint (`chorus-client`) needs `--identity-dir <dir>` (its
 `endpoint.key` and the server pins in `server-pins`) and a stable
 `--endpoint-id` (default: its `--endpoint` name), because the server pins the
