@@ -26,9 +26,10 @@ meant, so both pass a suite and wait for the board.
    one without being named again, and then `firmware/tests/identity-session.sh`: five boots of the
    session binary against a real `chorus-server`, because `session.c` has no suite of its own. Left
    out: the source scanner's suite, which reads only this repository's files and takes minutes under
-   a sanitizer, and `dsp-session.sh`, four endpoints that play against the clock. The suites hand a
-   decoder each frame in a heap block of the frame's own size (`chorus_alone` in `harness.h`): in
-   the larger arrays the frames are kept in, a read past a frame's end is no report.
+   a sanitizer, and two session scripts, `session-outage.sh` and `dsp-session.sh`. The protocol and
+   the discovery suites hand a decoder each frame in a heap block of the frame's own size
+   (`chorus_alone` in `harness.h`): in the larger arrays the frames are kept in, a read past a
+   frame's end is no report. `test_noise.c` still reads out of such arrays.
 3. **It shows it can fail before it passes.** Every object has to be instrumented, and a canary with
    one planted fault per detector (a read past a block, a leak, a signed overflow, a double outside
    its integer) has to end with that detector's own report. A flag lost, or a host where leak
