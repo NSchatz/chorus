@@ -53,6 +53,17 @@
  * ASSUMED until a bench run measures the level it actually holds. */
 #define CHORUS_PLAYOUT_BUFFER_MS 200u
 
+/* The jitter buffer in bytes, for stereo at a rate and a slot width, and what a
+ * speaker's image reserves for it in internal RAM when it is linked
+ * (firmware/main/esp_playout.c): the 48 kHz and 24 bits every board profile
+ * declares. A configuration that needs more is refused before anything is built
+ * from it (chorus_endpoint_config_validate). */
+#define CHORUS_PLAYOUT_RING_BYTES(rate_hz, slot_bits)                                              \
+    ((size_t)(rate_hz) * CHORUS_PLAYOUT_BUFFER_MS / 1000u * 2u * ((slot_bits) / 8u))
+#define CHORUS_PLAYOUT_IMAGE_RING_BYTES CHORUS_PLAYOUT_RING_BYTES(48000u, 24u)
+/* One descriptor per 5 ms of buffer (chorus_playout_config_from). */
+#define CHORUS_PLAYOUT_IMAGE_CHUNKS (CHORUS_PLAYOUT_BUFFER_MS / 5u + 1u)
+
 /* Mono is carried to both slots; more than two channels is chorus#TV-9's. */
 #define CHORUS_PLAYOUT_MAX_CHANNELS 2u
 

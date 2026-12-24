@@ -32,6 +32,15 @@ CFLAGS += -DCHORUS_ENDPOINT_CONFIG_PATH='"$(FW)/config/endpoint.conf"'
 CFLAGS += -DCHORUS_CONFIG_CHECK_BIN='"$(BUILD)/chorus-endpoint-config-check"'
 LDLIBS += -lm
 
+# The endpoint's own units (firmware/src) keep their stack frames small, because
+# on the board they run on tasks of 4 to 32 KiB. The image's compiler holds them
+# to 2048 bytes (firmware/main/CMakeLists.txt); this one inlines more, and
+# chorus_session_run is 2.5 KB with it. The simulator and its scenario reader are
+# the host tests' alone and are not in the image. A warning that the -Werror above
+# makes an error, so a build without that one keeps going
+# (tools/conventions/check-c-flags.sh holds it).
+FRAME_LIMIT = $(if $(filter sync_sim sync_scenario,$*),,-Wframe-larger-than=3072)
+
 # --- the crypto library, compiled from the pinned ESP-IDF tree ----------------
 #
 # Protocol v2's key exchange (firmware/src/noise.c) reaches its primitives only
@@ -273,7 +282,7 @@ config-check: $(STAMP)
 
 $(OBJ)/src/%.o: $(FW)/src/%.c | $(BUILD)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) $(FRAME_LIMIT) $(DEPFLAGS) -c -o $@ $<
 
 $(OBJ)/tests/%.o: $(FW)/tests/%.c | $(BUILD)
 	@mkdir -p $(dir $@)
@@ -380,11 +389,14 @@ sync-scenarios: $(BUILD)/test_sync
 # red on a smuggled option, writer or ROM call needs nothing, so it runs here.
 # Since goal 14 the scan allows ESP-IDF's OTA calls in ONE unit
 # (firmware/main/esp_ota.c) and nowhere else, and the guard also asserts the
-# bootloader's rollback on and anti-rollback off.
+# bootloader's rollback on and anti-rollback off. The other check on a built
+# image, whether it leaves a speaker the internal RAM to play, shows here too
+# that it goes red (tools/firmware-ram-check.sh).
 safety-scans: $(BUILD)/chorus-endpoint-scan $(BUILD)/test_scan
 	$(BUILD)/chorus-endpoint-scan $(REPO_ROOT)
 	$(BUILD)/test_scan
 	bash $(REPO_ROOT)/tools/firmware-image-guard.sh --self-test
+	bash $(REPO_ROOT)/tools/firmware-ram-check.sh --self-test
 
 amplifier: $(BUILD)/test_amp
 	$(BUILD)/test_amp

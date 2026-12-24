@@ -2,6 +2,7 @@
 
 #include "chorus/conf.h"
 #include "chorus/line_dac.h"
+#include "chorus/playout.h"
 #include "chorus/volume.h"
 
 #include <stdio.h>
@@ -726,6 +727,21 @@ size_t chorus_endpoint_config_validate(const chorus_endpoint_config_t *config,
                  "PCM5102A's normal filter delays its output %u frames (SLAS859C Table 4, p. 17)",
                  (unsigned)config->board.output_delay_frames,
                  (unsigned)CHORUS_LINE_DAC_GROUP_DELAY_FRAMES);
+        (*count)++;
+    }
+
+    /* The jitter buffer is a static object of the image, so its size is settled
+     * when the image is linked and not when it boots. */
+    const size_t ring =
+        CHORUS_PLAYOUT_RING_BYTES(config->clock.sample_rate_hz, config->clock.slot_bit_width);
+    if (ring > CHORUS_PLAYOUT_IMAGE_RING_BYTES && *count < capacity) {
+        snprintf(findings[*count].rule, sizeof(findings[*count].rule),
+                 "jitter-buffer-larger-than-the-image-reserves");
+        snprintf(findings[*count].detail, sizeof(findings[*count].detail),
+                 "i2s_sample_rate_hz = %u at i2s_slot_bit_width = %u needs %zu bytes of jitter "
+                 "buffer and the image reserves %zu (CHORUS_PLAYOUT_IMAGE_RING_BYTES)",
+                 (unsigned)config->clock.sample_rate_hz, (unsigned)config->clock.slot_bit_width,
+                 ring, CHORUS_PLAYOUT_IMAGE_RING_BYTES);
         (*count)++;
     }
 

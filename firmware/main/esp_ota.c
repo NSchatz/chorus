@@ -132,12 +132,24 @@ static int glue_write(void *context, uint32_t offset, const uint8_t *data, size_
     if (!glue->writing || offset != glue->written) {
         return -1;
     }
-    esp_err_t err = esp_ota_write(glue->handle, data, length);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "write at %u failed: %s", (unsigned)offset, esp_err_to_name(err));
-        return -1;
+    /* The bytes lie in the session's receive buffer, which is in external RAM
+     * (esp_memory.c). ESP-IDF's flash writer takes such a source 32 bytes at a
+     * time, each piece a program operation of its own (esp_flash_write,
+     * components/spi_flash/esp_flash_api.c in the pinned v6.1), where whole
+     * 256-byte pages are what the flash programs at once. So they pass through
+     * internal RAM here, four pages at a time. */
+    uint8_t pages[1024];
+    for (size_t done = 0; done < length;) {
+        size_t n = (length - done < sizeof(pages)) ? length - done : sizeof(pages);
+        memcpy(pages, data + done, n);
+        esp_err_t err = esp_ota_write(glue->handle, pages, n);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "write at %u failed: %s", (unsigned)glue->written, esp_err_to_name(err));
+            return -1;
+        }
+        glue->written += (uint32_t)n;
+        done += n;
     }
-    glue->written += (uint32_t)length;
     return 0;
 }
 

@@ -119,8 +119,8 @@ static void read_resources(void *ctx, chorus_console_resources_t *out)
      * figure heap by heap (components/heap/heap_caps.c in the pinned v6.1
      * tree, heap_caps_get_total_size, _free_size and _minimum_free_size, read
      * 2026-09-30), so the differences are exact. Written this way because the
-     * endpoint scan refuses the external-RAM capability's name anywhere in
-     * this tree (firmware/check/endpoint_scan.c), a rule worth more than a
+     * endpoint scan lets one unit alone name the external-RAM capability
+     * (esp_memory.c; firmware/check/endpoint_scan.c), a rule worth more than a
      * shorter line. */
     const uint32_t all8 = MALLOC_CAP_8BIT;
     const uint32_t int8 = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -154,10 +154,11 @@ static void read_resources(void *ctx, chorus_console_resources_t *out)
     }
 }
 
-/* dsp-cost's chain object in internal RAM, where app_main.c puts the playout
- * path's own chain, so the figure is the one the endpoint pays and not a
- * slower external-RAM one. A board short of it gets the command's no-memory
- * refusal by name. */
+/* dsp-cost's chain object in internal RAM, where the playout path's own chain
+ * is (esp_playout.c), so the figure is the one the endpoint pays and not a
+ * slower external-RAM one. An image that holds that chain has no 72 KB block
+ * left for a second, so today the answer is the command's no-memory refusal by
+ * name (docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md). */
 static void *dsp_alloc_internal(size_t bytes)
 {
     return heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);

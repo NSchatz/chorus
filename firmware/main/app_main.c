@@ -18,16 +18,17 @@
  * graded. */
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "console_esp.h"
 #include "esp_discovery.h"
 #include "esp_hal.h"
-#include "esp_heap_caps.h"
 #include "esp_identity.h"
 #include "esp_knobs.h"
 #include "esp_link.h"
 #include "esp_log.h"
+#include "esp_memory.h"
 #include "esp_ota.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -38,7 +39,6 @@
 
 #include "chorus/amp.h"
 #include "chorus/endpoint_config.h"
-#include "chorus/endpoint_dsp.h"
 #include "chorus/line_dac.h"
 #include "chorus/link.h"
 #include "chorus/playout.h"
@@ -68,7 +68,7 @@ extern const char sync_conf_end[] __asm__("_binary_sync_conf_end");
  * 22,056 bytes of stack on the host (x86-64, -O2; the method is in
  * docs/decisions/0058-the-endpoint-playout-path.md), FLAC 10,048. 32 KiB is that plus the session's
  * own frames with headroom for the Xtensa windowed ABI; ASSUMED until the bench reads
- * uxTaskGetStackHighWaterMark (ESP-IDF's xTaskCreate takes bytes). */
+ * uxTaskGetStackHighWaterMark (ESP-IDF's tasks take bytes). */
 #define SESSION_STACK_BYTES 32768
 #define SESSION_PRIORITY 5
 
@@ -76,6 +76,24 @@ extern const char sync_conf_end[] __asm__("_binary_sync_conf_end");
  * fault that is surfaced a second late is still surfaced; one that is never
  * read is not. */
 #define FAULT_POLL_MS 1000
+/* The poll's calls go down into the I2C driver and the log; the report and the
+ * line they fill are not on this stack (fault_watch_t). ASSUMED until the bench
+ * reads the high-water mark (the console's `resources`). */
+#define FAULT_STACK_BYTES 4096
+
+/* Both tasks' stacks are static, in internal RAM, like the playout path's
+ * memory (esp_playout.c): an image they do not fit in does not link, where a
+ * stack the heap could not give was a speaker that stayed silent
+ * (docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md).
+ * tools/firmware-ram-check.sh looks for them by name in the built image. */
+static StackType_t session_stack[SESSION_STACK_BYTES];
+static StaticTask_t session_control;
+static StackType_t fault_stack[FAULT_STACK_BYTES];
+static StaticTask_t fault_control;
+
+/* One telemetry line of text: the bring-up's below, and from the moment the
+ * fault watch starts the watch's alone. */
+static char telemetry_line[1024];
 
 /* Everything the fault watch needs. It shares the I2C bus and the output stage
  * with nothing else: the session supervisor touches a socket, a filter and the
@@ -87,6 +105,9 @@ typedef struct {
     chorus_output_stage_t *stage;
     chorus_i2s_controller_t *controller;
     chorus_telemetry_t *telemetry;
+    /* What a poll fills: 3.6 KB, on no task's stack. app_main's, which is done
+     * with it when the watch starts. */
+    chorus_amp_report_t *report;
 } fault_watch_t;
 
 /* Everything the session task needs; static, like the rest of what app_main
@@ -106,17 +127,15 @@ typedef struct {
 static void fault_watch(void *argument)
 {
     fault_watch_t *watch = (fault_watch_t *)argument;
-    chorus_amp_report_t report;
-    char line[1024];
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(FAULT_POLL_MS));
         chorus_amp_status_t status = chorus_amp_poll_fault(
-            &watch->config->amp, watch->bus, watch->stage, watch->controller, &report);
-        chorus_telemetry_record_amp(watch->telemetry, &report);
+            &watch->config->amp, watch->bus, watch->stage, watch->controller, watch->report);
+        chorus_telemetry_record_amp(watch->telemetry, watch->report);
         if (status != CHORUS_AMP_OK) {
-            chorus_telemetry_line(watch->telemetry, line, sizeof(line));
-            ESP_LOGE(TAG, "%s", line);
-            ESP_LOGE(TAG, "%s", report.detail);
+            chorus_telemetry_line(watch->telemetry, telemetry_line, sizeof(telemetry_line));
+            ESP_LOGE(TAG, "%s", telemetry_line);
+            ESP_LOGE(TAG, "%s", watch->report->detail);
             /* chorus_amp_poll_fault has already stopped the clock and put the
              * output stage in high impedance. The watch stops rather than
              * re-reading a part it has just shut down. */
@@ -162,24 +181,51 @@ static void session_task(void *argument)
     vTaskDelete(NULL);
 }
 
+/* Whether an embedded text can be read where it lies in flash, with no copy in
+ * RAM: the build ends each of them with a NUL (EMBED_TXTFILES in this
+ * component's CMakeLists; ESP-IDF v6.1's tools/cmake/scripts/
+ * data_file_embed_asm.cmake appends it before the end symbol). Looked at rather
+ * than trusted, because without it the reader would run on into whatever
+ * follows. The address is an integer because C does not define stepping back
+ * from the end symbol, which the compiler sees as an object of its own. */
+static int ends_with_nul(const char *end)
+{
+    return *(const char *)((uintptr_t)end - 1u) == '\0';
+}
+
+/* The same validation the host build gates its compile on. A board that
+ * somehow booted an image built from a configuration that breaks a platform
+ * rule stops here rather than driving a loudspeaker with it. Its findings are
+ * 6 KB, needed only here, so they are given back. */
+static int configuration_holds(const chorus_endpoint_config_t *config)
+{
+    enum {
+        FINDINGS = 16
+    };
+    chorus_finding_t *findings = malloc(FINDINGS * sizeof(*findings));
+    if (findings == NULL) {
+        ESP_LOGE(TAG, "no memory to check the configuration; no clock is started");
+        return 0;
+    }
+    size_t count = 0;
+    chorus_endpoint_config_validate(config, findings, FINDINGS, &count);
+    for (size_t i = 0; i < count; i++) {
+        ESP_LOGE(TAG, "FAIL %s :: %s", findings[i].rule, findings[i].detail);
+    }
+    free(findings);
+    if (count > 0) {
+        ESP_LOGE(TAG, "the committed configuration is refused; no clock is started");
+    }
+    return count == 0;
+}
+
 void app_main(void)
 {
-    static char text[32768];
-    static char board_text[4096];
-    /* The two linker symbols bound one object, but C only defines subtracting
-     * pointers into the same array, and the compiler sees two. The addresses
-     * are subtracted as integers instead, which says what is meant. */
-    size_t length = (size_t)((uintptr_t)endpoint_conf_end - (uintptr_t)endpoint_conf_start);
-    size_t board_length =
-        (size_t)((uintptr_t)board_profile_conf_end - (uintptr_t)board_profile_conf_start);
-    if (length >= sizeof(text) || board_length >= sizeof(board_text)) {
-        ESP_LOGE(TAG, "the embedded configuration does not fit");
+    if (!ends_with_nul(endpoint_conf_end) || !ends_with_nul(board_profile_conf_end) ||
+        !ends_with_nul(sync_conf_end)) {
+        ESP_LOGE(TAG, "an embedded configuration text has no end; nothing is started");
         return;
     }
-    memcpy(text, endpoint_conf_start, length);
-    text[length] = '\0';
-    memcpy(board_text, board_profile_conf_start, board_length);
-    board_text[board_length] = '\0';
 
     /* Static, like everything below that the fault watch is handed: the watch
      * is its own task and outlives this function if the session ever returns,
@@ -189,9 +235,9 @@ void app_main(void)
     static chorus_endpoint_config_t config;
     char detail[512];
     detail[0] = '\0';
-    if (chorus_endpoint_config_parse_profile(&config, "firmware/config/endpoint.conf", text,
-                                             "the embedded board profile", board_text, detail,
-                                             sizeof(detail)) != 0) {
+    if (chorus_endpoint_config_parse_profile(
+            &config, "firmware/config/endpoint.conf", endpoint_conf_start,
+            "the embedded board profile", board_profile_conf_start, detail, sizeof(detail)) != 0) {
         ESP_LOGE(TAG, "%s", detail);
         return;
     }
@@ -207,17 +253,14 @@ void app_main(void)
      * and the endpoint runs on without it. */
     (void)chorus_esp_console_start(&config);
 
-    /* The same validation the host build gates its compile on. A board that
-     * somehow booted an image built from a configuration that breaks a
-     * platform rule stops here rather than driving a loudspeaker with it. */
-    static chorus_finding_t findings[16];
-    size_t finding_count = 0;
-    chorus_endpoint_config_validate(&config, findings, 16, &finding_count);
-    for (size_t i = 0; i < finding_count; i++) {
-        ESP_LOGE(TAG, "FAIL %s :: %s", findings[i].rule, findings[i].detail);
+    if (!configuration_holds(&config)) {
+        return;
     }
-    if (finding_count > 0) {
-        ESP_LOGE(TAG, "the committed configuration is refused; no clock is started");
+
+    /* The session's two buffers (esp_memory.c), before anything is powered: a
+     * board that cannot give them has no session to run and says so here. */
+    chorus_session_storage_t *storage = chorus_esp_memory_session_storage();
+    if (storage == NULL) {
         return;
     }
 
@@ -258,16 +301,9 @@ void app_main(void)
     /* config/sync.conf, then the playout path, BEFORE the amplifier's
      * bring-up starts the I2S clock: the path preloads the stopped channel's
      * DMA ring so that written and consumed count the same frames. */
-    static char sync_text[4096];
-    size_t sync_length = (size_t)((uintptr_t)sync_conf_end - (uintptr_t)sync_conf_start);
-    if (sync_length >= sizeof(sync_text)) {
-        ESP_LOGE(TAG, "the embedded config/sync.conf does not fit");
-        return;
-    }
-    memcpy(sync_text, sync_conf_start, sync_length);
-    sync_text[sync_length] = '\0';
     static chorus_sync_conf_t sync;
-    if (chorus_sync_conf_parse(&sync, "config/sync.conf", sync_text, detail, sizeof(detail)) != 0) {
+    if (chorus_sync_conf_parse(&sync, "config/sync.conf", sync_conf_start, detail,
+                               sizeof(detail)) != 0) {
         ESP_LOGE(TAG, "%s", detail);
         return;
     }
@@ -275,42 +311,6 @@ void app_main(void)
     if (plays && playout == NULL) {
         ESP_LOGE(TAG, "no playout path; the output stage stays dead");
         return;
-    }
-
-    /* The sound chain (goal 12, chorus/endpoint_dsp.h), configured from
-     * endpoint.conf's two-way and from each `sound` and stream_format the
-     * session hands the playout path; out of the path until a `sound` arrives
-     * or the two-way is on. It is one object of about 73 KB (the chain alone
-     * is 72680 bytes) and nothing on the audio path allocates, but as a static
-     * it does not fit the linker's static DRAM region beside the rest of the
-     * image (it overflowed dram0_0_seg by 38256 bytes), so it is taken from
-     * the internal heap once, here at boot, as the jitter buffer is
-     * (esp_playout.c), never from external RAM (firmware/endpoint-units.conf
-     * rule 3). Without the RAM the endpoint plays as before goal 12, with the
-     * room's gain, and says so. The subwoofer's level and phase knobs reach
-     * the chain through chorus_playout_set_sub_knobs, from their ADC binding
-     * (esp_knobs.c) on a board that wires them, below. */
-    chorus_endpoint_dsp_t *dsp = plays ? heap_caps_malloc(sizeof(chorus_endpoint_dsp_t),
-                                                          MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
-                                       : NULL;
-    if (!plays) {
-        /* Nothing to run a sound chain for. */
-    } else if (dsp == NULL) {
-        ESP_LOGE(TAG,
-                 "no internal RAM for the %u-byte sound chain (%u bytes free); playing "
-                 "without it",
-                 (unsigned)sizeof(chorus_endpoint_dsp_t),
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    } else {
-        chorus_endpoint_dsp_init(dsp, &config.two_way);
-        chorus_playout_set_dsp(playout, dsp);
-        ESP_LOGI(TAG,
-                 "sound chain: %u bytes, two_way=%s crossover_hz=%u woofer_slot=%u "
-                 "tweeter_slot=%u, internal RAM free after it: %u bytes",
-                 (unsigned)sizeof(chorus_endpoint_dsp_t), config.two_way.enabled ? "on" : "off",
-                 (unsigned)config.two_way.crossover_hz, (unsigned)config.two_way.woofer_slot,
-                 (unsigned)config.two_way.tweeter_slot,
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     }
 
     static chorus_telemetry_t telemetry;
@@ -326,11 +326,10 @@ void app_main(void)
                       : chorus_line_dac_start(&config.clock, &stage, &controller, &report);
         chorus_telemetry_record_amp(&telemetry, &report);
         if (status != CHORUS_AMP_OK) {
-            static char line[1024];
-            chorus_telemetry_line(&telemetry, line, sizeof(line));
+            chorus_telemetry_line(&telemetry, telemetry_line, sizeof(telemetry_line));
             /* Surfaced, not swallowed, and the endpoint stops here rather than
              * starting a session it cannot play. */
-            ESP_LOGE(TAG, "%s", line);
+            ESP_LOGE(TAG, "%s", telemetry_line);
             ESP_LOGE(TAG, "%s", report.detail);
             return;
         }
@@ -365,17 +364,14 @@ void app_main(void)
     chorus_bring_up_status_t link_status =
         chorus_link_bring_up(&config.link, &config.eth, &config.pins, &ethernet, &radio, &link);
     chorus_telemetry_record_wifi(&telemetry, &link.wifi);
-    {
-        static char line[1024];
-        chorus_telemetry_line(&telemetry, line, sizeof(line));
-        if (link.link_up) {
-            ESP_LOGI(TAG, "%s", line);
-            ESP_LOGI(TAG, "%s", link.detail);
-        } else {
-            ESP_LOGE(TAG, "%s", line);
-            ESP_LOGE(TAG, "%s", link.detail);
-            ESP_LOGE(TAG, "%s", link.wifi.detail);
-        }
+    chorus_telemetry_line(&telemetry, telemetry_line, sizeof(telemetry_line));
+    if (link.link_up) {
+        ESP_LOGI(TAG, "%s", telemetry_line);
+        ESP_LOGI(TAG, "%s", link.detail);
+    } else {
+        ESP_LOGE(TAG, "%s", telemetry_line);
+        ESP_LOGE(TAG, "%s", link.detail);
+        ESP_LOGE(TAG, "%s", link.wifi.detail);
     }
     if (!link.link_up) {
         ESP_LOGE(TAG, "the link is down (%s); no session is opened",
@@ -387,9 +383,8 @@ void app_main(void)
     /* The writer, now that the clock runs: it paces itself on the DMA. Then
      * the line DAC's mute is released (pin_amp_power_down high), the moment
      * playout starts. */
-    if (plays && chorus_esp_playout_start(playout) != 0) {
-        output_stage_off(output, &config.amp, &bus, &stage, &controller);
-        return;
+    if (plays) {
+        chorus_esp_playout_start(playout);
     }
     if (output == CHORUS_AUDIO_OUTPUT_LINE_DAC) {
         if (chorus_line_dac_unmute(&stage, &report) != CHORUS_AMP_OK) {
@@ -401,8 +396,8 @@ void app_main(void)
     }
 
     /* The subwoofer's knobs, into the sound chain once it plays (a board
-     * without them reads none, and a chain without its RAM takes none). */
-    if (plays && dsp != NULL) {
+     * without them reads none). */
+    if (plays) {
         (void)chorus_esp_knobs_start(&config, playout);
     }
 
@@ -431,10 +426,8 @@ void app_main(void)
                      session->server);
         }
         session->event_log_path = "/dev/console";
-        ESP_LOGI(TAG, "emulated board: internal RAM free %u bytes, largest block %u",
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     }
+    session->storage = storage;
     session->first_backoff_ms = config.reconnect_first_backoff_ms;
     session->max_backoff_ms = config.reconnect_max_backoff_ms;
     session->run_seconds = 0; /* until the power goes away */
@@ -474,13 +467,11 @@ void app_main(void)
     watch.stage = &stage;
     watch.controller = &controller;
     watch.telemetry = &telemetry;
+    watch.report = &report;
     /* An amplifier's alone: a line DAC has no fault register to read. */
-    if (amplifier &&
-        xTaskCreate(fault_watch, "chorus-amp-fault", 4096, &watch, 5, NULL) != pdPASS) {
-        ESP_LOGE(TAG, "the amplifier fault watch could not be started; nothing would notice a "
-                      "fault, so the output stage goes back to high impedance");
-        output_stage_off(output, &config.amp, &bus, &stage, &controller);
-        return;
+    if (amplifier) {
+        (void)xTaskCreateStatic(fault_watch, "chorus-amp-fault", FAULT_STACK_BYTES, &watch, 5,
+                                fault_stack, &fault_control);
     }
 
     /* The console's hooks into the session (audit A-13): `server` and `status`. */
@@ -502,17 +493,14 @@ void app_main(void)
     }
     chorus_esp_discovery_locate(session);
 
-    if (xTaskCreate(session_task, "chorus-session", SESSION_STACK_BYTES, &task, SESSION_PRIORITY,
-                    NULL) != pdPASS) {
-        ESP_LOGE(TAG,
-                 "the session task could not be started (a %u-byte stack; internal RAM free %u "
-                 "bytes, largest block %u); the output stage goes back to high impedance",
-                 (unsigned)SESSION_STACK_BYTES,
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-        output_stage_off(output, &config.amp, &bus, &stage, &controller);
-    }
+    (void)xTaskCreateStatic(session_task, "chorus-session", SESSION_STACK_BYTES, &task,
+                            SESSION_PRIORITY, session_stack, &session_control);
+
+    /* Everything is started: how much memory is left, for whoever watches a
+     * first boot (docs/first-sound.md). */
+    chorus_esp_memory_report();
     /* app_main returns and its task is deleted (CONFIG_ESP_MAIN_TASK_STACK_SIZE
-     * help: "If app_main() returns then this task is deleted"); everything the
-     * tasks above use is static. */
+     * help: "If app_main() returns then this task is deleted"), which gives its
+     * own stack back to the figures above; everything the tasks above use is
+     * static. */
 }

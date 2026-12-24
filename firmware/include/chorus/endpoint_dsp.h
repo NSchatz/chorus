@@ -44,10 +44,10 @@
  *
  * Pure and host-graded: no ESP-IDF header, no allocation, no lock (the
  * playout path holds its own around every call). The object is large (the
- * chain is a 72680-byte static object, chorus/dsp.h) and is one static per
- * image. firmware/tests/test_endpoint_dsp.c grades it alone and through the
- * playout path; firmware/tests/dsp-session.sh grades it end to end against
- * the real server. */
+ * chain is most of its 75,024 bytes on the chip) and is one static per
+ * image, in firmware/main/esp_playout.c. firmware/tests/test_endpoint_dsp.c grades it alone and
+ * through the playout path; firmware/tests/dsp-session.sh grades it end to end against the real
+ * server. */
 
 #ifndef CHORUS_ENDPOINT_DSP_H
 #define CHORUS_ENDPOINT_DSP_H

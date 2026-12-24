@@ -397,6 +397,8 @@ int main(int argc, char **argv)
         }
     }
 
+    static chorus_session_storage_t storage;
+    config.storage = &storage;
     static chorus_session_result_t result;
     int status = chorus_session_run(&config, &result);
     posix_discovery_close(&browse_socket);

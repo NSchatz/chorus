@@ -20,21 +20,11 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-/* One DMA-sized read at a time, and a buffer big enough that the largest frame
- * the protocol can carry (65538 bytes) always fits whole. Sized once here
- * rather than grown, because the endpoint has no heap on the audio path. A
- * record is opened IN PLACE, over its own ciphertext in this buffer (goal 8):
- * the PSA Crypto API lets an output buffer overlap an input buffer "with the
- * same result as if the buffers did not overlap" (PSA Certified Crypto API 1.2,
- * section 5.4.4, arm-software.github.io/psa-api/crypto/1.2/overview/
- * conventions.html, read 2026-09-30), and firmware/tests/test_noise.c checks
- * it. That frees the second 64 KiB buffer the jitter buffer needs. */
-#define CHORUS_SESSION_BUFFER (CHORUS_FRAME_HEADER_LEN + CHORUS_MAX_PAYLOAD_LEN + 4096)
-
 /* What this endpoint itself sends is small: a handshake message, a refusal
  * (at most a 1024-byte detail), and records carrying its greeting, a time-sync
  * request or its telemetry. One buffer of this size holds any of them, so the
- * only 64 KiB buffer is the one the receive side needs. */
+ * only 64 KiB buffer is the one the receive side needs (chorus/session.h,
+ * chorus_session_storage_t). */
 #define CHORUS_SESSION_SEND_BUFFER 1280u
 
 /* After this many connection attempts in a row that reached nothing, the
@@ -75,6 +65,8 @@ const char *chorus_session_end_name(chorus_session_end_t end)
         return "server-key-changed";
     case CHORUS_SESSION_REBOOTING:
         return "rebooting";
+    case CHORUS_SESSION_NO_STORAGE:
+        return "no-storage";
     }
     return "unknown";
 }
@@ -1185,12 +1177,6 @@ static int send_telemetry(session_state_t *state, int fd, chorus_noise_cipher_t 
     return send_sealed(state, fd, cipher, frame, len);
 }
 
-/* The most bytes one coded_chunk decodes to on this endpoint: an Opus packet
- * of 120 ms (5760 frames, more than FLAC's streamable-subset block of 4608 at
- * up to 48 kHz, RFC 9639 section 7) in two channels of pcm_s24le, the most
- * this endpoint's capabilities list. */
-#define CHORUS_SESSION_DECODE_BYTES ((size_t)CHORUS_CODEC_OPUS_MAX_FRAMES * 2u * 3u)
-
 typedef struct {
     int announced;
     chorus_v2_stream_format_t format;
@@ -1323,11 +1309,11 @@ static int handle_inner(session_state_t *state, stream_state_t *stream,
             *why = "coded-chunk-without-a-coded-stream-format";
             return -1;
         }
-        static uint8_t pcm[CHORUS_SESSION_DECODE_BYTES];
+        uint8_t *pcm = config->storage->decoded;
         uint32_t got = 0;
         char detail[160];
         if (chorus_codec_decode(stream->decoder, chunk->data.data, chunk->data.len, chunk->frames,
-                                pcm, sizeof(pcm), &got, detail,
+                                pcm, sizeof(config->storage->decoded), &got, detail,
                                 sizeof(detail)) != CHORUS_CODEC_OK) {
             /* One bad frame or packet is one lost chunk, as a malformed PCM
              * chunk is; the decoder takes the next. */
@@ -1449,7 +1435,7 @@ static int take_record(session_state_t *state, stream_state_t *stream,
                        chorus_noise_cipher_t *receive, uint8_t *ciphertext, size_t len,
                        const char **why)
 {
-    /* Opened in place (see CHORUS_SESSION_BUFFER): the plaintext overwrites
+    /* Opened in place (CHORUS_SESSION_RECEIVE_BYTES): the plaintext overwrites
      * the ciphertext it came from, which nothing reads again. */
     uint8_t *plain = ciphertext;
     size_t plain_len = 0;
@@ -1533,6 +1519,14 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
         return -1;
     }
 
+    if (config->storage == NULL) {
+        out->end = CHORUS_SESSION_NO_STORAGE;
+        snprintf(out->detail, sizeof(out->detail),
+                 "no buffers were handed in (%zu bytes), so nothing could be received",
+                 sizeof(chorus_session_storage_t));
+        return -1;
+    }
+
     static session_state_t state;
     memset(&state, 0, sizeof(state));
     chorus_telemetry_init(&state.telemetry);
@@ -1575,8 +1569,7 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
     static chorus_offset_filter_t filter;
     chorus_offset_filter_init(&filter, config->filter_window, config->smoothing_alpha);
 
-    static uint8_t buffer[CHORUS_SESSION_BUFFER];
-    receive_t rx = {buffer, sizeof(buffer), 0};
+    receive_t rx = {config->storage->receive, sizeof(config->storage->receive), 0};
 
     uint64_t started_ns = chorus_monotonic_now_ns();
     uint64_t run_ns = (uint64_t)config->run_seconds * 1000000000ull;

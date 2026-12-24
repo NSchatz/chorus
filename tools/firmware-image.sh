@@ -194,6 +194,10 @@ bash "$REPO_ROOT/tools/firmware-image-guard.sh" "$OUT_DIR"
 # per target, which the gate copies into its summary.
 say "safety scan: $PROFILE: no eFuse write, no Secure Boot, no Flash Encryption, no anti-rollback: pass"
 
+# And whether a speaker that runs it has the internal RAM to play: an image
+# that does not is no image, whatever else is right with it.
+bash "$REPO_ROOT/tools/firmware-ram-check.sh" "$OUT_DIR"
+
 say "chorus: image built: target esp32s3, board profile $PROFILE, link $(endpoint_conf link_transport)"
 say "chorus: the image is in $OUT_DIR and has NOT been flashed or shipped"
 say "chorus: flashing is the owner's act, and so is an OTA install on an installed speaker"

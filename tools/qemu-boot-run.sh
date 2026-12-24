@@ -18,6 +18,8 @@
 #   2. first boot: the link comes up with an address, the board makes an id
 #      (`chorus-` and 12 hex digits) and a key and says so on its console, and
 #      the server adopts that id with that key: its log and its /api/state;
+#      It also says how much internal RAM it had left, on the console and to the
+#      server, and that is held to the sum the image was built under;
 #   3. the emulator is stopped (the power goes away) and the server sees the
 #      speaker leave;
 #   4. second boot, the same flash file: the board reads the same id and the
@@ -107,7 +109,7 @@ if ! CHORUS_BOARD_PROFILE="$PROFILE" CHORUS_IMAGE_OUT="$IMAGE" bash "$REPO_ROOT/
     say "qemu-boot: the $PROFILE image did not build: FAIL"
     exit 1
 fi
-command grep -E '^(chorus: image built|firmware image guard: )' "$OUT/build.log" | sed 's/^/  /' || true
+command grep -E '^(chorus: image built|firmware image guard: |internal RAM: )' "$OUT/build.log" | sed 's/^/  /' || true
 build_once
 BUILT=$(date +%s)
 
@@ -173,6 +175,13 @@ wait_for_speaker() {
     return 1
 }
 
+# least_memory <id>: the least internal RAM that speaker has had free since it
+# booted, as it reports it to the server once a second; nothing before it has.
+least_memory() {
+    { curl -sf --max-time 5 "http://127.0.0.1:$CONTROL/metrics" || true; } |
+        sed -n "s/^chorus_speaker_heap_min_free_bytes{speaker=\"$1\"} \([0-9]*\)$/\1/p"
+}
+
 # The identity line the board prints once the store has given or made one
 # (firmware/main/esp_identity.c).
 IDENTITY_LINE='identity id=chorus-[0-9a-f]{12} key=[^ ]+ id_made_this_boot=[01] key_made_this_boot=[01]'
@@ -219,6 +228,29 @@ wait_for_speaker "$ID" present 20 || true
 check "boot-1-the-servers-state-lists-the-speaker-present" \
     "$([ "$(speaker "$ID")" = "present $KEY" ] && echo 1 || echo 0)" \
     "/api/state speakers: $ID $(speaker "$ID")"
+
+# The internal RAM: what the image was let through with (tools/firmware-ram-check.sh,
+# the smaller of its two figures), against what the board really had. Less than
+# the sum means a need is missing from firmware/check/internal-ram.list. The
+# board's figures count the chip's RTC memory too, 8168 bytes; the sum does not.
+MEMORY_LINE='everything is started: internal RAM free [0-9]+ bytes, largest block [0-9]+, lowest so far [0-9]+'
+wait_for_line "$OUT/serial-1.log" "$WAIT_SECONDS" "$MEMORY_LINE" || true
+check "boot-1-the-board-says-what-memory-is-left" \
+    "$(command grep -a -q -E "$MEMORY_LINE" "$OUT/serial-1.log" &&
+        ! command grep -a -q 'that is less internal RAM than' "$OUT/serial-1.log" && echo 1 || echo 0)" \
+    "$(command grep -a -o -E "$MEMORY_LINE" "$OUT/serial-1.log" | head -n 1)"
+SUM="$(sed -n 's/^internal RAM: .* starts \([0-9-]*\), left once it runs \([0-9-]*\), .*/\1\n\2/p' "$OUT/build.log" |
+    sort -n | head -n 1)"
+LEAST=""
+for ((i = 0; i < 40; i++)); do
+    LEAST="$(least_memory "$ID")"
+    [ -z "$LEAST" ] || break
+    sleep 0.5
+done
+check "boot-1-no-less-memory-than-the-image-was-let-through-with" \
+    "$([ -n "$SUM" ] && [ "${LEAST:-0}" -ge $((SUM + 8168)) ] && echo 1 || echo 0)" \
+    "at its lowest the board had ${LEAST:-(no report)} bytes free; the image's sum was ${SUM:-(none)} and 8168"
+
 check "boot-1-nothing-crashed" "$([ "$(crashed "$OUT/serial-1.log")" = 0 ] && echo 1 || echo 0)" \
     "$(crashed "$OUT/serial-1.log") panic, abort or unasked reset lines on the console"
 qemu_decode_backtraces "$OUT/serial-1.log" "$IMAGE/chorus-endpoint.elf" | tee -a "$OUT/backtraces.log"

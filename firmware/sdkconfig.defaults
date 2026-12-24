@@ -12,12 +12,49 @@ CONFIG_IDF_TARGET="esp32s3"
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 
-# DMA descriptors stay out of external RAM. The carried ESP-IDF external-RAM
-# guide: "DMA transaction descriptors cannot be placed in PSRAM."
-# firmware/check/endpoint_scan.c fails the suite if any PSRAM placement appears
-# in the endpoint tree, and this keeps the allocator from putting one there by
-# default.
-CONFIG_SPIRAM_USE_MALLOC=n
+# Which memory a plain malloc() gives. External RAM is part of the heap: up to
+# 4 KiB comes from internal RAM first and larger from external RAM first, each
+# falling back to the other, and 32 KiB of internal RAM is set aside at start for
+# requests that say internal or DMA (task stacks, DMA buffers, drivers).
+# tools/firmware-ram-check.sh adds up the image's internal RAM from these two
+# numbers. The second is ESP-IDF's default. The first is 16 KiB there
+# (components/esp_psram/Kconfig.spiram.common in the pinned v6.1), and with it
+# the decoder of a FLAC stream whose blocks are short would take up to 40,040
+# bytes of internal RAM that only the processor touches; with 4 KiB it is 8,344
+# at most (every block size, counted on the host with malloc wrapped,
+# 2026-12-24). Until
+# docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md
+# this file set CONFIG_SPIRAM_USE_MALLOC=n and said that it kept DMA descriptors
+# out of external RAM. It did nothing: the option is one of a Kconfig choice, "n"
+# selects no other member, and every image was built with it on. What keeps DMA
+# out of external RAM is ESP-IDF's drivers, which ask for it by capability, and
+# firmware/check/endpoint_scan.c, which lets one unit of this tree ask for
+# external RAM and none place an object there.
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768
+
+# The Wi-Fi driver's code runs from flash, not from internal RAM. On this chip
+# code in RAM and the heap share one memory, and the driver's "frequently called"
+# functions take up to 26 KB of it ("more than 10Kbytes" and "more than 17Kbytes"
+# in the two options' help, components/esp_wifi/Kconfig; 26,051 bytes when their
+# sections in the pinned library are added up). Every image links the driver, the
+# wired ones too, which never start it (firmware/main/esp_hal.c's radio table
+# names it). Added up, the subwoofer's image would be 3.7 KB too large to link
+# with them on, and the Wi-Fi one just at the limit.
+# What it costs is Wi-Fi throughput: with both options off, Espressif's own
+# figure for this chip with octal PSRAM is 35 Mbit/s of received TCP
+# (docs/en/api-guides/wifi-driver/wifi-performance-and-power-save.rst, the
+# "Minimum" rank, read 2026-12-24; its receive window was 32 KB, larger than this
+# image's), and a speaker needs under 3.
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+
+# As many of the driver's 1.6 KB receive buffers as the block-ack window it
+# announces (CONFIG_ESP_WIFI_RX_BA_WIN, 6), which is what the option's help
+# recommends at least; ESP-IDF's default of 10 takes another 6.4 KB of internal
+# RAM. Only a wireless board starts the driver and takes any.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
 
 # The v2 session's crypto (docs/decisions/0039-the-v2-key-exchange.md):
 # Noise_XX_25519_ChaChaPoly_SHA256 through Mbed TLS 4's PSA Crypto API, which

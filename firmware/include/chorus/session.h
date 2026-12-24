@@ -28,10 +28,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "chorus/codec.h"
 #include "chorus/controls.h"
 #include "chorus/noise.h"
 #include "chorus/ota.h"
 #include "chorus/playout.h"
+#include "chorus/protocol.h"
 #include "chorus/protocol_v2.h"
 #include "chorus/store.h"
 #include "chorus/sync.h"
@@ -151,8 +153,44 @@ size_t chorus_session_voice_capture(chorus_session_voice_t *voice, const int16_t
                                     size_t count, uint64_t captured_ns, int offset_known,
                                     int64_t offset_ns, uint8_t *out, size_t out_len);
 
+/* --- the run's two buffers -----------------------------------------------------
+ *
+ * What a run reads from the network into and what it decodes into, together
+ * 104,194 bytes. The caller hands them in, because where they live is the
+ * board's to choose: an ESP32-S3 has no internal RAM to spare for them beside
+ * the playout path, and nothing that needs internal RAM touches them (no
+ * interrupt, no I2S DMA, not the audio writer's task), so the board takes them
+ * from external RAM, once, at boot (firmware/main/esp_memory.c,
+ * docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md). A host
+ * program hands in a static. One run at a time uses them. */
+
+/* One read at a time, and a buffer big enough that the largest frame the
+ * protocol can carry (65538 bytes) always fits whole. Sized once here rather
+ * than grown, because the endpoint has no heap on the audio path. A record is
+ * opened IN PLACE, over its own ciphertext in this buffer (goal 8): the PSA
+ * Crypto API lets an output buffer overlap an input buffer "with the same
+ * result as if the buffers did not overlap" (PSA Certified Crypto API 1.2,
+ * section 5.4.4, arm-software.github.io/psa-api/crypto/1.2/overview/
+ * conventions.html, read 2026-09-30), and firmware/tests/test_noise.c checks
+ * it. That saves a second 64 KiB buffer. */
+#define CHORUS_SESSION_RECEIVE_BYTES (CHORUS_FRAME_HEADER_LEN + CHORUS_MAX_PAYLOAD_LEN + 4096u)
+
+/* The most bytes one coded_chunk decodes to on this endpoint: an Opus packet
+ * of 120 ms (5760 frames, more than FLAC's streamable-subset block of 4608 at
+ * up to 48 kHz, RFC 9639 section 7) in two channels of pcm_s24le, the most
+ * this endpoint's capabilities list. */
+#define CHORUS_SESSION_DECODE_BYTES ((size_t)CHORUS_CODEC_OPUS_MAX_FRAMES * 2u * 3u)
+
+typedef struct {
+    uint8_t receive[CHORUS_SESSION_RECEIVE_BYTES];
+    uint8_t decoded[CHORUS_SESSION_DECODE_BYTES];
+} chorus_session_storage_t;
+
 typedef struct {
     char server[CHORUS_SESSION_ADDRESS_MAX];
+    /* The two buffers above. Not optional: a run without them ends at once,
+     * by name (CHORUS_SESSION_NO_STORAGE). */
+    chorus_session_storage_t *storage;
     uint32_t first_backoff_ms;
     uint32_t max_backoff_ms;
     /* How long to run for. Zero runs until told to stop. */
@@ -283,7 +321,9 @@ typedef enum {
     /* The update unit rebooted (a new image selected, or one on trial that
      * did not confirm). Only a host build sees this end: on the board the
      * reboot does not return. Not a failure. */
-    CHORUS_SESSION_REBOOTING
+    CHORUS_SESSION_REBOOTING,
+    /* The caller handed in no buffers (chorus_session_storage_t). */
+    CHORUS_SESSION_NO_STORAGE
 } chorus_session_end_t;
 
 const char *chorus_session_end_name(chorus_session_end_t end);

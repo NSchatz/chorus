@@ -1,6 +1,7 @@
 # 0109: a third board profile is the emulator's, its link is `emulated` and it plays through nothing; Espressif's QEMU and its conda-forge libraries are pinned by sha256 and run as tools; the gate boots the image against a real server
 
-- Status: accepted (goal 14, 2026-10-02)
+- Status: accepted (goal 14, 2026-10-02); the two `CONFIG_SPIRAM_MALLOC_` options of decision 1
+  withdrawn and the finding about the speakers answered by ADR 0000 (2026-12-24: they could not)
 - Decided by: the goal (program section 18, line B: "A QEMU esp32s3 good-bad-rollback run
   passes"; K93, I13), inside the goal-14 design envelope's section 7. This record is the first of
   the track's two changes: the board, the pinned emulator and a boot that is adopted. The

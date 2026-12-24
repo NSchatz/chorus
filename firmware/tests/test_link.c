@@ -734,6 +734,12 @@ static void a_wired_pin_map_that_breaks_a_rule_is_refused_by_name(void)
     eth.cs = 7;
     refused("60 MHz through the GPIO matrix", eth, "spi-clock-above-gpio-matrix-limit");
 
+    /* It keeps four findings; past that it says that there may be more. */
+    refused("one fault", eth, "(1 finding; nothing was touched)");
+    eth = committed.eth;
+    eth.sclk = eth.mosi = eth.miso = eth.cs = eth.int_pin = CHORUS_PIN_NONE;
+    refused("five pins not routed", eth, "(at least 4 findings; nothing was touched)");
+
     eth = committed.eth;
     eth.spi_clock_mhz = 80;
     chorus_finding_t findings[16];

@@ -541,6 +541,8 @@ static void the_session_connects_where_the_console_says(void)
     config.handshake_timeout_ms = 300;
     config.server_update = update_server;
     config.on_telemetry = take_telemetry;
+    static chorus_session_storage_t storage;
+    config.storage = &storage;
     chorus_session_result_t result;
     (void)chorus_session_run(&config, &result);
 

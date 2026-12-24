@@ -29,21 +29,9 @@ CONFIG_ETH_USE_OPENETH=y
 # (docs/decisions/0109-*).
 CONFIG_SPIRAM_MODE_QUAD=y
 
-# malloc() of any size tries PSRAM first on this board (the default puts a
-# block of 16 KiB or less in internal RAM first; components/esp_psram/
-# Kconfig.spiram.common:97-100). With the default the board's internal RAM was
-# gone by the time app_main made the session task, whose 32 KiB stack
-# FreeRTOS takes from internal RAM, and the image said "the session task could
-# not be started" (docs/decisions/0109-*). Nothing on this board needs
-# internal RAM for speed: it plays nothing. Whether a SPEAKER's internal RAM
-# holds that stack beside its sound chain and playout path is a question for
-# the bench (app_main's refusal now says how much was free).
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
-
-# That alone did not do it: with every malloc() in PSRAM the board still had
-# 86715 bytes of internal RAM free when app_main made the session task, but in
-# pieces, the largest 31744 bytes, and the task's stack is one 32768-byte block.
-# ESP-IDF keeps a pool of internal RAM for exactly such requests ("the stack
-# for new tasks", components/esp_psram/Kconfig.spiram.common:117-131), 32 KiB
-# by default; on this board it is 64 KiB, taken in one piece at start-up.
-CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
+# Nothing about malloc() here, on purpose: the emulated board gives out memory
+# by the rules a speaker's does (sdkconfig.defaults), so that the run which
+# measures what is left at boot (tools/qemu-boot-run.sh) measures them. Until
+# docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md it had two rules
+# of its own, because the session's 32 KiB stack came from the heap and found no
+# block that large; the stack is part of the image now.

@@ -209,15 +209,21 @@ chorus_bring_up_status_t chorus_link_bring_up(const chorus_wifi_config_t *link,
     const int emulated = link->transport == CHORUS_TRANSPORT_EMULATED;
     const char *name = chorus_transport_name(link->transport);
 
-    chorus_finding_t findings[16];
+    /* Only the first finding is reported by name. Few of them, because they are
+     * 384 bytes each and stay on the caller's stack under the whole bring-up of
+     * the Ethernet driver below: sixteen were 6 KB of the main task's 8. */
+    enum {
+        FINDINGS = 4
+    };
+    chorus_finding_t findings[FINDINGS];
     size_t count = 0;
-    chorus_link_validate(link, eth, audio, findings, 16, &count);
+    chorus_link_validate(link, eth, audio, findings, FINDINGS, &count);
     if (count > 0) {
         report->status = CHORUS_BRING_UP_CONFIG_REFUSED;
         snprintf(report->detail, sizeof(report->detail),
-                 "link=%s status=%s rule=%s :: %s (%zu finding%s; nothing was touched)", name,
+                 "link=%s status=%s rule=%s :: %s (%s%zu finding%s; nothing was touched)", name,
                  chorus_bring_up_status_name(report->status), findings[0].rule, findings[0].detail,
-                 count, count == 1 ? "" : "s");
+                 count == FINDINGS ? "at least " : "", count, count == 1 ? "" : "s");
         return report->status;
     }
 

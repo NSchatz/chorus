@@ -148,7 +148,15 @@ remembers the server's key and refuses a server that comes back with another. (T
 
 Power the amplifier board **first**, then plug in USB, so the amplifier is awake when the
 controller looks for it: the amplifier and the network module are looked for once, at start. Open
-the console again (step 2) and type, with the computer's address:
+the console again (step 2). With both found, the start-up text ends with one line on the memory
+that is left, like this one (the numbers are worked out from the image, no board has printed them
+yet; anything from 50000 to 90000 free is as expected):
+
+```
+I (4310) chorus-memory: everything is started: internal RAM free 70000 bytes, largest block 31000, lowest so far 70000; external RAM free 8000000 bytes
+```
+
+Copy that line down whatever it says. Then type, with the computer's address:
 
 ```
 server ADDRESS:4010
@@ -178,6 +186,7 @@ After any change to the wiring: unplug both, wire, 12 V on, USB in (or the reset
 |---|---|
 | nothing at all | the other USB port; a cable without data wires |
 | `status` still answers `error status reason=no-telemetry` a minute after the start | the amplifier or the network module was not found at start. Press reset and read the start-up text: it names which |
+| `chorus-memory` says that it is less internal RAM than this firmware keeps free, or any line says `no internal RAM` or `no external RAM` | not the wiring: the firmware. Keep the whole start-up text |
 | `amplifier-did-not-answer`, or any other `amplifier-` text, at the start | 12 V on **before** USB? The leads on pins 3, 5, 6 and 7; pin 1's 3.3 V. Then the resistors: one from 3V3 to pin 3's lead, one from 3V3 to pin 5's (a Raspberry Pi has these built in, the controller board only weak ones); a small breadboard joins them |
 | the network module is named | step 3's wiring, then the Ethernet cable |
 | `status` shows `link=down` or `connecting` | the address, the firewall, the Ethernet cable: `link` is the connection to the server |

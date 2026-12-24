@@ -280,10 +280,11 @@ the S3), both decodes matching their references, `console_stack_free_bytes` abov
 `dsp_*_output_matches` `yes` (`bit exact` may say `no`: the chip's libm may round a last place
 differently, which the tolerance allows); a pull request `bench/<date>-embedded5-decode-cost`
 opens. The run takes under a minute after the console answers. Nothing is graded against a bound:
-the figures feed the playout and DSP budgets. If the reply is `error dsp-cost
-reason=chain-failed detail="no memory for a 72680 byte chain"`, the board has not the internal RAM
-for a second chain beside the playout path's; the report is FAIL with that line, and the decode
-figures are still in it. What changes: goal 6's host-only decode cost gets its S3 counterpart and
+the figures feed the playout and DSP budgets. **For now the `dsp_` figures will not come:** the
+reply is `error dsp-cost reason=chain-failed detail="no memory for a 72792 byte chain"`, because
+the image holds the playout path's chain in internal RAM from the start and no block that large is
+left for a second one (`docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md`; v0.3.0
+had no room for it either). The report is FAIL with that line, and the decode figures are in it. What changes: goal 6's host-only decode cost gets its S3 counterpart and
 the DSP chain gets its first figure anywhere on the chip, so a headroom claim for the chain can
 cite a report; if the stack figure is small, the console's 16 KB stack (ASSUMED) grows.
 
@@ -389,7 +390,8 @@ order (tags `chorus`, `chorus-console`, `chorus-playout`, `chorus-marker`; times
 4. `chorus-marker: marker on GPIO<n> every <ms> ms of the server timeline` (the profile's
    `pin_marker`; `firmware/main/esp_marker.c`), or `marker off (pin_marker = none)` while the
    profile names no marker pin
-5. `chorus-playout: jitter buffer 57600 bytes (9600 frames), internal RAM free after it: <n> bytes`
+5. `chorus-playout: jitter buffer 57600 bytes (9600 frames)` and
+   `chorus-playout: sound chain 75024 bytes, two_way=<on or off> ...`
 6. The amplifier's bring-up (the TAS5825M's datasheet sequence, ADR 0064):
    `chorus: the amplifier at I2C address 0x4c answered as device 0x95, reported no fault, took 0.000 dB of analog gain against a ceiling of 0.000 dB, and reached Play after its clock was applied in Deep Sleep`.
    The address 0x4C assumes the ADR pin strapped to ground (`ASSUMED`,
@@ -399,7 +401,10 @@ order (tags `chorus`, `chorus-console`, `chorus-playout`, `chorus-marker`; times
    telemetry line), then
    `chorus: link=wired phy=w5500 status=up spi=... clock_mhz=... sclk=... mosi=... miso=... cs=... int=... address_timeout_ms=30000`,
    with the profile's SPI host, clock and pins.
-8. Silence from the speakers: the image dials its committed server address (`127.0.0.1:4010`,
+8. `chorus-memory: everything is started: internal RAM free <n> bytes, largest block <n>, lowest so far <n>; external RAM free <n> bytes`
+   and no warning after it. `docs/first-sound.md` (step 5) says what the figures should be; no
+   board has printed them yet, so they are what this step finds out.
+9. Silence from the speakers: the image dials its committed server address (`127.0.0.1:4010`,
    itself) until S7.3 points it at a real one.
 
 What changes with the answer: nothing to edit if it matches. If the amplifier's bring-up line is a
@@ -857,9 +862,8 @@ off in every build.
 **S10.1 Boot and identity.** Expected on the console: `chorus-ota: running slot=0 state=valid
 version=<A's version>`, `chorus-identity: identity id=chorus-<12 hex> key=<fingerprint>
 id_made_this_boot=1 key_made_this_boot=1`, then the session reaching the server; on the server
-`endpoint adopted id=chorus-<12 hex>`. If instead `the session task could not be started` appears,
-paste that line whole: it names the internal RAM free and the largest block (the emulator needed
-a larger internal pool, ADR 0109, and whether the board does is this session's question).
+`endpoint adopted id=chorus-<12 hex>`. Paste the `chorus-memory: everything is started` line too:
+the memory the board really had left is this session's question (ADR 0000).
 Power-cycle the board. Expected: the same id and key with `id_made_this_boot=0
 key_made_this_boot=0`, and the server reports the session `verdict=known`, not adopted again.
 
@@ -891,8 +895,8 @@ address deleted (K27), plus the seconds of S10.4. Afterwards remove the bench va
 server's environment again.
 
 What changes: goal 14's OTA, explicit-install and adoption lines gain their hardware evidence or
-a named fault to fix; the ASSUMED 8 MB layout, the 60 s trial, the chunk window and the board's
-internal RAM for the session stack are confirmed or replaced.
+a named fault to fix; the ASSUMED 8 MB layout, the 60 s trial, the chunk window and the memory
+the image is counted to leave are confirmed or replaced.
 
 ### S11. Telemetry from real speakers: one scrape, wired and Wi-Fi (goal 15; after S10, and S9 for the Wi-Fi half)
 

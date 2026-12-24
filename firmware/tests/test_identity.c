@@ -528,6 +528,32 @@ static int log_holds(const char *path, const char *needle)
     return strstr(text, needle) != NULL;
 }
 
+/* The two buffers every run below works in (chorus/session.h). */
+static chorus_session_storage_t storage;
+
+static void a_session_without_its_buffers_ends_by_name(void)
+{
+    chorus_section("a run is handed the two buffers it works in, and ends by name without them");
+    fake_store_init(&fake);
+    chorus_store_t store = fake_store_as_store(&fake);
+    chorus_session_config_t config;
+    memset(&config, 0, sizeof(config));
+    snprintf(config.server, sizeof(config.server), "127.0.0.1:1");
+    config.run_seconds = 1;
+    config.store = &store;
+    static chorus_session_result_t result;
+    int ran = chorus_session_run(&config, &result);
+    chorus_check(ran == -1 && result.end == CHORUS_SESSION_NO_STORAGE &&
+                     strcmp(chorus_session_end_name(result.end), "no-storage") == 0,
+                 "a run with no buffers ends as `%s`: %s", chorus_session_end_name(result.end),
+                 result.detail);
+    chorus_check(fake_store_count(&fake, FAKE_STORE_SET, NULL) == 0,
+                 "before it made an identity or wrote anything");
+    chorus_check(sizeof(storage.receive) >= CHORUS_FRAME_HEADER_LEN + CHORUS_MAX_PAYLOAD_LEN,
+                 "the receive buffer holds the largest frame whole (%zu bytes)",
+                 sizeof(storage.receive));
+}
+
 static void the_session_takes_its_identity_from_the_store(void)
 {
     chorus_section("the session supervisor with a store: its id and key are the store's");
@@ -550,6 +576,7 @@ static void the_session_takes_its_identity_from_the_store(void)
     config.smoothing_alpha = 0.1;
     config.event_log_path = log_path;
     config.store = &store;
+    config.storage = &storage;
     relocate_probe_t probe = {0};
     config.relocate = relocate_to_nowhere_else;
     config.relocate_ctx = &probe;
@@ -631,6 +658,7 @@ int main(void)
     the_pin_survives_and_a_changed_server_key_is_still_refused();
     the_pin_set_has_bounds_and_a_form();
     the_last_server_is_kept_and_rewritten_only_when_it_moves();
+    a_session_without_its_buffers_ends_by_name();
     the_session_takes_its_identity_from_the_store();
     return chorus_test_report("test_identity");
 }

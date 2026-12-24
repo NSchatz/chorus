@@ -24,6 +24,10 @@ static const char *TAG = "chorus-knobs";
 #define KNOB_STACK_BYTES 3072
 #define KNOB_PRIORITY 3
 
+/* Static, like every task's here (app_main.c says why). */
+static StackType_t knob_stack[KNOB_STACK_BYTES];
+static StaticTask_t knob_control;
+
 typedef struct {
     chorus_control_input_t input;
     int wired;
@@ -121,11 +125,8 @@ int chorus_esp_knobs_start(const chorus_endpoint_config_t *config, chorus_playou
         return -1;
     }
     target = playout;
-    if (xTaskCreate(knob_task, "chorus-knobs", KNOB_STACK_BYTES, NULL, KNOB_PRIORITY, NULL) !=
-        pdPASS) {
-        ESP_LOGE(TAG, "the knob task could not be started");
-        return -1;
-    }
+    (void)xTaskCreateStatic(knob_task, "chorus-knobs", KNOB_STACK_BYTES, NULL, KNOB_PRIORITY,
+                            knob_stack, &knob_control);
     ESP_LOGI(TAG, "knobs on ADC1: level GPIO%d, phase GPIO%d",
              c->knob_level == CHORUS_PIN_NONE ? -1 : (int)c->knob_level,
              c->knob_phase == CHORUS_PIN_NONE ? -1 : (int)c->knob_phase);

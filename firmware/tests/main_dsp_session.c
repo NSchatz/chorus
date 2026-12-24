@@ -285,6 +285,8 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    static chorus_session_storage_t storage;
+    config.storage = &storage;
     static chorus_session_result_t result;
     int status = chorus_session_run(&config, &result);
     w.running = 0;

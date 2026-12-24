@@ -312,6 +312,14 @@ static void the_committed_configuration_and_the_gate(void)
                  "the requested analog gain (%.3f dB) is at or below the ceiling (%.3f dB)",
                  config.gain.db, config.amp.analog_gain_ceiling_db);
 
+    chorus_endpoint_config_t faster = config;
+    faster.clock.sample_rate_hz = 96000;
+    count = 0;
+    chorus_endpoint_config_validate(&faster, findings, MAX_FINDINGS, &count);
+    chorus_check(has_rule(findings, count, "jitter-buffer-larger-than-the-image-reserves"),
+                 "a rate whose jitter buffer is larger than the one the image reserves is refused "
+                 "by name");
+
     /* And the demonstration that the gate goes red: a scratch copy with one
      * value changed, handed to the entry point the Makefile runs. */
     const struct {

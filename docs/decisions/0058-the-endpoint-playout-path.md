@@ -1,6 +1,8 @@
 # 0058: the endpoint plays through a jitter buffer whose device delay is the frames the I2S DMA consumed, counted and stamped in the interrupt, and corrects by inserting and dropping frames
 
-- Status: accepted (goal 8, 2026-09-30)
+- Status: accepted (goal 8, 2026-09-30); decision 5's "from the heap", the third item of "Not
+  chosen" and the open question under "Consequences" amended by ADR 0000 (2026-12-24: the heap did
+  not close; the audio path's memory is static and the session's two buffers are in external RAM)
 - Decided by: the goal (brief section 12 item 2; audit A-9, A-12, A-18; goal 6's playout follow-ups)
 - Implemented in: `firmware/src/playout.c`, `firmware/include/chorus/playout.h`,
   `firmware/src/sync_conf.c`, `firmware/main/esp_playout.c`, `firmware/main/esp_hal.c`

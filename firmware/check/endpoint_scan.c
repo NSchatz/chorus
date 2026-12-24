@@ -110,9 +110,27 @@ static const char *const OTA_TRANSPORT_NAMES[] = {
     "esp_http_client",
 };
 
-/* Placing anything in external RAM. */
+/* Placing anything in external RAM by declaration, or through the option that
+ * does it for the whole heap. Refused EVERYWHERE: an attribute puts an object
+ * there with nobody asking, at boot or in review, whether it may be there. */
 static const char *const EXTERNAL_RAM_NAMES[] = {
-    "EXT_RAM_BSS_ATTR", "EXT_RAM_NOINIT_ATTR", "EXT_RAM_ATTR", "MALLOC_CAP_SPIRAM", "SPIRAM_MALLOC",
+    "EXT_RAM_BSS_ATTR",
+    "EXT_RAM_NOINIT_ATTR",
+    "EXT_RAM_ATTR",
+    "SPIRAM_MALLOC",
+};
+
+/* Asking the heap for external RAM, which can be refused at boot and is said
+ * out loud there. One unit may (EXTERNAL_RAM_UNIT). */
+static const char *const EXTERNAL_RAM_CAPABILITY[] = {
+    "MALLOC_CAP_SPIRAM",
+};
+
+/* Asking the heap for memory a DMA engine can use. The unit above may not: what
+ * it hands out is for the processor alone, and a DMA descriptor cannot be in
+ * external RAM. */
+static const char *const DMA_CAPABILITY[] = {
+    "MALLOC_CAP_DMA",
 };
 
 #define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
@@ -126,6 +144,12 @@ static const char *const AMP_DRIVER_UNIT = "firmware/src/amp.c";
  * is not the rule, and adding a second unit has to be a change to the scanner
  * with a demonstration beside it (firmware/tests/test_scan.c). */
 static const char *const OTA_GLUE_UNIT = "firmware/main/esp_ota.c";
+
+/* The one unit that may ask for external RAM
+ * (docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md): it takes
+ * the session's two buffers there and nothing else. Named here for the same
+ * reason. */
+static const char *const EXTERNAL_RAM_UNIT = "firmware/main/esp_memory.c";
 
 /* --- line reading ----------------------------------------------------------- */
 
@@ -501,6 +525,13 @@ static void scan_unit(chorus_scan_result_t *out, const char *root, const char *u
                     OTA_TRANSPORT_NAMES, COUNT_OF(OTA_TRANSPORT_NAMES));
         check_names(out, "dma-descriptor-in-external-ram", unit, line_no, code, raw,
                     EXTERNAL_RAM_NAMES, COUNT_OF(EXTERNAL_RAM_NAMES));
+        if (strcmp(unit, EXTERNAL_RAM_UNIT) != 0) {
+            check_names(out, "dma-descriptor-in-external-ram", unit, line_no, code, raw,
+                        EXTERNAL_RAM_CAPABILITY, COUNT_OF(EXTERNAL_RAM_CAPABILITY));
+        } else {
+            check_names(out, "dma-memory-from-the-external-ram-unit", unit, line_no, code, raw,
+                        DMA_CAPABILITY, COUNT_OF(DMA_CAPABILITY));
+        }
 
         if (strcmp(unit, AMP_DRIVER_UNIT) == 0) {
             char bare[CHORUS_SCAN_TEXT];
@@ -989,8 +1020,8 @@ void chorus_scan_report(const chorus_scan_result_t *result, void *stream)
     if (chorus_scan_ok(result)) {
         fprintf(out,
                 "pass endpoint-scan: %zu units scanned, none reads a settable clock, none burns "
-                "an eFuse, none but the update's glue unit names an OTA call, none places "
-                "anything in external RAM, "
+                "an eFuse, none but the update's glue unit names an OTA call, none but the "
+                "session's buffers (firmware/main/esp_memory.c) asks for external RAM, "
                 "the amplifier driver names no register address, and none is unaccounted for; "
                 "%zu vendored units (third_party) pass the same rules; "
                 "%zu build-configuration files (firmware/sdkconfig*, CMake) enable no option "

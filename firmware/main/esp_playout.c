@@ -5,7 +5,6 @@
 
 #include "esp_hal.h"
 #include "esp_marker.h"
-#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -31,6 +30,18 @@ static SemaphoreHandle_t lock;
 static uint8_t block[CHORUS_ESP_HAL_MAX_DMA_BYTES];
 static uint32_t block_frames;
 static size_t block_bytes;
+
+/* The path's large memory is static, in internal RAM (rule 3 of
+ * firmware/endpoint-units.conf), so that an image it does not fit in is one
+ * that does not link. Taken from the heap at boot it was a speaker that stayed
+ * silent instead (docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md).
+ * tools/firmware-ram-check.sh looks for these objects by name in the built
+ * image (firmware/check/internal-ram.list). */
+static uint8_t playout_ring[CHORUS_PLAYOUT_IMAGE_RING_BYTES];
+static chorus_playout_chunk_t playout_chunks[CHORUS_PLAYOUT_IMAGE_CHUNKS];
+static chorus_endpoint_dsp_t sound_chain;
+static StackType_t writer_stack[WRITER_STACK_BYTES];
+static StaticTask_t writer_task;
 
 static void take(void *ctx)
 {
@@ -59,19 +70,20 @@ chorus_playout_t *chorus_esp_playout_create(const chorus_endpoint_config_t *conf
         c.marker_period_ns = (uint64_t)config->marker_period_ms * 1000000ull;
     }
     size_t ring_bytes = chorus_playout_ring_bytes(&c);
-    size_t chunk_bytes = chorus_playout_chunk_bytes(&c);
-    /* Internal RAM, never external: firmware/endpoint-units.conf rule 3. */
-    uint8_t *ring = heap_caps_malloc(ring_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    chorus_playout_chunk_t *chunks =
-        heap_caps_malloc(chunk_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    lock = xSemaphoreCreateMutex();
-    if (ring == NULL || chunks == NULL || lock == NULL) {
-        ESP_LOGE(TAG, "no internal RAM for a %u-byte jitter buffer (%u bytes free)",
-                 (unsigned)ring_bytes,
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (ring_bytes > sizeof(playout_ring) ||
+        chorus_playout_chunk_bytes(&c) > sizeof(playout_chunks)) {
+        /* The configuration's own rules refuse this before an image is built. */
+        ESP_LOGE(TAG, "a %u-byte jitter buffer is larger than the %u bytes this image reserves",
+                 (unsigned)ring_bytes, (unsigned)sizeof(playout_ring));
         return NULL;
     }
-    if (chorus_playout_init(&playout, &c, ring, chunks, chorus_monotonic_now_ns) != 0) {
+    lock = xSemaphoreCreateMutex();
+    if (lock == NULL) {
+        ESP_LOGE(TAG, "no internal RAM for the playout path's lock");
+        return NULL;
+    }
+    if (chorus_playout_init(&playout, &c, playout_ring, playout_chunks, chorus_monotonic_now_ns) !=
+        0) {
         ESP_LOGE(TAG, "the playout configuration is not playable");
         return NULL;
     }
@@ -84,9 +96,20 @@ chorus_playout_t *chorus_esp_playout_create(const chorus_endpoint_config_t *conf
     }
     (void)chorus_esp_marker_start(config);
     created = 1;
-    ESP_LOGI(TAG, "jitter buffer %u bytes (%u frames), internal RAM free after it: %u bytes",
-             (unsigned)ring_bytes, (unsigned)c.capacity_frames,
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    ESP_LOGI(TAG, "jitter buffer %u bytes (%u frames)", (unsigned)ring_bytes,
+             (unsigned)c.capacity_frames);
+
+    /* The sound chain (goal 12, chorus/endpoint_dsp.h), configured from
+     * endpoint.conf's two-way and from each `sound` and stream_format the
+     * session hands the path; out of the path until a `sound` arrives or the
+     * two-way is on. The subwoofer's knobs reach it through
+     * chorus_playout_set_sub_knobs (esp_knobs.c). */
+    chorus_endpoint_dsp_init(&sound_chain, &config->two_way);
+    chorus_playout_set_dsp(&playout, &sound_chain);
+    ESP_LOGI(TAG, "sound chain %u bytes, two_way=%s crossover_hz=%u woofer_slot=%u tweeter_slot=%u",
+             (unsigned)sizeof(sound_chain), config->two_way.enabled ? "on" : "off",
+             (unsigned)config->two_way.crossover_hz, (unsigned)config->two_way.woofer_slot,
+             (unsigned)config->two_way.tweeter_slot);
     return &playout;
 }
 
@@ -123,12 +146,8 @@ chorus_playout_t *chorus_esp_playout_get(void)
     return created ? &playout : NULL;
 }
 
-int chorus_esp_playout_start(chorus_playout_t *p)
+void chorus_esp_playout_start(chorus_playout_t *p)
 {
-    if (xTaskCreate(writer, "chorus-playout", WRITER_STACK_BYTES, p, WRITER_PRIORITY, NULL) !=
-        pdPASS) {
-        ESP_LOGE(TAG, "the playout writer could not be started");
-        return -1;
-    }
-    return 0;
+    (void)xTaskCreateStatic(writer, "chorus-playout", WRITER_STACK_BYTES, p, WRITER_PRIORITY,
+                            writer_stack, &writer_task);
 }

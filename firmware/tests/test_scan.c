@@ -673,6 +673,37 @@ int main(void)
                       "dma-descriptor-in-external-ram",
                       "a descriptor allocated out of PSRAM at run time");
 
+    /* The session's two buffers may live there: one unit may ask for it, by the
+     * heap's capability and by nothing else, and not for a DMA engine. */
+    one_demonstration("psram-app-main", "firmware/main/app_main.c",
+                      "\n/* Introduced by the endpoint-scan demonstration. */\n"
+                      "void *chorus_demonstration_alloc(void)\n"
+                      "{\n"
+                      "    return heap_caps_malloc(64, MALLOC_CAP_SPIRAM);\n"
+                      "}\n",
+                      "dma-descriptor-in-external-ram",
+                      "app_main asking for external RAM beside the one unit that may");
+    one_green_demonstration("psram-unit", "firmware/main/esp_memory.c",
+                            "\n/* Introduced by the endpoint-scan demonstration. */\n"
+                            "void *chorus_demonstration_alloc(void)\n"
+                            "{\n"
+                            "    return heap_caps_malloc(64, MALLOC_CAP_SPIRAM);\n"
+                            "}\n",
+                            "the capability in firmware/main/esp_memory.c, the one unit");
+    one_demonstration("psram-unit-attribute", "firmware/main/esp_memory.c",
+                      "\n/* Introduced by the endpoint-scan demonstration. */\n"
+                      "EXT_RAM_BSS_ATTR static char chorus_demonstration_buffer[64];\n",
+                      "dma-descriptor-in-external-ram",
+                      "an object declared into external RAM in that same unit");
+    one_demonstration("psram-unit-dma", "firmware/main/esp_memory.c",
+                      "\n/* Introduced by the endpoint-scan demonstration. */\n"
+                      "void *chorus_demonstration_alloc(void)\n"
+                      "{\n"
+                      "    return heap_caps_malloc(64, MALLOC_CAP_DMA);\n"
+                      "}\n",
+                      "dma-memory-from-the-external-ram-unit",
+                      "that unit asking for memory a DMA engine uses");
+
     chorus_section("a register address, smuggled into the amplifier driver");
     one_demonstration("register-literal", "firmware/src/amp.c",
                       "\n/* Introduced by the endpoint-scan demonstration. */\n"

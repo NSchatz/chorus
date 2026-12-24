@@ -55,6 +55,21 @@ static chorus_playout_config_t make_config(void)
     return c;
 }
 
+/* The board links its jitter buffer and descriptors as static objects, sized by
+ * the header: they have to be what the path asks for at run time. */
+static void test_image_reservation(void)
+{
+    chorus_section("the memory a speaker's image reserves for the jitter buffer");
+    chorus_playout_config_t c = make_config();
+    chorus_check(chorus_playout_ring_bytes(&c) == CHORUS_PLAYOUT_IMAGE_RING_BYTES &&
+                     CHORUS_PLAYOUT_IMAGE_RING_BYTES == 57600u,
+                 "the ring: %zu bytes asked for, %zu reserved", chorus_playout_ring_bytes(&c),
+                 CHORUS_PLAYOUT_IMAGE_RING_BYTES);
+    chorus_check(c.max_chunks == CHORUS_PLAYOUT_IMAGE_CHUNKS,
+                 "the chunk descriptors: %u asked for, %u reserved", (unsigned)c.max_chunks,
+                 (unsigned)CHORUS_PLAYOUT_IMAGE_CHUNKS);
+}
+
 /* One stereo s24le chunk whose left sample carries content index + 1 (zero is
  * silence) and whose right sample carries its negation. */
 static void make_chunk(uint8_t *pcm, uint64_t first_content)
@@ -762,6 +777,7 @@ int main(void)
         return 1;
     }
     test_sync_conf();
+    test_image_reservation();
     test_hook_and_error();
     test_buffer_rules();
     test_modelled_runs();

@@ -103,7 +103,10 @@ check), and so does the `rust:<version>` base of `deploy/Dockerfile`. The gate b
 
 The host build of the firmware cores compiles with
 `-std=c11 -Wall -Wextra -Werror -Wshadow -Wpointer-arith -Wstrict-prototypes` and
-`-ffp-contract=off -fno-fast-math`. The two floating-point flags are load-bearing: they keep the
+`-ffp-contract=off -fno-fast-math`. The endpoint's own units (`firmware/src`, `firmware/main`) also
+have a limit on one function's stack frame, 3072 bytes in the host build and 2048 in the image,
+because the board's tasks have 4 to 32 KiB of stack and a frame too large for one is a crash that
+no host test sees. The two floating-point flags are load-bearing: they keep the
 C cores bit-exact with the Rust cores on the shared fixtures, so they are never removed, and no
 firmware build file (a Makefile, CMake file or sdkconfig) adds a flag that relaxes IEEE floating
 point after them: `-ffast-math`, `-Ofast`, `-funsafe-math-optimizations`, `-ffinite-math-only`,
