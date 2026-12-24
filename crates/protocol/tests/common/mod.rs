@@ -5,6 +5,7 @@
 
 #![allow(dead_code)]
 
+pub mod by_hand;
 pub mod v2;
 
 use std::collections::BTreeMap;
