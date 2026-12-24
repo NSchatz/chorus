@@ -495,8 +495,8 @@ none) and `status` is the HTTP status it answered with.
   answer that is not HTTP, a body shorter than its `Content-Length`, and an HTTP answer whose
   body is not a control catalog message (a proxy's error page, some other service on that port).
 - 3 is any answer that is the catalog's `error` or `refused`, whatever its HTTP status: a command
-  the state refuses (400), a catalog version the server does not implement (426), a busy server
-  (503). Nothing was applied.
+  the state refuses (400), a name the server does not answer to (421), a catalog version it does
+  not implement (426), a busy server (503). Nothing was applied.
 - 4 is only for the read verbs that name one thing (`rooms show`, `volume get`, `sound get`,
   `endpoints show`): the server answered and its state has no such room, group, speaker or
   endpoint. A mutating verb that names something unknown is the server's refusal, exit 3.

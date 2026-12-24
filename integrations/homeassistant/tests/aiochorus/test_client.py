@@ -14,6 +14,7 @@ from custom_components.chorus._aiochorus import (
     ChorusCommandError,
     ChorusConnectionError,
     ChorusError,
+    ChorusNameError,
     ChorusProtocolError,
     ChorusRefusedError,
     ChorusUnsupportedError,
@@ -150,6 +151,9 @@ async def test_refused_and_other_answers(
 async def test_get_failures(client: ChorusClient, server: FakeChorusServer) -> None:
     server.server_status = 404
     with pytest.raises(ChorusUnsupportedError, match="no /api/server"):
+        await client.server()
+    server.server_status = 421
+    with pytest.raises(ChorusNameError, match=r"--control-host 127\.0\.0\.1"):
         await client.server()
     server.server_status = 500
     with pytest.raises(ChorusProtocolError, match="answered 500"):

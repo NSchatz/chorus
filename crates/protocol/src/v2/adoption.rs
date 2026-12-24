@@ -20,6 +20,30 @@ use crate::v2::noise::{fingerprint, KEY_LEN};
 /// Longest peer id: the one-byte length of the handshake payload.
 pub const MAX_ID_LEN: usize = 255;
 
+/// What keeps `id` from being a peer id, or `None` when nothing does.
+///
+/// An id is one line of text: 1 to 255 bytes with no control character, no
+/// line or paragraph separator, and no space at its end, which the text form
+/// below does not keep. Every other character may appear, spaces and letters
+/// outside ASCII included. Both sides hold the peer to this in the handshake
+/// (`docs/protocol.md`, "The construction"). The C endpoint's
+/// `chorus_v2_id_problem` is the same rule, and
+/// `fixtures/protocol/v2/noise/peer_ids.fields` holds both to it.
+pub fn id_problem(id: &str) -> Option<&'static str> {
+    if id.is_empty() || id.len() > MAX_ID_LEN {
+        Some("an id is 1 to 255 bytes")
+    } else if id
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        Some("an id is one line of text, with no control character in it")
+    } else if id.ends_with(' ') {
+        Some("an id does not end in a space")
+    } else {
+        None
+    }
+}
+
 /// What the store says about a handshake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -36,6 +60,11 @@ pub enum Verdict {
     },
     /// The owner removed this id. Refuse.
     Removed,
+    /// This is not an id ([`id_problem`]). Refuse; nothing is pinned to it.
+    NotAnId {
+        /// What is wrong with it.
+        problem: &'static str,
+    },
 }
 
 impl Verdict {
@@ -105,8 +134,13 @@ impl PinStore {
     /// Check a handshake's id and key, pinning the key when the id is new.
     ///
     /// A key change is also recorded in [`PinStore::key_changes`], so a caller
-    /// that only polls the store still sees it.
+    /// that only polls the store still sees it. The handshake has already held
+    /// the id to [`id_problem`]; the store does so again, so that whatever it
+    /// pins comes back from its text form as it was.
     pub fn check(&mut self, id: &str, key: &[u8; KEY_LEN]) -> Verdict {
+        if let Some(problem) = id_problem(id) {
+            return Verdict::NotAnId { problem };
+        }
         match self.entries.get(id) {
             None => {
                 self.entries.insert(id.to_string(), Entry::Pinned(*key));
@@ -187,10 +221,15 @@ impl PinStore {
     }
 
     /// Read the text form back.
+    ///
+    /// An id is only held to its length here: one that an earlier version kept
+    /// and [`id_problem`] refuses today stays in the store, where no session
+    /// can use it.
     pub fn from_text(text: &str) -> Result<PinStore, ParseError> {
         let mut store = PinStore::new();
         for (i, raw) in text.lines().enumerate() {
-            let line = raw.trim_end();
+            // What an editor may leave at the end of a line, and no id ends in.
+            let line = raw.trim_end_matches([' ', '\t', '\r']);
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -210,8 +249,10 @@ impl PinStore {
             }
             let mut key = [0u8; KEY_LEN];
             for (j, k) in key.iter_mut().enumerate() {
-                *k = u8::from_str_radix(&key_hex[j * 2..j * 2 + 2], 16)
-                    .map_err(|_| bad("a key is hex"))?;
+                *k = key_hex
+                    .get(j * 2..j * 2 + 2)
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                    .ok_or(bad("a key is hex"))?;
             }
             let entry = match state {
                 "pinned" => Entry::Pinned(key),
@@ -267,6 +308,80 @@ mod tests {
         s.check("den", &[3; 32]);
         assert!(s.remove("den"));
         assert_eq!(s.check("den", &[3; 32]), Verdict::Removed);
+    }
+
+    /// Every character up to U+3100, which is every control character and
+    /// every kind of white space, and a few from further up: each alone, and
+    /// at the start, in the middle and at the end of `den`.
+    fn odd_ids() -> Vec<String> {
+        let mut ids = vec![String::new(), "a".repeat(255), "a".repeat(256)];
+        for c in ('\0'..='\u{3100}').chain(['\u{feff}', '\u{fffd}', '\u{1f50a}', '\u{10ffff}']) {
+            ids.extend([
+                format!("{c}"),
+                format!("{c}den"),
+                format!("d{c}en"),
+                format!("den{c}"),
+            ]);
+        }
+        ids
+    }
+
+    #[test]
+    fn every_id_the_store_takes_comes_back_from_its_text_as_it_was() {
+        let mut s = PinStore::new();
+        s.check("den", &[1; 32]);
+        let mut refused = 0;
+        for id in odd_ids() {
+            let v = s.check(&id, &[2; 32]);
+            assert_eq!(v.admits(), id_problem(&id).is_none(), "{:?}: {:?}", id, v);
+            assert_eq!(v.admits(), s.pinned(&id).is_some(), "{:?}: {:?}", id, v);
+            refused += usize::from(!v.admits());
+        }
+        // 65 control characters and 2 separators in all four places, a space
+        // alone and at the end, and the two lengths.
+        assert_eq!(refused, 67 * 4 + 2 + 2);
+        let back = PinStore::from_text(&s.to_text()).expect("the store reads its own text");
+        assert_eq!(back, s);
+        assert_eq!(back.pinned("den"), Some([1; 32]));
+    }
+
+    #[test]
+    fn a_line_with_an_id_refused_today_is_kept_and_no_session_can_use_it() {
+        let key = "03".repeat(32);
+        let text = format!("pinned {key} a\tb\r\nremoved {key} den \t\r\npinned {key}  den\n");
+        let mut s = PinStore::from_text(&text).unwrap();
+        assert_eq!(s.ids(), [" den", "a\tb", "den"], "an end of line is no id");
+        assert!(matches!(s.check("a\tb", &[3; 32]), Verdict::NotAnId { .. }));
+        assert_eq!(s.check("den", &[3; 32]), Verdict::Removed);
+        assert_eq!(PinStore::from_text(&s.to_text()).unwrap(), s);
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_read_is_named_by_its_number_and_why() {
+        let key = "03".repeat(32);
+        for (line, reason) in [
+            ("pinned".to_string(), "no key"),
+            (format!("pinned {key} "), "no id"),
+            (
+                format!("adopted {key} hall"),
+                "the state is pinned or removed",
+            ),
+            ("pinned 0303 hall".to_string(), "a key is 64 hex digits"),
+            (format!("pinned {} hall", "zz".repeat(32)), "a key is hex"),
+            (
+                format!("pinned 0\u{fc}{} hall", "0".repeat(61)),
+                "a key is hex",
+            ),
+            (
+                format!("pinned {key} {}", "a".repeat(256)),
+                "an id is 1 to 255 bytes",
+            ),
+            (format!("removed {key} den"), "an id appears twice"),
+        ] {
+            let text = format!("# a comment\npinned {key} den\n{line}\npinned {key} loft\n");
+            let e = PinStore::from_text(&text).unwrap_err();
+            assert_eq!((e.line, e.reason), (3, reason), "{}", line);
+        }
     }
 
     #[test]

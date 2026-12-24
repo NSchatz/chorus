@@ -453,6 +453,23 @@ static void the_pin_set_has_bounds_and_a_form(void)
                          CHORUS_PIN_UNSAVED &&
                      chorus_pins_check(&pins, "", key, pinned, NULL, NULL) == CHORUS_PIN_UNSAVED,
                  "a server id that could not be written as one line of the form is not pinned");
+
+    /* Every id that is pinned comes back from the form as it was. */
+    static const char *const ODD[] = {
+        "living room", " den",  "Gr\xC3\xBCn", "den\xC2\xA0", "#den",    "den\xE2\x80\xA7",
+        "den ",        "den\r", "den\tone",    "den\xC2\x85", "den\x7F", "den\xE2\x80\xA8"};
+    size_t pinned_ids = 0;
+    for (size_t i = 0; i < sizeof(ODD) / sizeof(ODD[0]); i++) {
+        pinned_ids +=
+            chorus_pins_check(&pins, ODD[i], key, pinned, NULL, NULL) == CHORUS_PIN_ADOPTED;
+    }
+    static char form[CHORUS_PINS_TEXT_MAX];
+    long form_len = chorus_pins_render(&pins, form, sizeof(form));
+    chorus_check(pinned_ids == 6 && form_len > 0 &&
+                     chorus_pins_parse(form, (size_t)form_len, &read_back, &bad_line) == 0 &&
+                     memcmp(&pins, &read_back, sizeof(pins)) == 0,
+                 "%zu of %zu odd server ids are pinned, and the text form gives back every one",
+                 pinned_ids, sizeof(ODD) / sizeof(ODD[0]));
 }
 
 static void the_last_server_is_kept_and_rewritten_only_when_it_moves(void)
