@@ -35,6 +35,7 @@ from .commands import (
     volume_step,
 )
 from .errors import (
+    ChorusBusyError,
     ChorusCommandError,
     ChorusConnectionError,
     ChorusError,
@@ -76,6 +77,7 @@ __all__ = [
     "PRESS",
     "Announcement",
     "AutoplayRule",
+    "ChorusBusyError",
     "ChorusClient",
     "ChorusCommandError",
     "ChorusConnectionError",

@@ -97,6 +97,26 @@ async def test_not_ready_when_the_server_does_not_answer(
     assert not ir.async_get(hass).issues
 
 
+async def test_another_server_at_the_address_is_not_taken_for_the_entrys_own(
+    hass: HomeAssistant, server: FakeChorusServer, setup: MockConfigEntry
+) -> None:
+    """The devices stay as they are, and the entry waits for its own server."""
+    devices = dr.async_get(hass)
+    before = dr.async_entries_for_config_entry(devices, setup.entry_id)
+    own = server.server_bytes
+    server.server_bytes = own.replace(SERVER_ID.encode(), b"another-server")
+    assert server.server_bytes != own
+    await hass.config_entries.async_reload(setup.entry_id)
+    assert setup.state is ConfigEntryState.SETUP_RETRY
+    assert setup.error_reason_translation_key == "another_server"
+    assert dr.async_entries_for_config_entry(devices, setup.entry_id) == before
+
+    server.server_bytes = own
+    await hass.config_entries.async_reload(setup.entry_id)
+    await hass.async_block_till_done()
+    assert setup.state is ConfigEntryState.LOADED
+
+
 @pytest.mark.parametrize(
     "answer",
     [
