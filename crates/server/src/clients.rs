@@ -466,16 +466,19 @@ fn release(life: &Arc<SlotLife>, index: usize, free: &Sender<usize>, busy: &Atom
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
 
     use chorus_audio::StreamFormat;
+    use chorus_control::zones::Zones;
     use chorus_protocol::v2::noise::Keypair;
     use chorus_protocol::v2::session::{connect, Identity, SecureReader};
     use chorus_protocol::v2::{roles, Capabilities, Codec, Hello, Message as V2Message};
     use chorus_protocol::{decode_frame, encode, FrameOutcome, Message, TimeSync};
 
+    use crate::control::ControlState;
     use crate::session::Offer;
 
     fn context() -> Arc<SessionContext> {
@@ -679,6 +682,51 @@ mod tests {
         });
     }
 
+    /// A panic in the reader half, once the session is up everywhere: in the
+    /// router, in its stream, and as a speaker that is present.
+    #[test]
+    fn a_session_that_panics_ends_alone_and_its_slot_serves_the_next_client() {
+        let mut ctx = quiet_context();
+        let state = Arc::new(ControlState::new(Zones::new("127.0.0.1:4010"), None));
+        ctx.control = Some(Arc::clone(&state));
+        let router = Arc::clone(&ctx.router);
+        let planted = AtomicBool::new(true);
+        ctx.on_session = Box::new(move |_| {
+            assert!(!planted.swap(false, Ordering::SeqCst), "planted");
+        });
+        let (pool, _registry, _up) = a_pool_with(1, Arc::new(ctx));
+        let (server, client) = connected_pair();
+        assert!(attach(&pool, server));
+        let _first = v2_endpoint(client);
+
+        let next = RefCell::new(None);
+        wait_until("the slot to come back", || {
+            let (server, client) = connected_pair();
+            let taken = attach(&pool, server);
+            if taken {
+                *next.borrow_mut() = Some(client);
+            }
+            taken
+        });
+        assert_eq!(router.count(), 0, "the router carries it no more");
+        assert_eq!(router.fanouts()[0].subscribers(), 0);
+        let listed = state.encoded_state();
+        assert!(
+            listed.contains(r#""id":"test-endpoint""#) && !listed.contains(r#""present":true"#),
+            "its speaker is listed, and not as present: {}",
+            listed
+        );
+
+        // The one slot serves the next client, both halves of it.
+        let client = next.into_inner().expect("the client that was taken");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (reader, writer) = v2_endpoint(client);
+        assert_answered(reader, writer);
+        assert_eq!(router.count(), 1);
+    }
+
     /// What `crate::stream::next_listener` rests on: were the arrival sent
     /// first, a client could be passed over as absent and never looked at
     /// again.
@@ -705,8 +753,12 @@ mod tests {
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        let (mut reader, mut writer) = v2_endpoint(client);
+        let (reader, writer) = v2_endpoint(client);
+        assert_answered(reader, writer);
+    }
 
+    /// One time-sync exchange over an endpoint's session.
+    fn assert_answered(mut reader: SecureReader<TcpStream>, mut writer: SecureWriter<TcpStream>) {
         let request = encode(&Message::TimeSync(TimeSync {
             t0_ns: 77,
             t1_ns: 0,
