@@ -23,12 +23,14 @@ services:
     # the host's ports: 4010 audio (docs/decisions/0027-*), 4020 control.
     network_mode: host
     # The real-time contract (deploy/README.md): a priority CEILING of 20, far
-    # below anything the kernel runs, and 64 MiB of lockable memory, which is
-    # what the server asks to lock. The per-thread CPU-time bound is applied by
+    # below anything the kernel runs, and 384 MiB of lockable memory. The
+    # server locks everything it maps, the 2 MiB stack of each of its threads
+    # too; 384 MiB holds 32 speakers with Spotify and phone apps (P11), and is
+    # a ceiling, not memory taken. The per-thread CPU-time bound is applied by
     # the server itself (--rttime-us), not by a ulimit.
     ulimits:
       rtprio: 20
-      memlock: 67108864
+      memlock: 402653184
     # One CPU: the audio path is a handful of threads, and the host runs other
     # work (the limit keeps a runaway real-time thread from taking more).
     cpus: 1.0
@@ -93,7 +95,7 @@ services:
       - --rttime-us
       - "200000"
       - --memlock-wanted-bytes
-      - "67108864"
+      - "402653184"
       - --serve-forever
 
 volumes:
