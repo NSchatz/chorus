@@ -66,6 +66,41 @@ plays through a network media player; `deploy/compose.yaml` carries the lines,
 commented out. `GET /api/server` on the control port lists the origins in
 force (`announce_origins`) beside the server's stable `id`.
 
+## The names it is opened by
+
+The control port answers a request only when it is addressed to this server by a
+name that can be its own (`docs/control-plane.md`, "What a request must be
+addressed to"). Nothing has to be set for:
+
+- its IP addresses, `localhost`, its `.local` name, a machine's or a container's
+  short name, and the names a home router or DNS server gives out under `.lan`,
+  `.home.arpa`, `.internal`, `.home` or `.localdomain`;
+- a reverse proxy in front of it (Traefik, Caddy, nginx) with a public name of
+  its own, on port 80 or 443, or on any port for a browser when it speaks
+  `https`;
+- Home Assistant, Prometheus, `chorusctl` and the healthcheck, which reach it by
+  one of those.
+
+A public DNS name that leads straight to the control port, such as
+`http://nas.example.net:4020/app/` or a router's `chorus.fritz.box:4020`, has to
+be given: the browser shows a sentence that says so (`421`), and the log has
+`control request refused name=nas.example.net`. Start the server with
+`--control-host nas.example.net`, once for each such name, and only for names
+whose DNS records are yours. The same goes for the public name of a proxy that
+speaks plain HTTP on another port than 80, and for a program that is not a
+browser behind an `https` proxy on another port than 443.
+
+Two things to get right in front of it:
+
+- **A container on a bridge network** publishes the control port under the
+  number the server listens on: `--control-listen 0.0.0.0:80` with `80:80`, not
+  `80:4020`. The server tells a proxy's requests by the port, and it knows only
+  the one it listens on. The files here use host networking, where the two are
+  the same.
+- **A reverse proxy** gets a rule for the one name it serves chorus under (a
+  `Host` rule in Traefik, a site address in Caddy, `server_name` in nginx) and
+  not a rule for every name.
+
 ## The healthcheck
 
 The released image is distroless: no shell and no curl. `chorus-server

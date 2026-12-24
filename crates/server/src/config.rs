@@ -200,6 +200,11 @@ pub struct ServerConfig {
     /// refuses every `announce` by name. Needs `--control-listen`, because
     /// `announce` is a control command.
     pub announce_origins: Vec<chorus_control::rooms::Origin>,
+    /// `--control-host <name>`, repeatable: public DNS names the control plane
+    /// is reached by directly, with no reverse proxy in front of it
+    /// (`crate::addressed`). Its addresses, local names and a proxy's name
+    /// need no listing. Needs `--control-listen`.
+    pub control_hosts: Vec<String>,
     /// (voice, P8) `--voice-integration <ip address>`: the one address a
     /// voice run's microphone audio is served to (the home automation's
     /// own). `None`, the default, opens no run: every `voice_start` is
@@ -662,6 +667,7 @@ impl Default for ServerConfig {
             players: 0,
             media_allow_loopback: false,
             announce_origins: Vec::new(),
+            control_hosts: Vec::new(),
             voice_integration: None,
             voice_run_limit_ms: crate::voice::RUN_LIMIT.as_millis() as u64,
             upnp: UpnpFlags::default(),
@@ -754,6 +760,12 @@ pub enum ServerConfigError {
     Voice {
         /// The argument at fault.
         argument: String,
+        /// What is wrong.
+        detail: String,
+    },
+    /// A `--control-host` that is not a bare host name, or one given without
+    /// a control plane to answer to it.
+    ControlHost {
         /// What is wrong.
         detail: String,
     },
@@ -931,6 +943,7 @@ impl fmt::Display for ServerConfigError {
             ServerConfigError::Voice { argument, detail } => {
                 write!(f, "{}: {}", argument, detail)
             }
+            ServerConfigError::ControlHost { detail } => write!(f, "--control-host: {}", detail),
             ServerConfigError::NotAnOrigin { value, detail } => write!(
                 f,
                 "'{}' is not an origin: {}; --announce-origin names where announcements may \
@@ -1108,6 +1121,13 @@ impl ServerConfig {
                     })?;
                     if !config.announce_origins.contains(&origin) {
                         config.announce_origins.push(origin);
+                    }
+                }
+                "--control-host" => {
+                    let name = crate::addressed::listed_name(&value()?)
+                        .map_err(|detail| ServerConfigError::ControlHost { detail })?;
+                    if !config.control_hosts.contains(&name) {
+                        config.control_hosts.push(name);
                     }
                 }
                 "--voice-integration" => {
@@ -1328,6 +1348,13 @@ impl ServerConfig {
                 argument: "--voice-integration".to_string(),
                 detail: "it says who may read a voice run's audio on the control API, and \
                          this server has no control API: give --control-listen <address>"
+                    .to_string(),
+            });
+        }
+        if !config.control_hosts.is_empty() && config.control_listen.is_none() {
+            return Err(ServerConfigError::ControlHost {
+                detail: "it is a name the control API answers to, and this server has no control \
+                         API: give --control-listen <address>"
                     .to_string(),
             });
         }
@@ -2007,6 +2034,41 @@ mod tests {
                 .unwrap_err(),
             ServerConfigError::AnnounceNeedsTheControlPlane
         ));
+
+        // --control-host: repeatable, one spelling each; refused by name when
+        // it is not a bare name and when there is no control API.
+        let c = ServerConfig::from_args(args(&[
+            "--control-listen",
+            "127.0.0.1:0",
+            "--control-host",
+            "Chorus.example.com",
+            "--control-host",
+            "music.example.net",
+            "--control-host",
+            "chorus.example.com.",
+        ]))
+        .unwrap();
+        assert_eq!(c.control_hosts, ["chorus.example.com", "music.example.net"]);
+        assert!(ServerConfig::default().control_hosts.is_empty());
+        for (bad, said) in [
+            (
+                &[
+                    "--control-listen",
+                    "127.0.0.1:0",
+                    "--control-host",
+                    "a.example.com:4020",
+                ][..],
+                "'a.example.com:4020' is not a host name",
+            ),
+            (&["--control-host", "a.example.com"][..], "--control-listen"),
+        ] {
+            let error = ServerConfig::from_args(args(bad)).unwrap_err();
+            assert!(
+                matches!(error, ServerConfigError::ControlHost { .. })
+                    && error.to_string().contains(said),
+                "{bad:?}: {error}"
+            );
+        }
 
         // --media-allow-loopback is about the players, and needs some.
         match ServerConfig::from_args(args(&["--media-allow-loopback"])).unwrap_err() {

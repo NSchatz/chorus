@@ -13,6 +13,9 @@
 //! - B-5: event-stream subscribers cannot take the last worker, so with every
 //!   worker a stream may have held, a command is still served.
 //!
+//! And whom a request is addressed to (ADR 0000): every route is answered to
+//! a name that can be this server's own, and none to any other.
+//!
 //! Every server here is started on port 0 and asked where it landed, so no
 //! check hands a server a port it is not holding.
 
@@ -400,6 +403,189 @@ fn what_the_page_and_the_endpoints_send_is_still_applied() {
     );
     assert!(endpoint.contains("200 OK"), "{}", status_line(&endpoint));
     assert!(endpoint.contains(r#""volume":0.500"#), "{}", endpoint);
+}
+
+/// The port the control channel is on.
+fn port_of(server: &Server) -> &str {
+    server.control.rsplit_once(':').expect("an address").1
+}
+
+#[test]
+fn no_route_answers_a_request_for_a_name_that_is_not_this_servers() {
+    let server = start(&[]);
+    let before = state_of(&server.control);
+    let host = format!("chorus.example.com:{}", port_of(&server));
+    let refused = |answer: &str, asked: &str| {
+        assert!(
+            answer.starts_with("HTTP/1.1 421 Misdirected Request"),
+            "{} was answered: {}",
+            asked,
+            answer
+        );
+        assert!(
+            answer.contains("--control-host chorus.example.com"),
+            "{} is not told what to do: {}",
+            asked,
+            answer
+        );
+        // A program reads an error message; a person reads the sentence.
+        assert_eq!(
+            answer.contains(r#""t":"error""#),
+            asked.contains("/api/"),
+            "{}: {}",
+            asked,
+            answer
+        );
+    };
+    for route in [
+        "/",
+        "/chorus.js",
+        "/docs/control-page.md",
+        "/app",
+        "/app/",
+        "/metrics",
+        "/no/such/route",
+        "/api/server",
+        "/api/state",
+        "/api/report",
+        "/api/events",
+        "/api/controller-events",
+        "/api/voice-events",
+        "/api/voice-audio?run=0",
+        "/api/visualizer?zone=kitchen",
+        "/api/artwork?group=kitchen",
+    ] {
+        let request = format!("GET {} HTTP/1.1\r\nHost: {}\r\n\r\n", route, host);
+        refused(&served(&server.control, &request), route);
+    }
+    for (route, kind, body) in [
+        ("/api/command", "application/json", COMMAND),
+        ("/api/leaving", "application/json", "endpoint-a"),
+        ("/api/room-fit?zone=kitchen", "audio/wav", "RIFF"),
+    ] {
+        // What a page this server had served under that name would send.
+        let request = format!(
+            "POST {} HTTP/1.1\r\nHost: {}\r\nOrigin: http://{}\r\nContent-Type: {}\r\n\
+             Content-Length: {}\r\n\r\n{}",
+            route,
+            host,
+            host,
+            kind,
+            body.len(),
+            body
+        );
+        refused(&served(&server.control, &request), route);
+    }
+    assert_eq!(
+        state_of(&server.control),
+        before,
+        "a refused request changed the state"
+    );
+
+    // All of that is one line in the log: the next name's line is the next one
+    // about a refused request.
+    let other = format!(
+        "GET / HTTP/1.1\r\nHost: other.example.com:{}\r\n\r\n",
+        port_of(&server)
+    );
+    assert!(served(&server.control, &other).starts_with("HTTP/1.1 421 "));
+    let mut said = Vec::new();
+    let deadline = Instant::now() + PATIENCE;
+    while !said
+        .last()
+        .is_some_and(|line: &String| line.contains("name=other.example.com"))
+    {
+        assert!(Instant::now() < deadline, "no line for it: {:?}", said);
+        if let Ok(line) = server.lines.recv_timeout(Duration::from_millis(200)) {
+            if line.contains("control request refused") {
+                said.push(line);
+            }
+        }
+    }
+    assert_eq!(said.len(), 2, "{:?}", said);
+    assert!(
+        said[0].contains("name=chorus.example.com reason=not-a-name-of-this-server peer=127."),
+        "{:?}",
+        said
+    );
+}
+
+#[test]
+fn a_request_for_a_name_that_can_be_this_servers_is_answered() {
+    let server = start(&["--control-host", "Music.example.net"]);
+    let port = port_of(&server);
+    for host in [
+        format!("192.0.2.10:{}", port),
+        format!("[2001:db8::10]:{}", port),
+        format!("localhost:{}", port),
+        format!("chorus:{}", port),
+        format!("chorus.local:{}", port),
+        format!("Chorus.Local.:{}", port),
+        format!("chorus.home.arpa:{}", port),
+        // Listed.
+        format!("music.example.net:{}", port),
+        // A reverse proxy's own name: a browser leaves the port out.
+        "chorus.example.com".to_string(),
+    ] {
+        let state = served(
+            &server.control,
+            &format!("GET /api/state HTTP/1.1\r\nHost: {}\r\n\r\n", host),
+        );
+        assert!(state.starts_with("HTTP/1.1 200 OK"), "{}: {}", host, state);
+        let command = served(
+            &server.control,
+            &format!(
+                "POST /api/command HTTP/1.1\r\nHost: {}\r\nOrigin: http://{}\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                host,
+                host,
+                COMMAND.len(),
+                COMMAND
+            ),
+        );
+        assert!(
+            command.starts_with("HTTP/1.1 200 OK"),
+            "{}: {}",
+            host,
+            command
+        );
+    }
+    for (request, status) in [
+        // No Host: a script, never a browser.
+        ("GET /api/state HTTP/1.0\r\n\r\n", "200"),
+        // A browser at a proxy that speaks https on a port of its own.
+        (
+            "GET /api/state HTTP/1.1\r\nHost: chorus.example.com:8443\r\n\
+             Sec-Fetch-Site: same-origin\r\n\r\n",
+            "200",
+        ),
+        // The absolute form is read, and it is its host that counts.
+        (
+            "GET http://192.0.2.10/api/state HTTP/1.1\r\nHost: chorus.example.com:1\r\n\r\n",
+            "200",
+        ),
+        (
+            "GET http://chorus.example.com:1/api/state HTTP/1.1\r\nHost: 192.0.2.10\r\n\r\n",
+            "421",
+        ),
+        // Not one Host, and not a host.
+        (
+            "GET /api/state HTTP/1.1\r\nHost: chorus.local\r\nHost: chorus.local\r\n\r\n",
+            "400",
+        ),
+        (
+            "GET /api/state HTTP/1.1\r\nHost: chorus.local/x\r\n\r\n",
+            "400",
+        ),
+    ] {
+        let answer = served(&server.control, request);
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {} ", status)),
+            "{:?} was answered: {}",
+            request,
+            status_line(&answer)
+        );
+    }
 }
 
 /// Attach an event-stream subscriber and return the socket once its stream is

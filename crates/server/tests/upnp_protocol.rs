@@ -237,6 +237,25 @@ fn a_renderer_per_room_saved_group_and_live_group_is_discovered_and_described() 
         404
     );
     assert_eq!(get(&home.http, "/").status, 404);
+    // A control point asks by the address LOCATION gave it; a public name is
+    // not these renderers', whatever is asked for (ADR 0000).
+    for request in [
+        format!("GET {path} HTTP/1.1\r\nHOST: renderer.example.com:4030\r\n\r\n"),
+        format!("GET {path} HTTP/1.1\r\nHOST: renderer.example.com\r\n\r\n"),
+        format!(
+            "POST /upnp/{}/rcs/control HTTP/1.1\r\nHOST: renderer.example.com\r\n\
+             CONTENT-LENGTH: 0\r\n\r\n",
+            kitchen.udn
+        ),
+    ] {
+        assert_eq!(
+            exchange(&home.http, request.as_bytes()).status,
+            421,
+            "{request}"
+        );
+    }
+    let twice = format!("GET {path} HTTP/1.1\r\nHOST: 192.0.2.1\r\nHOST: x\r\n\r\n");
+    assert_eq!(exchange(&home.http, twice.as_bytes()).status, 400);
     assert_eq!(
         exchange(
             &home.http,
