@@ -1,7 +1,7 @@
 # What a running speaker needs of the ESP32-S3's internal RAM, line by line.
 # tools/firmware-ram-check.sh adds it up for every image that is built and
 # refuses one that would run short. The sum per board profile, and why each
-# large object is where it is: docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md
+# large object is where it is: docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md
 #
 # object | boards | symbol | bytes | what
 #     An object the image itself must hold, static and in internal RAM, so that
