@@ -1,0 +1,2 @@
+- An ESP32-S3 speaker has the memory to play. The images up to 0.3.0 ran out of it at start and stayed silent, and an image that would do so again is no longer built.
+- A speaker says on its console, once everything is started, how much memory it has left.
