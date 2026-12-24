@@ -11,6 +11,7 @@
 #include "harness.h"
 
 #include <inttypes.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifndef CHORUS_CONFIG_CHECK_BIN
@@ -382,9 +383,11 @@ static void the_committed_configuration_and_the_gate(void)
         char command[2048];
         snprintf(command, sizeof(command), "%s %s > /dev/null 2>&1", CHORUS_CONFIG_CHECK_BIN,
                  scratch);
+        /* Its own exit code for a finding, so that a checker that crashed, or
+         * ended in a sanitizer's report, is not taken for a refusal. */
         int status = system(command);
-        chorus_check(status != 0, "chorus-endpoint-config-check exits non-zero for %s",
-                     smuggled[i].what);
+        chorus_check(WIFEXITED(status) && WEXITSTATUS(status) == 1,
+                     "chorus-endpoint-config-check exits 1 for %s", smuggled[i].what);
         remove(scratch);
     }
 

@@ -621,7 +621,8 @@ static int the_committed_vectors_round_trip(void)
                      v->frame_len);
 
         /* Assertion two: the committed bytes decode to the fields. */
-        chorus_v2_frame_t frame = chorus_v2_decode_frame(v->frame, v->frame_len);
+        chorus_v2_frame_t frame =
+            chorus_v2_decode_frame(chorus_alone(v->frame, v->frame_len), v->frame_len);
         int decoded = frame.outcome == CHORUS_FRAME_DECODED && frame.consumed == v->frame_len &&
                       same_fields(&frame.message, &built);
         chorus_check(decoded, "%s: decode(hex) recovers every field (%s, consumed %zu of %zu)",
@@ -1037,7 +1038,8 @@ static void every_single_byte_corruption_is_handled(void)
                 static uint8_t corrupt[4096];
                 memcpy(corrupt, v->frame, v->frame_len);
                 corrupt[at] ^= flips[k];
-                chorus_v2_frame_t d = chorus_v2_decode_frame(corrupt, v->frame_len);
+                chorus_v2_frame_t d =
+                    chorus_v2_decode_frame(chorus_alone(corrupt, v->frame_len), v->frame_len);
                 if (d.consumed > v->frame_len) {
                     bad++;
                     chorus_check(0, "%s byte %zu: consumed past the buffer", v->stem, at);
@@ -1085,7 +1087,8 @@ static void every_prefix_of_a_stream_of_all_vectors_is_safe(void)
         size_t at = 0;
         size_t frames = 0;
         while (at < cut) {
-            chorus_v2_frame_t d = chorus_v2_decode_frame(stream + at, cut - at);
+            chorus_v2_frame_t d =
+                chorus_v2_decode_frame(chorus_alone(stream + at, cut - at), cut - at);
             if (d.consumed == 0) {
                 break;
             }

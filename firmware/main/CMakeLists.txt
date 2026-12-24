@@ -209,9 +209,11 @@ endif()
 # the floating-point flags every C unit here gets, and no warnings (they are
 # upstream's to fix; chorus's codec units keep the component's flags). The
 # dr_flac configuration applies wherever its header is included.
+# -fwrapv for dr_flac, as in the host build: its 32-bit prediction wraps on a
+# damaged frame before the CRC refuses it (third_party/README.md).
 set_source_files_properties(${chorus_opus_srcs} PROPERTIES
     COMPILE_DEFINITIONS "${chorus_opus_defs}"
     COMPILE_OPTIONS "-w;-ffp-contract=off;-fno-fast-math")
 set_source_files_properties("${CHORUS_THIRD_PARTY}/dr_flac/dr_flac.c" PROPERTIES
-    COMPILE_OPTIONS "-w;-ffp-contract=off;-fno-fast-math")
+    COMPILE_OPTIONS "-w;-ffp-contract=off;-fno-fast-math;-fwrapv")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE ${chorus_drflac_defs})
