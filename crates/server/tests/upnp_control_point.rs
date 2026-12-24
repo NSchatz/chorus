@@ -424,9 +424,9 @@ fn eventing_follows_gena_and_refuses_callbacks_off_the_subnets() {
     );
     // From the answer on: the room's state is saved before it, and how long
     // a disk takes says nothing about the dead subscriber. The events leave
-    // on a thread of their own, woken just before the answer. The limit is
-    // less than the second that connecting to one subscriber may take
-    // (NOTIFY_CONNECT_TIMEOUT).
+    // on a thread of their own, woken just before the answer. Nobody listens
+    // where the dead one was, so it refuses at once: what a connection that
+    // hangs costs the others is not shown here.
     let answered = Instant::now();
     let arrived = wait("the live subscriber's event", || {
         events.of(&rcs_sid).get(before).map(|n| n.at)
