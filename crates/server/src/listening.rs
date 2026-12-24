@@ -5,9 +5,9 @@
 //! (`--control-listen`) and the UPnP renderers' (`--upnp-listen`). Each is
 //! one thread that accepts and a fixed set of threads that serve, all made at
 //! start and none made later (`crate::clients` says why). So a thread of
-//! these that ended would be missed until the server is started again, and
-//! nothing would look wrong meanwhile: whoever is connected plays on, and
-//! whoever is not cannot come back. Two things could end one:
+//! these that ended would be missed until the server is started again: who is
+//! connected plays on, and who is not cannot come back. Two things could end
+//! one:
 //!
 //! - **`accept` fails.** Most of its errors pass: no file descriptor free for
 //!   a moment, no memory for a socket, a connection that was gone before it
