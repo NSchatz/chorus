@@ -1,0 +1,3 @@
+- A speaker's id is one line of text: the server refuses one with a control character in it or a space at its end, and tells the speaker and its own log why. Every other id works as before, spaces and accented letters included.
+- When the server cannot read a line of its list of adopted speakers it still does not start, and now says how to put that line right.
+- What a speaker or a phone app says of itself stays on one line in the server's log and in the tables of `chorusctl`.

@@ -164,9 +164,15 @@ impl Adoptions {
     /// Load the store at `path`, or start an empty one if there is no file.
     pub fn load(path: &Path) -> Result<Adoptions, String> {
         let store = match fs::read_to_string(path) {
-            Ok(text) => {
-                PinStore::from_text(&text).map_err(|e| format!("{}: {}", path.display(), e))?
-            }
+            Ok(text) => PinStore::from_text(&text).map_err(|e| {
+                format!(
+                    "{}: {}. Each line keeps one speaker's key, so none is skipped: correct \
+                     this one, or delete it and its speaker is adopted afresh when it next \
+                     connects, then start the server again",
+                    path.display(),
+                    e
+                )
+            })?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => PinStore::new(),
             Err(e) => return Err(format!("{}: {}", path.display(), e)),
         };

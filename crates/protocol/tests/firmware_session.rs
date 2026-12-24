@@ -16,6 +16,8 @@
 //!
 //! Loopback only; nothing here touches a device (program section 0.7).
 
+mod common;
+
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
@@ -30,8 +32,10 @@ use chorus_protocol::v2::noise::Keypair;
 use chorus_protocol::v2::session::{accept, Identity, SecureReader, SecureWriter};
 use chorus_protocol::v2::{
     features, FirmwareChunk, FirmwareOffer, FirmwareReason, FirmwareState, FirmwareStatus, Message,
-    OutputDelay, FIRMWARE_ACK_EVERY, FIRMWARE_WINDOW_CHUNKS,
+    OutputDelay, RefusalReason, FIRMWARE_ACK_EVERY, FIRMWARE_WINDOW_CHUNKS,
 };
+
+use common::by_hand::a_server_called;
 
 const BOARD: &str = "test-board";
 const CHUNK_BYTES: u16 = 1024;
@@ -224,10 +228,10 @@ impl Rig {
         Boot { child, stdout }
     }
 
-    /// Accept the endpoint's connection and run the handshake.
-    fn accept(&mut self) -> Session {
+    /// The endpoint's connection, before anything is said on it.
+    fn connection(&self) -> TcpStream {
         let deadline = Instant::now() + STEP;
-        let mut stream = loop {
+        let stream = loop {
             match self.listener.accept() {
                 Ok((stream, _)) => break stream,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -240,6 +244,12 @@ impl Rig {
         stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(STEP)).unwrap();
         stream.set_nodelay(true).unwrap();
+        stream
+    }
+
+    /// Accept the endpoint's connection and run the handshake.
+    fn accept(&mut self) -> Session {
+        let mut stream = self.connection();
         let ephemeral = Keypair::from_secret([0x60 + self.next_ephemeral; 32]);
         self.next_ephemeral += 1;
         let est = accept(&mut stream, &self.identity, ephemeral, |_, _| {
@@ -680,6 +690,24 @@ fn a_transfer_survives_the_session_dropping_and_a_cancel_abandons_it() {
     let (code, lines) = boot.finish();
     assert_eq!(code, 0, "{}", lines.join("\n"));
     assert!(has_line(&lines, "ota reboot"), "{}", lines.join("\n"));
+}
+
+#[test]
+fn a_server_is_refused_over_its_id_and_told_why_and_no_pin_is_kept() {
+    let rig = Rig::new("server-id");
+    let boot = rig.boot(&[]);
+    let answer = a_server_called(b"den\thall", &mut rig.connection());
+    boot.stop();
+    let Message::SessionRefused(refused) = answer else {
+        panic!("{:?}", answer);
+    };
+    assert_eq!(refused.reason, RefusalReason::HandshakeFailed);
+    assert!(
+        refused.detail.contains("an id is one line of text"),
+        "{}",
+        refused.detail
+    );
+    assert!(!rig.dir.join("server-pins").exists());
 }
 
 #[test]

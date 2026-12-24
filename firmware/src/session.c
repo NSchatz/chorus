@@ -663,11 +663,18 @@ static handshake_result_t handshake(session_state_t *state, int fd, receive_t *r
         &hs, frame.message.as.handshake_response.noise.data,
         frame.message.as.handshake_response.noise.len, id_payload, sizeof(id_payload), &id_len);
     consume(rx, (size_t)len);
-    if (status != CHORUS_NOISE_OK || id_len < 2 || (size_t)id_payload[0] != id_len - 1 ||
-        !chorus_v2_is_utf8(id_payload + 1, id_len - 1)) {
+    const char *problem;
+    if (status != CHORUS_NOISE_OK) {
+        problem = chorus_noise_status_name(status);
+    } else if (id_len < 2 || (size_t)id_payload[0] != id_len - 1) {
+        problem = "its length is wrong";
+    } else {
+        problem = chorus_v2_id_problem(id_payload + 1, id_len - 1);
+    }
+    if (problem != NULL) {
         char detail[128];
         snprintf(detail, sizeof(detail), "message 2 is not a server id sealed to this key (%s)",
-                 chorus_noise_status_name(status));
+                 problem);
         refuse(fd, CHORUS_V2_REFUSED_HANDSHAKE_FAILED, detail);
         publish_detail(state, "handshake-failed", detail);
         chorus_noise_handshake_clear(&hs);
@@ -1541,9 +1548,11 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
         out->end = CHORUS_SESSION_IDENTITY_UNUSABLE;
         return -1;
     }
-    if (!chorus_v2_is_utf8((const uint8_t *)state.endpoint_id, strlen(state.endpoint_id))) {
+    const char *problem =
+        chorus_v2_id_problem((const uint8_t *)state.endpoint_id, strlen(state.endpoint_id));
+    if (problem != NULL) {
         out->end = CHORUS_SESSION_IDENTITY_UNUSABLE;
-        snprintf(out->detail, sizeof(out->detail), "the endpoint id is not UTF-8");
+        snprintf(out->detail, sizeof(out->detail), "the endpoint id cannot be used: %s", problem);
         return -1;
     }
     if (load_identity(&state, out->detail, sizeof(out->detail)) != 0 ||
