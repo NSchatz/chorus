@@ -767,13 +767,43 @@ under an id pins that id's key (`adopted-endpoints`, the server's file) and,
 when the server runs a control plane, makes the speaker's record and logs
 `speaker listed id=<id> name="Speaker <tail>" named=0`. Every subscriber is
 sent the new state. A server that already holds pins when it starts (one
-upgraded from before goal 14) lists each of them, unnamed and in no room. Two
-kinds of id are adopted and play but are NOT listed, each logged `speaker not
-listed id=<id> reason=<name>`: one that is not a catalog identifier
-(`id-not-an-identifier`: no command could name it; the firmware's and the
-Linux client's ids are identifiers), and one past the bound of 64 records
-(`registry-full`; ASSUMED bound, there because any peer on the LAN can present
-a new id and the state message must not grow with each).
+upgraded from before goal 14) lists each of them, unnamed and in no room. An
+id that is not a catalog identifier is adopted and plays but is NOT listed,
+logged `speaker not listed id=<id> reason=id-not-an-identifier`: no command
+could name it (the firmware's and the Linux client's ids are identifiers).
+
+**The list holds 64 speakers, and new ones are taken at a pace.** Adoption asks
+nobody, and any peer on the LAN can present a new id, so both are bounded
+(`docs/decisions/0337-adoption-bound.md`; the numbers are ASSUMED). Up to 64
+new speakers are adopted at once, a whole house, and then one a minute. A
+speaker on the list is never refused, slowed or dropped for this while anybody
+uses it, and is let in while a new one's pin is being written.
+
+When the list is full, a new speaker takes the place of those nobody would
+miss: never named, in no room (assigned or attached by itself), with no input
+that a label, an autoplay rule, an alarm or a playing room names, and not
+connected. They go together, record and pin, logged `speakers dropped
+count=<n> reason=speaker-list-full`, and each is adopted again when it comes
+back. If there are none, the new speaker is refused until one is forgotten
+(`speaker_forget`, below).
+
+A new speaker that is not taken is told why in its `session_refused`, and
+nothing is pinned: it is taken when it asks again once the reason has passed.
+`GET /metrics` counts each (`chorus_adoptions_refused_total`), and the log says
+it at most once in ten minutes for each reason, with how many there were since:
+`client refused peer=<address> id=<id> reason=<name> detail="..."`.
+
+| `reason` | What happened | What to do |
+|---|---|---|
+| `speaker-list-full` | 64 speakers are on the list, and each has a name, a room or a connection | forget one that is gone: in the app under Speakers, or `chorusctl endpoints forget` |
+| `too-many-new-speakers` | 64 new ones came in a short time | nothing, for a house that was just set up. Otherwise something on the network keeps presenting new ids: `peer` is its address |
+| `adoption-not-persisted` | the pin file could not be written, for the reason in `detail` | usually, free some disk space |
+
+A server that runs no control plane (no `--control-listen`) has neither names
+nor rooms, so it drops nobody: with it stopped, take a line out of
+`adopted-endpoints`. A pin file that already held more than 64 is read whole
+and everyone on it stays known; those past 64 are not listed
+(`registry-full`).
 
 **A changed key is never adopted.** A session under an adopted id with
 another key is refused `key_changed` and the pin does not move (goal 5:

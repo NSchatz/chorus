@@ -75,6 +75,16 @@ pub enum SessionError {
         /// Its id.
         id: String,
     },
+    /// This side does not take the peer, whose id is new to it, now. It was
+    /// refused in these words, and nothing was pinned.
+    NotTaken {
+        /// Its id.
+        id: String,
+        /// The reason it was sent.
+        reason: RefusalReason,
+        /// The sentence it was sent.
+        why: String,
+    },
     /// The key exchange failed.
     Noise(NoiseError),
     /// The peer sent something the session does not allow here.
@@ -99,6 +109,9 @@ impl fmt::Display for SessionError {
             }
             SessionError::KeyChanged(change) => write!(f, "key changed: {}", change),
             SessionError::Removed { id } => write!(f, "{} was removed by the owner; refused", id),
+            SessionError::NotTaken { id, reason, why } => {
+                write!(f, "{} was not taken ({}): {}", id, reason.name(), why)
+            }
             SessionError::Noise(e) => write!(f, "the key exchange failed: {}", e),
             SessionError::Protocol(what) => write!(f, "protocol error: {}", what),
             SessionError::NoV2Answer(e) => write!(
@@ -222,6 +235,16 @@ pub fn refuse<W: Write>(w: &mut W, reason: RefusalReason, detail: &str) {
     );
 }
 
+/// Refuse a peer that is not taken now ([`Verdict::NotTaken`]).
+fn not_taken<W: Write>(w: &mut W, id: String, reason: RefusalReason, why: &str) -> SessionError {
+    refuse(w, reason, why);
+    SessionError::NotTaken {
+        id,
+        reason,
+        why: why.to_string(),
+    }
+}
+
 /// The server's side of the handshake.
 ///
 /// `check` is the adoption store's verdict on the endpoint's id and key; it
@@ -339,6 +362,7 @@ where
             );
             return Err(SessionError::Removed { id: peer_id });
         }
+        Verdict::NotTaken { reason, why } => return Err(not_taken(stream, peer_id, *reason, why)),
         Verdict::Adopted | Verdict::Known => {}
     }
     Ok(Established {
@@ -424,6 +448,9 @@ where
                 &format!("{} was removed by the owner", server_id),
             );
             return Err(SessionError::Removed { id: server_id });
+        }
+        Verdict::NotTaken { reason, why } => {
+            return Err(not_taken(stream, server_id, *reason, why))
         }
         Verdict::Adopted | Verdict::Known => {}
     }

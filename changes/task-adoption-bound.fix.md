@@ -1,0 +1,3 @@
+- The list of adopted speakers has a size, 64, and new ones are taken at a pace: a whole house at once, then one a minute. When the list is full, a new speaker takes the place of the ones that have no name and no room and are not connected; a speaker with a name or a room is never dropped.
+- A new speaker the server does not take is told why, and so are you: in the server's log and in its metrics.
+- A speaker the server knows connects without waiting for new ones.

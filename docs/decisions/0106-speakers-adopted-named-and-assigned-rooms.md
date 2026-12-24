@@ -93,7 +93,8 @@ outside the repository, so nothing is cited by URL.
     identifier is not listed. Both are adopted (pinned) and play; both are logged by name
     (`speaker not listed id=... reason=registry-full|id-not-an-identifier`). The bound exists
     because adoption is automatic and unauthenticated on the LAN (K92) and every subscriber
-    is sent the whole state.
+    is sent the whole state. (Since `0337-adoption-bound.md` the pins have the same bound: an id
+    past it is not adopted.)
 12. **State-file format 5**: one `[speaker <id>]` section per record with `name`, `named` and
     `room` (empty for none), every one required. Formats 1 to 4 load unchanged with no
     record. The three-test pattern of goals 12 and 13 is in `speakers_v2.rs`.

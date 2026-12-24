@@ -1598,6 +1598,10 @@ impl ControlState {
         if let Some(link) = self.soloist.get() {
             text.push_str(&link.metrics());
         }
+        // The new speakers this server did not take (`crate::newcomers`).
+        if let Some(adoptions) = self.adoptions.get() {
+            text.push_str(&adoptions.metrics());
+        }
         text
     }
 }

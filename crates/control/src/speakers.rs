@@ -47,8 +47,10 @@ use crate::rooms::Link;
 /// (`crate::rooms::MAX_DEFINITIONS`), and far above a house's speaker count.
 /// It exists because adoption is automatic: any peer on the LAN can present a
 /// new id, and the state message every subscriber is sent must not grow with
-/// each one. An id adopted past the bound still has its pin and still plays;
-/// it is not listed until a record is forgotten.
+/// each one. The server adopts no more ids than this either
+/// (docs/decisions/0337-adoption-bound.md), so what it adopted is listed; only
+/// a store that held more pins before that has some that are not, until
+/// records are forgotten.
 pub const MAX_SPEAKERS: usize = 64;
 
 /// What is known about a speaker right now. Never persisted.
