@@ -13,7 +13,7 @@ than inside it.
 Both run the deployable shape (R14, decided 2026-09-29 by the owner, K24, K34):
 host networking, so multicast DNS can work at all and endpoints reach the audio
 port with no NAT hop; the control plane on port 4020; the zone state persisted
-at `/var/lib/chorus`; `rtprio` 20, `memlock` 64 MiB and one CPU.
+at `/var/lib/chorus`; `rtprio` 20, `memlock` 384 MiB and one CPU.
 
 - `run-server.sh` passes `--advertise`, which `CHORUS_ADVERTISE=0` turns off on
   a host where another responder holds UDP 5353 (audit L-3).
@@ -135,6 +135,22 @@ is the page; `docs/decisions/0131-the-chorus-soloist-image.md` is the record. In
 - Reports all of it, and compares the report against `/proc/self/task` so that
   a thread running real-time without being reported is a hard failure rather
   than a surprise.
+
+## How much locked memory to grant
+
+`ulimits: memlock: 402653184` in a compose file, or `--ulimit memlock=402653184`
+on a run command: 384 MiB. **A compose file of your own needs it too.** With too
+little the server does not start: its log ends in `failed to spawn thread` and
+`Resource temporarily unavailable`, and Docker starts it again, for ever.
+
+The server locks everything it maps, and that is mostly its threads' stacks, 2 MiB
+each. It makes every thread at its start, two for each speaker it has a place for
+(`--max-clients`), so a small house needs about 50 MiB, each further speaker 4 MiB,
+and the largest setup the documentation sizes (8 rooms, 16 Spotify receivers, phone
+apps, 32 speakers) about 270 MiB. The grant is a ceiling: what the server does not
+map is not taken. `docs/proposals/P11-concurrent-streams.md` chose the number, and
+`make image` holds the compose files to it: it starts the server in those shapes and
+fails when less than a quarter of the grant would be left.
 
 ## What it does when the host grants nothing
 

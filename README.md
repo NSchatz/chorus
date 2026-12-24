@@ -615,7 +615,7 @@ on a real device.
   runs it with:
   - host networking, for multicast DNS and latency;
   - an rtprio ceiling of 20, with a CPU-time bound on every real-time thread;
-  - 64 MiB of locked memory;
+  - up to 384 MiB of locked memory;
   - every capability dropped;
   - a health check on the control plane.
 

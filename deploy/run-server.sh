@@ -27,7 +27,8 @@
 #       kernel thread.
 #
 #   --ulimit memlock=<bytes>
-#       How much memory the server may lock. `capabilities(7)` names the
+#       How much memory the server may lock (deploy/README.md, "How much
+#       locked memory to grant"). `capabilities(7)` names the
 #       alternative, CAP_IPC_LOCK; a limit is the smaller hammer and is what
 #       this uses.
 #
@@ -55,8 +56,11 @@ STATE_VOLUME="${CHORUS_STATE_VOLUME:-chorus-state}"
 # thread and far below anything the kernel runs.
 RTPRIO="${CHORUS_RTPRIO:-20}"
 
-# 64 MiB, which is what the server asks to lock by default.
-MEMLOCK="${CHORUS_MEMLOCK:-67108864}"
+# 384 MiB. The server locks everything it maps, the 2 MiB stack of each of its
+# threads too; this holds 32 speakers with Spotify and phone apps (P11), and is
+# a ceiling, not memory taken. The server is told the same number, so that it
+# refuses a smaller grant by name.
+MEMLOCK="${CHORUS_MEMLOCK:-402653184}"
 
 # The per-thread CPU-time bound, in microseconds, applied by the server itself.
 RTTIME_US="${CHORUS_RTTIME_US:-200000}"
