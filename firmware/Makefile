@@ -380,11 +380,14 @@ sync-scenarios: $(BUILD)/test_sync
 # red on a smuggled option, writer or ROM call needs nothing, so it runs here.
 # Since goal 14 the scan allows ESP-IDF's OTA calls in ONE unit
 # (firmware/main/esp_ota.c) and nowhere else, and the guard also asserts the
-# bootloader's rollback on and anti-rollback off.
+# bootloader's rollback on and anti-rollback off. The other check on a built
+# image, whether it leaves a speaker the internal RAM to play, shows here too
+# that it goes red (tools/firmware-ram-check.sh).
 safety-scans: $(BUILD)/chorus-endpoint-scan $(BUILD)/test_scan
 	$(BUILD)/chorus-endpoint-scan $(REPO_ROOT)
 	$(BUILD)/test_scan
 	bash $(REPO_ROOT)/tools/firmware-image-guard.sh --self-test
+	bash $(REPO_ROOT)/tools/firmware-ram-check.sh --self-test
 
 amplifier: $(BUILD)/test_amp
 	$(BUILD)/test_amp

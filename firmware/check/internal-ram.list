@@ -1,0 +1,52 @@
+# What a running speaker needs of the ESP32-S3's internal RAM, line by line.
+# tools/firmware-ram-check.sh adds it up for every image that is built and
+# refuses one that would run short. The sum per board profile, and why each
+# large object is where it is: docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md
+#
+# object | boards | symbol | bytes | what
+#     An object the image itself must hold, static and in internal RAM, so that
+#     the linker counts it. One the image does not hold is refused, and counted
+#     as memory the heap has to find instead.
+# always | boards | bytes | what :: where the number comes from
+# start  | ...    while app_main brings the speaker up, and given back after
+# run    | ...    only once a session runs, after app_main has returned
+#     Memory taken from the heap. The check takes the larger of "always + start"
+#     and "always + run".
+#
+# boards: every, or what the build's board profile says: wired, wireless or
+# emulated (link_transport), plays and amplifier (board_audio_output), knobs
+# (pin_knob_*). bytes: numbers and the build's own CONFIG_ values, with + and *.
+# A task counts its stack and 100 bytes for its control block (StaticTask_t,
+# from the compiled object). Paths are ESP-IDF v6.1's, read 2026-12-24.
+# ASSUMED means nobody has measured it.
+
+object | every     | session_stack  | 32768 | the session task's stack (app_main.c): libopus alone takes 22 KB of it
+object | every     | playout_ring   | 57600 | the jitter buffer, 200 ms (esp_playout.c)
+object | every     | playout_chunks | 656   | the jitter buffer's index (esp_playout.c)
+object | every     | sound_chain    | 75024 | the sound chain, two-way crossover included (esp_playout.c)
+object | every     | writer_stack   | 4096  | the audio writer's stack (esp_playout.c)
+object | every     | fault_stack    | 4096  | the amplifier watch's stack (app_main.c)
+object | knobs     | knob_stack     | 3072  | the subwoofer knobs' stack (esp_knobs.c)
+
+always | every     | 2*CONFIG_FREERTOS_IDLE_TASK_STACKSIZE+2*CONFIG_ESP_IPC_TASK_STACK_SIZE+CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH+500 | FreeRTOS's two idle, two IPC and one timer task :: components/freertos/port_common.c:28 and :72, components/esp_system/esp_ipc.c:114
+always | every     | CONFIG_ESP_TIMER_TASK_STACK_SIZE+612 | esp_timer's task :: components/esp_system/include/esp_task.h:47 adds 512 to the option
+always | every     | CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE+612 | the event loop's task :: esp_task.h:52
+always | every     | CONFIG_LWIP_TCPIP_TASK_STACK_SIZE+612 | lwIP's task :: esp_task.h:55
+always | every     | 16484 | the console's task :: CONSOLE_STACK_BYTES, firmware/main/console_esp.c
+always | every     | 8000 | the heap's own tables, and small objects that ask for internal RAM by name :: the emulated board's boot used 6978 bytes beyond the tasks and buffers named here (63438 of 56460; nightly run 51093423128, 2026-12-22, v0.3.0); the session's own come later and are ASSUMED to take the rest
+always | every     | 2*CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL | plain mallocs, which up to that option's size come from internal RAM first: store, network interface, sockets, console :: ASSUMED to add up to two of the largest there can be
+always | every     | 4196 | the watch over an update's first boot, there only on that boot :: TRIAL_BACKSTOP_STACK_BYTES, firmware/main/esp_ota.c
+start  | every     | CONFIG_ESP_MAIN_TASK_STACK_SIZE+612 | app_main's own task :: esp_task.h:57; deleted when app_main returns
+
+run    | every     | 2*CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL+152 | a FLAC stream's decoder, whose blocks are plain mallocs too (a server sends none yet) :: the most any block length from 16 to 4608 takes in pieces of 4 KiB or less: 8344, counted on the host with malloc wrapped, 2026-12-24; an Opus stream's takes 64
+run    | wired     | CONFIG_LWIP_TCP_WND_DEFAULT+CONFIG_LWIP_TCP_SND_BUF_DEFAULT+1500 | the session's connection: a full receive window and a full send buffer :: components/lwip/Kconfig; 1500 for the headers and the discovery sockets is ASSUMED
+always | wired     | 4096+100+1522+2000 | the W5500's task, its DMA buffer, and the SPI bus and device :: espressif/w5500's wiznet_mac_common.c:985 and :993; 2000 for the SPI driver's objects is ASSUMED
+run    | emulated  | CONFIG_LWIP_TCP_WND_DEFAULT+CONFIG_LWIP_TCP_SND_BUF_DEFAULT+1500 | the session's connection, as on a wired board :: the same
+always | emulated  | 4096+100+5*1600 | the emulator's Ethernet: its task and five DMA buffers :: components/esp_eth/src/openeth/esp_eth_mac_openeth.c:372, :382 and :418
+always | plays     | 6*240*6+1000 | the I2S DMA buffers, i2s_dma_desc_num of i2s_dma_frame_num frames of 6 bytes, and the channel's objects :: components/esp_driver_i2s/i2s_common.c:705-719; 1000 is ASSUMED
+always | amplifier | 1500 | the I2C driver, to the amplifier :: components/esp_driver_i2c/i2c_master.c:1061 and on; ASSUMED
+
+always | wireless  | CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM*1640+CONFIG_ESP_WIFI_RX_MGMT_BUF_NUM_DEF*500+6756 | the Wi-Fi driver's receive, transmit and management buffers, and its task :: components/esp_wifi/Kconfig (1.6 KB, 1.6 KB and 500 bytes each); the task's 6656 bytes of stack are read from the pinned library (config_get_wifi_task_stack_size)
+always | wireless  | 10000 | what else the Wi-Fi driver asks to be internal; its frames and state are not (sdkconfig.compact-s3-wifi) :: 5372 read from the pinned library (wdev_mac_sleep_init 3280, wifi_nvs_load 1024, wdev_funcs_init 784, net80211_funcs_init 216, pm_funcs_init 68); the rest ASSUMED, and no radio has run this image
+start  | wireless  | 8000 | setting up a new Wi-Fi speaker: its access point, the HTTP server and the provisioning manager :: the server's task is 4196 of it (components/esp_http_server/include/esp_http_server.h:58); the rest ASSUMED
+run    | wireless  | 1500 | the session's sockets; its frames are in external RAM :: ASSUMED
