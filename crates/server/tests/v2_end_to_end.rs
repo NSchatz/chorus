@@ -679,8 +679,15 @@ fn a_server_started_with_no_identity_is_refused_by_name() {
 
 #[test]
 fn a_slow_handshake_holds_a_slot_not_the_acceptor() {
-    // One silent peer that never sends handshake_init, then a real session:
-    // the second is served while the first is still being waited on.
+    // Two silent peers that never send handshake_init, then a real session:
+    // it is served while both are still being waited on. A server that waited
+    // for each in its acceptor would come to the session after two of its
+    // timeouts, and the client gives up on an answer before that, so the
+    // session would not open: the test needs no time limit of its own.
+    assert!(
+        chorus_client_linux::session::HANDSHAKE_TIMEOUT
+            < chorus_server::session::HANDSHAKE_TIMEOUT * 2
+    );
     let mut server = RunningServer::start_without_control(
         &["--ephemeral-identity"],
         &[
@@ -689,20 +696,14 @@ fn a_slow_handshake_holds_a_slot_not_the_acceptor() {
             "--tone-ms",
             "200",
             "--max-clients",
-            "2",
-            // Keep serving after the stream, so the silent peer's handshake
-            // timeout is still ahead when the stream ends.
+            "3",
+            // Keep serving after the stream, so the silent peers' handshake
+            // timeouts are still ahead when the stream ends.
             "--serve-forever",
         ],
     );
-    let silent = TcpStream::connect(&server.audio).unwrap();
-    let started = Instant::now();
+    let silent = [(); 2].map(|()| TcpStream::connect(&server.audio).unwrap());
     let mut client = common::v2_client(&server.audio, Duration::from_secs(5));
-    assert!(
-        started.elapsed() < Duration::from_millis(1_500),
-        "the session waited on the silent peer's handshake: {:?}",
-        started.elapsed()
-    );
     assert!(common::drain(&mut client) > 0);
     server.wait_for("reason=handshake-timeout");
     drop(silent);
