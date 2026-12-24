@@ -296,6 +296,8 @@ persisted with the server's state.
 | The endpoint's id is | and its key is | the server |
 |---|---|---|
 | new | any | **adopts it**: pins the key to the id, logs `endpoint adopted id=<id> key=<fingerprint>`, and proceeds |
+| new, and its list of adopted endpoints is full, or it has just adopted many | any | refuses with `server_full` and a sentence that says what to do; nothing is pinned, and the endpoint may ask again (`docs/control-plane.md`, "Speakers: adoption, names and rooms") |
+| new, and the pin cannot be written | any | refuses with `handshake_failed`; nothing is pinned, and the endpoint may ask again |
 | pinned | the pinned key | proceeds |
 | pinned | another key | **refuses**: sends `session_refused` `key_changed` naming the id and both fingerprints, records the change where people look (the server's log line `endpoint key changed id=<id> pinned=<fp> offered=<fp>; refused`, and its store of refused key changes), keeps the old pin, and closes |
 | removed by the owner | any | refuses with `not_adopted` |
@@ -326,9 +328,9 @@ refusal to its bytes.
 |---|---|---|
 | 1 | `protocol_version` | the peer spoke v1, or offered a version other than 2 |
 | 2 | `key_changed` | the peer's key is not the one pinned to its id |
-| 3 | `handshake_failed` | a malformed or undecryptable handshake message, or the wrong message |
+| 3 | `handshake_failed` | a malformed or undecryptable handshake message, the wrong message, or a new peer's pin that could not be saved |
 | 4 | `unsupported_suite` | the peer asked for a suite this side does not offer |
-| 5 | `server_full` | no free slot for another endpoint |
+| 5 | `server_full` | no free slot for another endpoint: the server's list of adopted endpoints is full, or it has just adopted many new ones. Never sent to an endpoint it has adopted |
 | 6 | `not_adopted` | the owner removed this endpoint |
 
 `session_refused` travels in the clear during the handshake, so it is

@@ -51,6 +51,7 @@ value 1.
 | `chorus_speaker_telemetry_age_seconds` | gauge | seconds since the latest report arrived, on the server's monotonic clock | the store |
 | `chorus_server_build_info{version}` | gauge, 1 | the chorus-server build that answered | the build |
 | `chorus_speakers` | gauge | adopted speakers, connected or not | the room model |
+| `chorus_adoptions_refused_total{reason}` | counter | new speakers the server did not adopt since it started: `speaker-list-full`, `too-many-new-speakers` or `adoption-not-persisted` (`docs/control-plane.md`, "Speakers: adoption, names and rooms", says what to do about each). Every reason is there from the start, at 0 | the adoption store |
 
 On a server started with `--soloist-receivers` (goal 17, `docs/soloist.md`), and on no other:
 

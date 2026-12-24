@@ -11,6 +11,9 @@
 //! handshake under an endpoint id pins that endpoint's key; a later one under
 //! the same id with another key is refused with `session_refused`
 //! `key_changed` and surfaced by name, and the pin file is left as it was.
+//! How many endpoints are adopted, and how fast, is bounded
+//! ([`crate::newcomers`]); one that is adopted already is never held up by
+//! that, nor by the file being written for another.
 //!
 //! # Where the handshake runs
 //!
@@ -20,6 +23,7 @@
 //! reader hands it and sends nothing on the connection before then, so no
 //! audio frame ever leaves this server outside a `secure_record`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -27,10 +31,11 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use chorus_audio::StreamFormat as PcmFormat;
+use chorus_control::catalog::Command;
 use chorus_protocol::v2::adoption::{PinStore, Verdict};
 use chorus_protocol::v2::negotiate::{default_preference, negotiate, Refusal, Source};
 use chorus_protocol::v2::noise::{fingerprint, Keypair};
@@ -41,11 +46,13 @@ use chorus_protocol::v2::{
     roles, Capabilities, ChannelPosition, Codec, Hello, Link, Message, MicGate, OutputDelay,
     StreamFormat, PROTOCOL_VERSION,
 };
+use chorus_schedule_runtime::Effect;
 
 use crate::control::ControlState;
 use crate::controller::ControllerAction;
 use crate::firmware::Firmware;
 use crate::linein::LineIns;
+use crate::newcomers::{NotTaken, Pace, Refusals, MAX_ADOPTED, ONE_PER};
 use crate::router::{Router, SessionStart};
 use crate::stream::Fanout;
 use crate::tvrelay::TvRelay;
@@ -145,20 +152,71 @@ pub enum IdentitySource {
     Ephemeral,
 }
 
-/// The endpoints this server has adopted, and the file they persist to.
+/// Writes the store's text where it is kept, or says why it could not.
+type Keep = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// The pins, and when the peer under each was last let in.
 #[derive(Debug)]
+struct Held {
+    pins: PinStore,
+    seen: BTreeMap<String, Instant>,
+}
+
+impl Held {
+    /// Whether `id` was let in less than [`ONE_PER`] before `now`: a session
+    /// of it may be starting, which nothing else shows yet.
+    fn just_seen(&self, id: &str, now: Instant) -> bool {
+        self.seen
+            .get(id)
+            .is_some_and(|at| now.saturating_duration_since(*at) < ONE_PER)
+    }
+}
+
+/// The endpoints this server has adopted, and the file they persist to.
+///
+/// Two locks. Whoever changes the list holds `changing` until its write is
+/// over; `held` is taken for a look or an insert in memory and never kept
+/// across a write. So an endpoint on the list is answered while another's pin
+/// is still being written. `changing` is taken before `held`, and the room
+/// model's lock before either.
 pub struct Adoptions {
-    store: Mutex<PinStore>,
-    path: Option<PathBuf>,
+    held: Mutex<Held>,
+    changing: Mutex<Pace>,
+    refusals: Mutex<Refusals>,
+    keep: Keep,
+}
+
+impl fmt::Debug for Adoptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Adoptions")
+            .field("held", &self.held)
+            .finish_non_exhaustive()
+    }
+}
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    match m.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 impl Adoptions {
+    fn kept_by(pins: PinStore, keep: Keep) -> Adoptions {
+        Adoptions {
+            held: Mutex::new(Held {
+                pins,
+                seen: BTreeMap::new(),
+            }),
+            changing: Mutex::new(Pace::default()),
+            refusals: Mutex::new(Refusals::default()),
+            keep,
+        }
+    }
+
     /// An empty store kept in memory only.
     pub fn in_memory() -> Adoptions {
-        Adoptions {
-            store: Mutex::new(PinStore::new()),
-            path: None,
-        }
+        Adoptions::kept_by(PinStore::new(), Box::new(|_| Ok(())))
     }
 
     /// Load the store at `path`, or start an empty one if there is no file.
@@ -170,49 +228,135 @@ impl Adoptions {
             Err(e) if e.kind() == io::ErrorKind::NotFound => PinStore::new(),
             Err(e) => return Err(format!("{}: {}", path.display(), e)),
         };
-        Ok(Adoptions {
-            store: Mutex::new(store),
-            path: Some(path.to_path_buf()),
-        })
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, PinStore> {
-        match self.store.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        let path = path.to_path_buf();
+        Ok(Adoptions::kept_by(
+            store,
+            Box::new(move |text| {
+                write_atomically(&path, text).map_err(|e| format!("{}: {}", path.display(), e))
+            }),
+        ))
     }
 
     /// The store's verdict on a handshake, pinning a new id and persisting
-    /// the pin before the session goes on.
-    pub fn check(&self, id: &str, key: &[u8; 32]) -> Result<Verdict, String> {
-        let mut store = self.lock();
-        let verdict = store.check(id, key);
-        if verdict == Verdict::Adopted {
-            if let Some(path) = &self.path {
-                if let Err(e) = write_atomically(path, &store.to_text()) {
-                    // A pin that could not be kept is not an adoption: the
-                    // next start would adopt whatever key came first.
-                    store.forget(id);
-                    return Err(format!(
-                        "the adoption of {} could not be written to {}: {}",
-                        id,
-                        path.display(),
-                        e
-                    ));
-                }
+    /// the pin before the session goes on. An id on the list is answered from
+    /// memory, whatever becomes of the new ones; a new one is taken only when
+    /// its time has come and there is a place for it.
+    pub fn check(&self, id: &str, key: &[u8; 32]) -> Result<Verdict, NotTaken> {
+        self.check_at(id, key, Instant::now())
+    }
+
+    fn check_at(&self, id: &str, key: &[u8; 32], now: Instant) -> Result<Verdict, NotTaken> {
+        if let Some(verdict) = self.check_held(id, key, now) {
+            return Ok(verdict);
+        }
+        let mut pace = locked(&self.changing);
+        // Another session of the same id may have been taken meanwhile.
+        if let Some(verdict) = self.check_held(id, key, now) {
+            return Ok(verdict);
+        }
+        // The pace before the place: a full list is not looked through for a
+        // place (`SessionContext::adopt`) more often than one may be taken.
+        if !pace.allows(now) {
+            return Err(NotTaken::TooMany);
+        }
+        let mut next = {
+            let held = locked(&self.held);
+            if held.pins.count() >= MAX_ADOPTED {
+                return Err(NotTaken::ListFull);
             }
+            held.pins.clone()
+        };
+        let verdict = next.check(id, key);
+        if verdict == Verdict::Adopted {
+            // A pin that could not be kept is not an adoption: the next
+            // start would adopt whatever key came first.
+            (self.keep)(&next.to_text()).map_err(|e| {
+                NotTaken::NotSaved(format!(
+                    "the adoption of {} could not be written to {}",
+                    id, e
+                ))
+            })?;
+            let mut held = locked(&self.held);
+            held.pins.check(id, key);
+            held.seen.insert(id.to_string(), now);
+            pace.took(now);
         }
         Ok(verdict)
     }
 
+    /// The verdict on an id that is on the list, `None` for a new one.
+    fn check_held(&self, id: &str, key: &[u8; 32], now: Instant) -> Option<Verdict> {
+        let mut held = locked(&self.held);
+        if !held.pins.holds(id) {
+            return None;
+        }
+        let verdict = held.pins.check(id, key);
+        if verdict.admits() {
+            held.seen.insert(id.to_string(), now);
+        }
+        Some(verdict)
+    }
+
+    /// Forget every id that `unclaimed` says nobody would miss, but for one
+    /// that was let in less than a minute ago. Returns the ids that went.
+    fn make_room(
+        &self,
+        now: Instant,
+        unclaimed: impl Fn(&str) -> bool,
+    ) -> Result<Vec<String>, String> {
+        self.take_out(|held, id| !held.just_seen(id, now) && unclaimed(id))
+    }
+
+    /// Take every id that `goes` picks off the list, in one write, or none
+    /// when that fails. Each is off the list from the moment it is picked, so
+    /// that a session starting under it meanwhile waits for the outcome
+    /// instead of being let in under a pin that is going. Returns the ids
+    /// that went.
+    fn take_out(&self, goes: impl Fn(&Held, &str) -> bool) -> Result<Vec<String>, String> {
+        let _changing = locked(&self.changing);
+        let mut held = locked(&self.held);
+        let mut gone = held.pins.ids();
+        gone.retain(|id| goes(&held, id));
+        if gone.is_empty() {
+            return Ok(gone);
+        }
+        let before = held.pins.clone();
+        for id in &gone {
+            held.pins.forget(id);
+        }
+        let text = held.pins.to_text();
+        drop(held);
+        let kept = (self.keep)(&text);
+        let mut held = locked(&self.held);
+        match kept {
+            Ok(()) => {
+                held.seen.retain(|id, _| !gone.contains(id));
+                Ok(gone)
+            }
+            Err(e) => {
+                held.pins = before;
+                Err(e)
+            }
+        }
+    }
+
+    /// Count a new endpoint that was not taken. The line to log, once a burst.
+    fn refused(&self, why: &NotTaken, peer: SocketAddr, id: &str, now: Instant) -> Option<String> {
+        locked(&self.refusals).count(why, peer, id, now)
+    }
+
+    /// The Prometheus text of the new endpoints not taken (`GET /metrics`).
+    pub fn metrics(&self) -> String {
+        locked(&self.refusals).metrics()
+    }
+
     /// Every id with a pinned key, in order, with the key's fingerprint.
     pub fn pins(&self) -> Vec<(String, String)> {
-        let store = self.lock();
-        store
+        let held = locked(&self.held);
+        held.pins
             .ids()
             .into_iter()
-            .filter_map(|id| store.pinned(&id).map(|key| (id, fingerprint(&key))))
+            .filter_map(|id| held.pins.pinned(&id).map(|key| (id, fingerprint(&key))))
             .collect()
     }
 
@@ -222,27 +366,14 @@ impl Adoptions {
     /// back, so a pin the disk still holds is never reported forgotten.
     /// `Ok(false)` where there was no pin.
     pub fn forget(&self, id: &str) -> Result<bool, String> {
-        let mut store = self.lock();
-        let before = store.clone();
-        if !store.forget(id) {
-            return Ok(false);
-        }
-        if let Some(path) = &self.path {
-            if let Err(e) = write_atomically(path, &store.to_text()) {
-                *store = before;
-                return Err(format!(
-                    "its pin could not be removed from {}: {}",
-                    path.display(),
-                    e
-                ));
-            }
-        }
-        Ok(true)
+        self.take_out(|_, pinned| pinned == id)
+            .map(|gone| !gone.is_empty())
+            .map_err(|e| format!("its pin could not be removed from {}", e))
     }
 
-    /// Every key change refused since this store was loaded.
+    /// The latest key change refused under each id since this store was loaded.
     pub fn key_changes(&self) -> Vec<chorus_protocol::v2::adoption::KeyChange> {
-        self.lock().key_changes().to_vec()
+        locked(&self.held).pins.key_changes().to_vec()
     }
 }
 
@@ -493,6 +624,53 @@ impl SessionContext {
         }
     }
 
+    /// The verdict on a handshake at `now`. When the list is full, the
+    /// speakers nobody would miss (`Zones::speaker_unclaimed`, and no session)
+    /// go first, their records with their pins, and only if that makes no
+    /// place is a new one refused. A server with no control plane has nobody
+    /// to say which those are, and drops none.
+    fn adopt(&self, id: &str, key: &[u8; 32], now: Instant) -> Result<Verdict, NotTaken> {
+        let verdict = self.adoptions.check_at(id, key, now);
+        let (Err(NotTaken::ListFull), Some(control)) = (&verdict, &self.control) else {
+            return verdict;
+        };
+        let sessions = self.router.sessions();
+        let mut dropped = Ok(Vec::new());
+        control.runtime(|zones| {
+            dropped = self.adoptions.make_room(now, |id| {
+                zones.speaker_unclaimed(id) && !sessions.iter().any(|s| s.endpoint == id)
+            });
+            let gone = dropped.as_deref().unwrap_or_default();
+            for speaker in gone {
+                // Refused for a pin the room model never listed, which has
+                // no record to go with it.
+                let _ = zones.apply(&Command::SpeakerForget {
+                    speaker: speaker.clone(),
+                });
+            }
+            if gone.is_empty() {
+                Vec::new()
+            } else {
+                vec![Effect::Persist]
+            }
+        });
+        match dropped {
+            Ok(ids) if ids.is_empty() => verdict,
+            Ok(ids) => {
+                self.say(&format!(
+                    "speakers dropped count={} reason=speaker-list-full detail=\"each was unnamed, \
+                     in no room and not connected; one that comes back is adopted again\"",
+                    ids.len()
+                ));
+                self.adoptions.check_at(id, key, now)
+            }
+            Err(e) => Err(NotTaken::NotSaved(format!(
+                "no place could be made on the full list of speakers: {}",
+                e
+            ))),
+        }
+    }
+
     /// Where a session that just came up starts, and what its greeting tells
     /// it: from the room model when this server runs a control plane, else
     /// the one stream and nothing more (there is no room to have a volume).
@@ -599,6 +777,7 @@ fn refusal_reason(e: &SessionError) -> &'static str {
         SessionError::Refused { .. } => "refused-by-peer",
         SessionError::KeyChanged(_) => "key-changed",
         SessionError::Removed { .. } => "removed",
+        SessionError::NotTaken { .. } => "not-taken",
         SessionError::Noise(_) => "handshake-failed",
         SessionError::Protocol(_) => "handshake-failed",
         SessionError::NoV2Answer(_) => "no-answer",
@@ -636,22 +815,22 @@ pub fn establish<'a>(
     let mut adoption_failure = None;
     let mut stream = source;
     let established = accept(&mut stream, &ctx.identity, ephemeral, |id, key| {
-        match ctx.adoptions.check(id, key) {
+        match ctx.adopt(id, key, Instant::now()) {
             Ok(v) => v,
-            Err(e) => {
-                adoption_failure = Some(e);
-                Verdict::Removed
+            Err(why) => {
+                let verdict = why.verdict();
+                adoption_failure = Some((id.to_string(), why));
+                verdict
             }
         }
     });
     let established = match established {
         Ok(e) => e,
         Err(e) => {
-            if let Some(failure) = adoption_failure {
-                ctx.say(&format!(
-                    "client refused peer={} reason=adoption-not-persisted detail=\"{}\"",
-                    peer, failure
-                ));
+            if let Some((id, why)) = adoption_failure {
+                if let Some(line) = ctx.adoptions.refused(&why, peer, &id, Instant::now()) {
+                    ctx.say(&line);
+                }
             } else if let SessionError::KeyChanged(change) = &e {
                 ctx.say(&format!(
                     "endpoint key changed id={} pinned={} offered={}; refused",
@@ -1009,6 +1188,8 @@ pub fn load_identity(source: &IdentitySource, id: &str) -> Result<(Identity, Ado
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1053,6 +1234,281 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), written);
         assert_eq!(b.key_changes().len(), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A store that keeps every text it is asked to write.
+    fn kept_in_a_list(pins: PinStore) -> (Adoptions, Arc<Mutex<Vec<String>>>) {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let list = Arc::clone(&written);
+        let keep = move |text: &str| {
+            locked(&list).push(text.to_string());
+            Ok(())
+        };
+        (Adoptions::kept_by(pins, Box::new(keep)), written)
+    }
+
+    /// Thousands of new ids, at once and then for an hour: the list takes
+    /// what it holds, is written once for each it took and stays small, and a
+    /// speaker that was on it is let in all along.
+    #[test]
+    fn thousands_of_new_ids_fill_the_list_and_cost_no_more_than_that() {
+        let (adoptions, written) = kept_in_a_list(PinStore::new());
+        let start = Instant::now();
+        assert_eq!(
+            adoptions.check_at("den", &[1; 32], start),
+            Ok(Verdict::Adopted)
+        );
+        for n in 0..5_000 {
+            let new = adoptions.check_at(&format!("new-{n}"), &[2; 32], start);
+            if n < MAX_ADOPTED - 1 {
+                assert_eq!(new, Ok(Verdict::Adopted), "{n}");
+            } else {
+                assert_eq!(new, Err(NotTaken::TooMany), "{n}");
+            }
+            assert_eq!(
+                adoptions.check_at("den", &[1; 32], start),
+                Ok(Verdict::Known)
+            );
+        }
+        for minute in 1..=60 {
+            for n in 0..100 {
+                let now = start + ONE_PER * minute;
+                assert_eq!(
+                    adoptions.check_at(&format!("later-{minute}-{n}"), &[2; 32], now),
+                    Err(NotTaken::ListFull)
+                );
+            }
+        }
+        assert_eq!(adoptions.pins().len(), MAX_ADOPTED);
+        let written = locked(&written);
+        assert_eq!(written.len(), MAX_ADOPTED, "one write for each it took");
+        let last = written.last().unwrap();
+        assert_eq!(
+            last.lines().count(),
+            MAX_ADOPTED + 1,
+            "a line each, a header"
+        );
+        assert!(last.contains(" den\n") && last.len() < 8 * 1024, "{last}");
+    }
+
+    /// A list of more than its bound, from before there was one, is read
+    /// whole: everyone on it is known, and nobody new is taken.
+    #[test]
+    fn a_list_longer_than_its_bound_keeps_everyone_on_it() {
+        let mut pins = PinStore::new();
+        for n in 0..MAX_ADOPTED * 2 {
+            pins.check(&format!("s-{n}"), &[1; 32]);
+        }
+        let (adoptions, written) = kept_in_a_list(pins);
+        let now = Instant::now();
+        for n in 0..MAX_ADOPTED * 2 {
+            let known = adoptions.check_at(&format!("s-{n}"), &[1; 32], now);
+            assert_eq!(known, Ok(Verdict::Known));
+        }
+        assert_eq!(
+            adoptions.check_at("new", &[2; 32], now),
+            Err(NotTaken::ListFull)
+        );
+        assert!(locked(&written).is_empty());
+    }
+
+    /// The write for a new speaker is held up half way; one that is on the
+    /// list is answered meanwhile. (The 30 s are how long a store that waits
+    /// takes to fail here; one that does not wait answers at once.)
+    #[test]
+    fn a_known_speaker_is_let_in_while_a_new_one_is_being_written() {
+        let mut pins = PinStore::new();
+        pins.check("den", &[1; 32]);
+        let (at_the_write, writing) = mpsc::channel();
+        let (finish, finished) = mpsc::channel::<()>();
+        let finished = Mutex::new(finished);
+        let adoptions = Arc::new(Adoptions::kept_by(
+            pins,
+            Box::new(move |_| {
+                at_the_write.send(()).unwrap();
+                let _ = locked(&finished).recv();
+                Ok(())
+            }),
+        ));
+        let now = Instant::now();
+        let ask = |id: &'static str, key: [u8; 32]| {
+            let adoptions = Arc::clone(&adoptions);
+            let (answer, answered) = mpsc::channel();
+            std::thread::spawn(move || answer.send(adoptions.check_at(id, &key, now)));
+            answered
+        };
+        let new = ask("hall", [2; 32]);
+        writing.recv().unwrap();
+        let known = ask("den", [1; 32]).recv_timeout(Duration::from_secs(30));
+        let waits = new.try_recv();
+        finish.send(()).unwrap();
+        assert_eq!(known, Ok(Ok(Verdict::Known)));
+        assert_eq!(waits, Err(mpsc::TryRecvError::Empty));
+        assert_eq!(new.recv().unwrap(), Ok(Verdict::Adopted));
+    }
+
+    /// A full disk: a new speaker is not taken, for as long as it lasts and
+    /// by that name, whoever is on the list gets in, and once there is room
+    /// the new one is taken at once.
+    #[test]
+    fn a_pin_that_cannot_be_written_takes_nobody_and_uses_up_no_turn() {
+        let full = Arc::new(AtomicBool::new(false));
+        let disk = Arc::clone(&full);
+        let adoptions = Adoptions::kept_by(
+            PinStore::new(),
+            Box::new(move |_| {
+                if disk.load(Ordering::SeqCst) {
+                    return Err("/x/adopted-endpoints: no space left".to_string());
+                }
+                Ok(())
+            }),
+        );
+        let now = Instant::now();
+        assert_eq!(
+            adoptions.check_at("den", &[1; 32], now),
+            Ok(Verdict::Adopted)
+        );
+        full.store(true, Ordering::SeqCst);
+        for _ in 0..MAX_ADOPTED * 2 {
+            match adoptions.check_at("hall", &[2; 32], now) {
+                Err(NotTaken::NotSaved(why)) => assert_eq!(
+                    why,
+                    "the adoption of hall could not be written to /x/adopted-endpoints: no space \
+                     left"
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(adoptions.check_at("den", &[1; 32], now), Ok(Verdict::Known));
+        let refusal = adoptions.forget("den").unwrap_err();
+        assert!(refusal.contains("could not be removed"), "{refusal}");
+        assert_eq!(adoptions.check_at("den", &[1; 32], now), Ok(Verdict::Known));
+        full.store(false, Ordering::SeqCst);
+        assert_eq!(
+            adoptions.check_at("hall", &[2; 32], now),
+            Ok(Verdict::Adopted)
+        );
+    }
+
+    /// A context over a room model with one room, whose list is full of
+    /// speakers `s-0` and on that came, were listed and went again.
+    fn a_full_house(start: Instant) -> (SessionContext, Arc<Mutex<Vec<String>>>) {
+        let mut zones = chorus_control::zones::Zones::new("127.0.0.1:4010");
+        zones
+            .add(chorus_control::zones::Zone::new("kitchen"))
+            .unwrap();
+        let control = Arc::new(ControlState::new(zones, None));
+        let (adoptions, written) = kept_in_a_list(PinStore::new());
+        let adoptions = Arc::new(adoptions);
+        assert!(control.adopt_through(Arc::clone(&adoptions)).is_empty());
+        let (identity, _) = load_identity(&IdentitySource::Ephemeral, "s").unwrap();
+        let offer = Offer::new(&PcmFormat::new(48_000, 2, "pcm_s16le").unwrap(), 20_000).unwrap();
+        let ctx = SessionContext {
+            adoptions,
+            control: Some(control),
+            ..SessionContext::quiet(identity, offer)
+        };
+        for n in 0..MAX_ADOPTED {
+            let id = format!("s-{n}");
+            assert_eq!(ctx.adopt(&id, &[1; 32], start), Ok(Verdict::Adopted));
+            come_and_go(&ctx, &id);
+        }
+        (ctx, written)
+    }
+
+    fn come_and_go(ctx: &SessionContext, id: &str) {
+        let control = ctx.control.as_ref().unwrap();
+        control.speaker_session_up(id, "aaaa:bbbb:cccc:dddd", "sw 1", roles::PLAYER);
+        control.speaker_session_down(id);
+    }
+
+    fn on_the_list(ctx: &SessionContext) -> Vec<String> {
+        ctx.adoptions.pins().into_iter().map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn a_full_list_makes_a_place_by_dropping_only_whom_nobody_would_miss() {
+        let start = Instant::now();
+        let (ctx, written) = a_full_house(start);
+        let control = ctx.control.as_ref().unwrap();
+        for command in [
+            r#"{"v":2,"t":"speaker_name","speaker":"s-0","name":"Den"}"#,
+            r#"{"v":2,"t":"speaker_room","speaker":"s-1","room":"kitchen"}"#,
+        ] {
+            control.apply(command).unwrap();
+        }
+        // Connected, by either of the two that know.
+        control.speaker_session_up("s-2", "aaaa:bbbb:cccc:dddd", "sw 1", roles::PLAYER);
+        let (queue, _outbound) = mpsc::sync_channel(1);
+        ctx.router
+            .register("s-3", roles::PLAYER, queue, &SessionStart::default());
+        let writes = locked(&written).len();
+
+        // Everyone has only just come: nobody is dropped yet.
+        let new = ctx.adopt("new-a", &[2; 32], start);
+        assert_eq!(new, Err(NotTaken::TooMany));
+        assert_eq!(on_the_list(&ctx).len(), MAX_ADOPTED);
+
+        // A minute on there is a turn, and a place: `s-4` has just come back.
+        let later = start + ONE_PER;
+        assert_eq!(ctx.adopt("s-4", &[1; 32], later), Ok(Verdict::Known));
+        assert_eq!(ctx.adopt("new-a", &[2; 32], later), Ok(Verdict::Adopted));
+        assert_eq!(
+            on_the_list(&ctx),
+            ["new-a", "s-0", "s-1", "s-2", "s-3", "s-4"]
+        );
+        assert_eq!(
+            locked(&written).len(),
+            writes + 2,
+            "one to drop, one to take"
+        );
+        // The app's list says the same: `new-a` is on it once it has a session.
+        come_and_go(&ctx, "new-a");
+        let state = control.encoded_state();
+        for id in ["new-a", "s-0", "s-1", "s-2", "s-3", "s-4"] {
+            assert!(
+                state.contains(&format!(r#"{{"id":"{id}","name":"#)),
+                "{state}"
+            );
+        }
+        assert!(!state.contains(r#"{"id":"s-5","name":"#), "{state}");
+        // One that was dropped comes back as it was: new, and taken.
+        assert_eq!(
+            ctx.adopt("s-5", &[1; 32], later + ONE_PER),
+            Ok(Verdict::Adopted)
+        );
+    }
+
+    #[test]
+    fn a_list_full_of_named_speakers_takes_no_new_one_until_one_is_forgotten() {
+        let start = Instant::now();
+        let (ctx, written) = a_full_house(start);
+        let control = ctx.control.as_ref().unwrap();
+        for n in 0..MAX_ADOPTED {
+            control
+                .apply(&format!(
+                    r#"{{"v":2,"t":"speaker_name","speaker":"s-{n}","name":"Speaker {n}"}}"#
+                ))
+                .unwrap();
+        }
+        let writes = locked(&written).len();
+        let later = start + ONE_PER * 5;
+        let peer: SocketAddr = "192.0.2.7:50000".parse().unwrap();
+        let mut said = Vec::new();
+        for n in 0..200 {
+            let why = ctx.adopt(&format!("new-{n}"), &[2; 32], later).unwrap_err();
+            assert_eq!(why, NotTaken::ListFull);
+            said.extend(ctx.adoptions.refused(&why, peer, "new", later));
+        }
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(locked(&written).len(), writes, "and nothing is written");
+        assert!(control
+            .metrics()
+            .contains("chorus_adoptions_refused_total{reason=\"speaker-list-full\"} 200\n"));
+        control
+            .apply(r#"{"v":2,"t":"speaker_forget","speaker":"s-9"}"#)
+            .unwrap();
+        assert_eq!(ctx.adopt("new-0", &[2; 32], later), Ok(Verdict::Adopted));
     }
 
     #[test]

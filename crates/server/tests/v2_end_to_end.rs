@@ -32,6 +32,7 @@ use chorus_client_linux::{Counters, ZoneWatch};
 use chorus_protocol::v2::adoption::PinStore;
 use chorus_protocol::v2::noise::{fingerprint, Keypair};
 use chorus_protocol::{encode, Message, TimeSync};
+use chorus_server::newcomers::MAX_ADOPTED;
 use common::RunningServer;
 
 const RATE_HZ: u32 = 48_000;
@@ -615,6 +616,64 @@ fn an_endpoint_whose_key_changed_is_refused_and_surfaced_by_the_server() {
     );
     println!("client: {}", refusal);
     println!("server: {}", line);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The list of adopted speakers is full. A new one is told so in the refusal
+/// it gets, the log says it once however often it asks, the pin file is left
+/// as it was, and a speaker on the list gets in. (With no control plane nobody
+/// can be dropped to make a place; how that is done is tested beside
+/// `SessionContext::adopt`.)
+#[test]
+fn a_new_endpoint_is_refused_by_a_full_list_and_a_known_one_gets_in() {
+    let dir = scratch("list-full");
+    let identity = dir.join("identity");
+    std::fs::create_dir_all(&identity).unwrap();
+    let mut pins = PinStore::new();
+    for n in 1..=u8::try_from(MAX_ADOPTED).unwrap() {
+        let key = Keypair::from_secret([n; 32]).public;
+        assert!(pins.check(&format!("speaker-{}", n), &key).admits());
+    }
+    let pin_path = identity.join("adopted-endpoints");
+    std::fs::write(&pin_path, pins.to_text()).unwrap();
+    let before = std::fs::read(&pin_path).unwrap();
+
+    let mut server = RunningServer::start_without_control(
+        &["--identity-dir", identity.to_str().unwrap()],
+        &["--source", "tone"],
+    );
+    for _ in 0..2 {
+        let mut new = EndpointIdentity::from_secret("one-more", [0x71; 32]).unwrap();
+        let stream = TcpStream::connect(&server.audio).unwrap();
+        match session::open(stream, &mut new, &ClientConfig::default()) {
+            Err(SessionRefusal::RefusedByServer { reason, detail }) => {
+                assert_eq!(reason, "server_full");
+                assert!(detail.contains("list of speakers is full"), "{}", detail);
+            }
+            Err(other) => panic!("expected the server's refusal, got {:?}", other),
+            Ok(_) => panic!("a full list took a new endpoint"),
+        }
+    }
+    let line = server.wait_for("reason=speaker-list-full");
+    assert!(
+        line.contains("client refused peer=") && line.contains(" id=one-more "),
+        "{}",
+        line
+    );
+
+    let mut known = EndpointIdentity::from_secret("speaker-7", [7; 32]).unwrap();
+    let stream = TcpStream::connect(&server.audio).unwrap();
+    let _session = session::open(stream, &mut known, &ClientConfig::default())
+        .unwrap_or_else(|e| panic!("a speaker on the list gets in: {}", e));
+    server.wait_for_all(&["client session", " id=speaker-7 ", "verdict=known"]);
+    let said = server
+        .seen
+        .iter()
+        .filter(|l| l.contains("reason=speaker-list-full"))
+        .count();
+    assert_eq!(said, 1, "{}", server.seen.join("\n"));
+    assert_eq!(std::fs::read(&pin_path).unwrap(), before);
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }

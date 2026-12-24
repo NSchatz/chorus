@@ -40,6 +40,10 @@ key and every pin across restarts and image upgrades. `--server-id <id>` (defaul
 `--identity-dir` and no `--state-file` refuses to start (exit 2) unless it is
 given `--ephemeral-identity`, which is for tests and throwaway runs only.
 
+At most 64 endpoints are adopted. When the list is full, a new one takes the
+place of those with no name, no room and no connection, or is refused and the
+log says why (`docs/control-plane.md`, "Speakers: adoption, names and rooms").
+
 An endpoint presenting a different key under an id already adopted is refused
 and logged as `endpoint key changed id=<id> pinned=<fp> offered=<fp>; refused`;
 a protocol v1 endpoint is refused as `client refused ... reason=protocol-v1`.

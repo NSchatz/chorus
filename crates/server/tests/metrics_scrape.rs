@@ -445,6 +445,7 @@ fn the_exporter_serves_every_listed_metric_in_a_test_scrape() {
         "chorus_speaker_heap_free_bytes",
         "chorus_speaker_heap_min_free_bytes",
         "chorus_speaker_temperature_celsius",
+        "chorus_adoptions_refused_total",
     ];
     expected.sort_unstable();
     families.sort();
