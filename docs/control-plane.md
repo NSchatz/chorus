@@ -2123,9 +2123,14 @@ knows its position and the moment a second track, written straight after the
 first, starts to go out (gapless: the audio thread never sees a boundary). An
 alarm whose source is a `player:<id>` rings the `bell` chime (reason
 `player-source`): an alarm has no media to hand a player. A room that was
-playing a player when an alarm or an autoplay took it gets the player back
-when that ends, unless another group took the player meanwhile: then the room
-plays `none` (`schedule restore group=<id> source=none reason=player-busy`).
+playing a player when an alarm or an autoplay took it does not get it back when
+that ends: the player was given back when the room's group began to play
+something else (the app that cast to it shows it stopped), so the room plays
+`none` and the player is free for any group. A room that left a group for the
+alarm goes back to the group and hears what the group plays by then, the player
+included. A Soloist receiver stays its target's, so a room that played one gets
+it back, unless another group took it meanwhile: then the room plays `none`
+(`schedule restore group=<id> source=none reason=receiver-busy`).
 
 **Test clocks.** `--civil-time <day>-<HH:MM>` holds the civil clock at that
 weekday and time (of the week of Monday 2024-01-01, in the zone loaded);
