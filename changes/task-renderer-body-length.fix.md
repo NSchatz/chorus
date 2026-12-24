@@ -1,0 +1,1 @@
+- The phone-app port refuses a request that announces more than the server reads, whatever size it names.

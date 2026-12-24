@@ -2274,7 +2274,9 @@ fn read_chunked(
             // Trailer fields, if any, are not wanted.
             return Ok(body);
         }
-        if body.len() + size > MAX_BODY_BYTES {
+        // The size is what the peer says: held to what the body may still
+        // take, before any of the chunk is read.
+        if size > MAX_BODY_BYTES - body.len() {
             return Err(413);
         }
         while raw.len() < at + size + 2 {
@@ -2912,6 +2914,25 @@ mod tests {
             gena::callback_allowed("http://198.51.100.7:8080/cb", far, &subnets, true),
             Err(gena::CallbackRefusal::OutsideSubnets)
         );
+    }
+
+    #[test]
+    fn a_chunk_is_held_to_what_the_body_may_still_take() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // One byte, then a chunk of `size`. All of a body that is taken is
+        // here already, and there is no time to read more: a chunk that
+        // asked for more would be answered 408.
+        let mut after_one_byte = |size: usize| {
+            let mut raw = format!("1\r\nx\r\n{size:x}\r\n").into_bytes();
+            raw.resize(raw.len() + size.min(MAX_BODY_BYTES), b'y');
+            raw.extend_from_slice(b"\r\n0\r\n\r\n");
+            read_chunked(&mut stream, raw, Instant::now()).map(|body| body.len())
+        };
+        assert_eq!(after_one_byte(MAX_BODY_BYTES - 1), Ok(MAX_BODY_BYTES));
+        for size in [MAX_BODY_BYTES, usize::MAX - 1, usize::MAX] {
+            assert_eq!(after_one_byte(size), Err(413), "{size:x}");
+        }
     }
 
     #[test]
