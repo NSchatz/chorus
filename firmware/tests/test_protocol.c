@@ -379,7 +379,8 @@ static void one_vector(const char *name)
     }
 
     /* And back the other way. */
-    chorus_frame_t frame = chorus_decode_frame(committed, committed_len);
+    chorus_frame_t frame =
+        chorus_decode_frame(chorus_alone(committed, committed_len), committed_len);
     chorus_check(frame.outcome == CHORUS_FRAME_DECODED && frame.consumed == committed_len,
                  "%s: the committed bytes decode whole (%s, consumed %zu of %zu)", name,
                  chorus_frame_outcome_name(frame.outcome), frame.consumed, committed_len);

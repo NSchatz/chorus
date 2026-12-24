@@ -28,8 +28,10 @@ source "$FW/../tools/lib.sh"
 BUILD="${BUILD:?the sanitizer build directory}"
 [ "$#" -gt 0 ] || { say "FAIL sanitized.sh was given no suite to run"; exit 2; }
 
-# UBSan reads its own variable even where AddressSanitizer is linked beside it.
-OPTIONS="halt_on_error=1:abort_on_error=0:print_stacktrace=1"
+# UBSan reads its own variable even where AddressSanitizer is linked beside it. The exit
+# code is one no program here gives itself, so a suite that expects a program to refuse
+# something can tell a refusal from a report.
+OPTIONS="halt_on_error=1:abort_on_error=0:print_stacktrace=1:exitcode=86"
 export ASAN_OPTIONS="$OPTIONS:detect_leaks=1:detect_stack_use_after_return=1:strict_string_checks=1"
 export UBSAN_OPTIONS="$OPTIONS"
 REPORT='runtime error: |ERROR: (Address|Leak)Sanitizer'

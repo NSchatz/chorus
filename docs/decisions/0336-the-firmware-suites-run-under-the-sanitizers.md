@@ -19,13 +19,16 @@ meant, so both pass a suite and wait for the board.
 1. **A second build, never the first one.** `make firmware-sanitize` compiles the same units, the
    crypto library and the vendored decoders again, in `firmware/build/sanitize`, with
    `-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all`. The build of
-   `make firmware-check`, its flags (conventions rule 4) and its bit-exact verdicts are untouched.
-   Warnings are not errors in this one: gcc's manual says the sanitizers raise false ones.
+   `make firmware-check`, its flags (conventions rule 4) and its bit-exact verdicts are untouched,
+   but for dr_flac's `-fwrapv` (below). Warnings are not errors in this one: gcc's manual says the
+   sanitizers raise false ones.
 2. **Every suite, and one real session.** It runs every host suite `firmware/Makefile` builds, a new
    one without being named again, and then `firmware/tests/identity-session.sh`: five boots of the
    session binary against a real `chorus-server`, because `session.c` has no suite of its own. Left
    out: the source scanner's suite, which reads only this repository's files and takes minutes under
-   a sanitizer.
+   a sanitizer, and `dsp-session.sh`, four endpoints that play against the clock. The suites hand a
+   decoder each frame in a heap block of the frame's own size (`chorus_alone` in `harness.h`): in
+   the larger arrays the frames are kept in, a read past a frame's end is no report.
 3. **It shows it can fail before it passes.** Every object has to be instrumented, and a canary with
    one planted fault per detector (a read past a block, a leak, a signed overflow, a double outside
    its integer) has to end with that detector's own report. A flag lost, or a host where leak
@@ -38,11 +41,12 @@ meant, so both pass a suite and wait for the board.
 
 One thing, on its first run. dr_flac predicts a sample with a 32-bit sum that overflows an `int`
 when the frame is damaged; the CRC at the frame's end then refuses the frame. The decoder relies on
-the sum wrapping, and says so to clang's sanitizer only (`no_sanitize("signed-integer-overflow")` on
-`drflac__calculate_prediction_32`). It is now compiled with `-fwrapv` on the host and in the image,
-which makes the wrap defined C. The test that shows it was there already: `test_console` decodes a
-corrupted chunk, and under the sanitizers it ends there without the flag. No unit of chorus's own
-made a report.
+the sum wrapping, and says so to clang's sanitizer only (`no_sanitize("signed-integer-overflow")`
+on `drflac__calculate_prediction_32`). It is now compiled with `-fwrapv` on the host and in the
+image, which makes the wrap defined C. The flag also ends the reports of signed overflow and of
+shifts of negative numbers for the whole of `dr_flac.c`, so another one there is not seen. The test
+that shows it was there already: `test_console` decodes a corrupted chunk, and under the sanitizers
+it ends there without the flag. No unit of chorus's own made a report.
 
 ## Not chosen
 

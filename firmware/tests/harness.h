@@ -9,6 +9,7 @@
 #define CHORUS_TEST_HARNESS_H
 
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,22 @@ __attribute__((unused)) static void chorus_repo_path(char *out, size_t out_len,
                                                      const char *relative)
 {
     snprintf(out, out_len, "%s/%s", CHORUS_REPO_ROOT, relative);
+}
+
+/* `bytes` in a heap block of their own size, for a decoder to read. In the larger array a
+ * vector is kept in, a read past its end finds a harmless byte and the sanitizer build
+ * (`make firmware-sanitize`) sees nothing. The block lives until the next call, because a
+ * decoded message points into it. */
+__attribute__((unused)) static const uint8_t *chorus_alone(const uint8_t *bytes, size_t len)
+{
+    static uint8_t *block;
+    free(block);
+    block = malloc(len > 0 ? len : 1);
+    if (block == NULL) {
+        abort();
+    }
+    memcpy(block, bytes, len);
+    return block;
 }
 
 #endif /* CHORUS_TEST_HARNESS_H */
