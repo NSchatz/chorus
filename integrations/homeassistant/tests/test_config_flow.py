@@ -357,30 +357,46 @@ async def test_what_a_person_types_does_not_wait_for_a_discovery(
 async def test_reconfigure_does_not_wait_for_a_discovery(
     hass: HomeAssistant, server: FakeChorusServer, setup: MockConfigEntry
 ) -> None:
-    """A discovery of the same server is still asking an address that is slow."""
+    """A discovery of the same server is still asking an address that is slow.
+
+    What a person typed meanwhile stays, whatever the discovery then finds out.
+    """
     asking, slow = asyncio.Event(), asyncio.Event()
 
-    async def is_at(*_: object) -> None:
+    async def is_at(
+        _flow: ChorusConfigFlow, _server_id: str | None, _host: str, port: int
+    ) -> bool:
         asking.set()
         await slow.wait()
+        # Gone from the address the entry had, and at the discovered one.
+        return port != server.port
 
-    with patch.object(ChorusConfigFlow, "_async_is_at", is_at):
-        found = hass.async_create_task(
-            hass.config_entries.flow.async_init(
-                DOMAIN,
-                context={"source": SOURCE_ZEROCONF},
-                data=discovery(server.port + 1, {"v": "2", "id": SERVER_ID}),
+    typed = FakeChorusServer(server.state_bytes)
+    await typed.start()
+    try:
+        with patch.object(ChorusConfigFlow, "_async_is_at", is_at):
+            found = hass.async_create_task(
+                hass.config_entries.flow.async_init(
+                    DOMAIN,
+                    context={"source": SOURCE_ZEROCONF},
+                    data=discovery(9, {"v": "2", "id": SERVER_ID}),
+                )
             )
-        )
-        await asking.wait()
-        result = await setup.start_reconfigure_flow(hass)
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: server.port}
-        )
-        assert result["reason"] == "reconfigure_successful"
-        slow.set()
-        assert (await found)["reason"] == "already_configured"
-    await hass.async_block_till_done()
+            await asking.wait()
+            result = await setup.start_reconfigure_flow(hass)
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: typed.port}
+            )
+            assert result["reason"] == "reconfigure_successful"
+            slow.set()
+            assert (await found)["reason"] == "already_configured"
+        assert setup.data == {CONF_HOST: "127.0.0.1", CONF_PORT: typed.port}
+        await hass.async_block_till_done()
+        await wait_for(lambda: typed.subscribers == 1)
+        assert await hass.config_entries.async_unload(setup.entry_id)
+        await wait_for(lambda: typed.subscribers == 0)
+    finally:
+        await typed.stop()
 
 
 async def test_zeroconf_leaves_an_ignored_server_ignored(

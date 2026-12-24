@@ -37,7 +37,7 @@ at the address the entry has and does answer with it at the new one (`config_flo
 `_async_moved`). A server that is busy, or that does not answer to the name in the entry, is
 still at its address. When Home Assistant sets an entry up and a server with another id answers
 at its address, the entry is not set up with it: it keeps its devices and is tried again. (The
-id is not asked again while an entry is loaded.) A server
+id is not compared again while an entry is loaded.) A server
 whose `catalogs` lack 2, that has no such route, or that answers a command `refused` (426), is
 a translated error in the flow and a repair issue at run time. The id is opaque to the
 integration (`chorus-server-` and 16 hex digits, derived from the server's key); a server

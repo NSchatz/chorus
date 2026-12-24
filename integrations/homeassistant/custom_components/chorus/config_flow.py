@@ -160,6 +160,9 @@ class ChorusConfigFlow(ConfigFlow, domain=DOMAIN):
             return None
         if not await self._async_is_at(entry.unique_id, host, port):
             return None
+        if (entry.data[CONF_HOST], entry.data[CONF_PORT]) != known:
+            # A person gave the entry an address while the two were asked: theirs stays.
+            return None
         return {CONF_HOST: host, CONF_PORT: port}
 
     async def async_step_user(
