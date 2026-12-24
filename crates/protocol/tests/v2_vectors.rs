@@ -21,7 +21,7 @@ use chorus_protocol::v2::noise::fingerprint;
 use chorus_protocol::v2::session::{
     accept, connect, Identity, SecureReader, SecureWriter, SessionError,
 };
-use chorus_protocol::v2::{decode_frame, encode, Message, Outcome, Type};
+use chorus_protocol::v2::{decode_frame, encode, Message, Outcome, RefusalReason, Type};
 use chorus_protocol::MessageType;
 
 use common::v2::{keypair, load_v2, v2_stems};
@@ -310,6 +310,56 @@ fn an_endpoint_whose_key_changed_is_refused_and_surfaced() {
     assert_eq!(err.kind(), io::ErrorKind::ConnectionRefused);
     assert!(err.to_string().contains("key_changed"), "{}", err);
     println!("surfaced: {}", change);
+}
+
+/// A server that does not take a new endpoint now says so in its own words:
+/// the endpoint reads the reason and the sentence, the server's caller gets
+/// them back with the id.
+#[test]
+fn an_endpoint_that_is_not_taken_now_is_told_the_reason_and_the_sentence() {
+    let keys = load_v2("handshake_init").fields;
+    let server_identity = Identity {
+        id: "s".to_string(),
+        keypair: keypair(&keys, "server_static"),
+    };
+    let endpoint = Identity {
+        id: "hall".to_string(),
+        keypair: keypair(&keys, "endpoint_static"),
+    };
+    let (mut a, mut b) = UnixStream::pair().unwrap();
+    let server_ephemeral = keypair(&keys, "server_ephemeral");
+    let server = thread::spawn(move || {
+        accept(&mut a, &server_identity, server_ephemeral, |_, _| {
+            Verdict::NotTaken {
+                reason: RefusalReason::ServerFull,
+                why: "the list is full".to_string(),
+            }
+        })
+        .map(|e| e.peer_id)
+    });
+    let est = connect(
+        &mut b,
+        &endpoint,
+        keypair(&keys, "endpoint_ephemeral"),
+        |_, _| Verdict::Known,
+    )
+    .expect("the endpoint cannot tell yet: the server decides after message 3");
+    match server.join().unwrap() {
+        Err(SessionError::NotTaken { id, reason, why }) => assert_eq!(
+            (id.as_str(), reason, why.as_str()),
+            ("hall", RefusalReason::ServerFull, "the list is full")
+        ),
+        other => panic!("the endpoint was to be refused, got {:?}", other),
+    }
+    let err = SecureReader::new(b, est.opener)
+        .next_message()
+        .expect_err("the session was refused");
+    assert_eq!(err.kind(), io::ErrorKind::ConnectionRefused);
+    assert!(
+        err.to_string().contains("(server_full): the list is full"),
+        "{}",
+        err
+    );
 }
 
 #[test]

@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::v2::catalog::RefusalReason;
 use crate::v2::noise::{fingerprint, KEY_LEN};
 
 /// Longest peer id: the one-byte length of the handshake payload.
@@ -36,6 +37,15 @@ pub enum Verdict {
     },
     /// The owner removed this id. Refuse.
     Removed,
+    /// The id is new and is not taken now, for a reason of the caller's (its
+    /// list is full, say). Refuse in these words; nothing was pinned, and the
+    /// peer may ask again. A [`PinStore`] never says this itself.
+    NotTaken {
+        /// The reason the peer is sent.
+        reason: RefusalReason,
+        /// The sentence beside it, for a person.
+        why: String,
+    },
 }
 
 impl Verdict {
@@ -105,7 +115,8 @@ impl PinStore {
     /// Check a handshake's id and key, pinning the key when the id is new.
     ///
     /// A key change is also recorded in [`PinStore::key_changes`], so a caller
-    /// that only polls the store still sees it.
+    /// that only polls the store still sees it: the latest under each id, so
+    /// a peer that keeps asking does not make the store grow.
     pub fn check(&mut self, id: &str, key: &[u8; KEY_LEN]) -> Verdict {
         match self.entries.get(id) {
             None => {
@@ -115,6 +126,7 @@ impl PinStore {
             Some(Entry::Pinned(pinned)) if pinned == key => Verdict::Known,
             Some(Entry::Pinned(pinned)) => {
                 let pinned = *pinned;
+                self.key_changes.retain(|c| c.id != id);
                 self.key_changes.push(KeyChange {
                     id: id.to_string(),
                     pinned: fingerprint(&pinned),
@@ -155,9 +167,19 @@ impl PinStore {
         }
     }
 
-    /// Every key change refused since the store was loaded.
+    /// The latest key change refused under each id since the store was loaded.
     pub fn key_changes(&self) -> &[KeyChange] {
         &self.key_changes
+    }
+
+    /// Whether this id is held, pinned or removed: whether it is not new.
+    pub fn holds(&self, id: &str) -> bool {
+        self.entries.contains_key(id)
+    }
+
+    /// How many ids are held.
+    pub fn count(&self) -> usize {
+        self.entries.len()
     }
 
     /// Ids with a pin, in order.
@@ -254,8 +276,14 @@ mod tests {
         assert_eq!(s.pinned("kitchen"), Some([1; 32]));
         assert_eq!(s.key_changes().len(), 1);
         assert_eq!(s.key_changes()[0].id, "kitchen");
-        // Asking again does not wear the pin down.
+        // Asking again does not wear the pin down, and is recorded once: the
+        // latest offer.
         assert!(!s.check("kitchen", &[2; 32]).admits());
+        assert!(!s.check("kitchen", &[5; 32]).admits());
+        assert_eq!(s.key_changes().len(), 1);
+        assert_eq!(s.key_changes()[0].offered, fingerprint(&[5; 32]));
+        assert!(s.holds("kitchen") && !s.holds("den"));
+        assert_eq!(s.count(), 1);
         // Only forgetting lets the new key in.
         assert!(s.forget("kitchen"));
         assert_eq!(s.check("kitchen", &[2; 32]), Verdict::Adopted);
