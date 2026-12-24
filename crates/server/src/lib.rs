@@ -66,6 +66,7 @@
 
 #![warn(missing_docs)]
 
+mod addressed;
 pub mod announce;
 pub mod app;
 pub mod artwork;
@@ -80,6 +81,7 @@ pub mod health;
 pub mod hostreport;
 pub mod lights;
 pub mod linein;
+pub mod listening;
 pub mod measure;
 pub mod mediaplayer;
 pub mod metrics;

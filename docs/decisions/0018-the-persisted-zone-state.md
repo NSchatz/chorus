@@ -123,6 +123,13 @@ A refused write is reported exactly as any other failed persist is: on stderr,
 saying the change is in force in this process and will not survive a restart,
 and the previous readable file is left where it was.
 
+(2026-12-24) The same question is now asked earlier too. What the catalog accepts
+as text is held to the file's own writing and reading of a value
+(`persist::keeps`: a stored URL, like a name, has no white space of any kind
+around it), and a command that would leave a state the file cannot give back is
+refused before it is in force (`persist::can_follow`), which is the moment when
+saying no is not yet a lie. The check at the write stays.
+
 ### Why the write is a rename
 
 The criterion this serves is about a server killed with SIGKILL. A process

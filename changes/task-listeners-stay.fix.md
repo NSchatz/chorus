@@ -1,0 +1,3 @@
+- When the server runs short of open files or memory for a moment, it goes on taking new connections afterwards. It used to stop for good on that port, and speakers, the app or phone apps could not connect again until the server was restarted.
+- A crash while the server handles one request or one speaker ends that connection only. Each one used to take away a place for good, until nobody could connect.
+- If the server loses one of its ports for good, it now stops and says which one. It used to run on with nobody able to connect. Under Docker Compose it is started again by itself.
