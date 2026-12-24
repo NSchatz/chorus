@@ -439,6 +439,12 @@ firmware-check: tools-executable
 	$(BUILD_RUNNER) $(MAKE) -j$(CHORUS_FIRMWARE_JOBS) -f firmware/Makefile all
 	$(BUILD_RUNNER) $(MAKE) -f firmware/Makefile check
 
+# The same host suites a second time, built with AddressSanitizer and
+# UndefinedBehaviorSanitizer in firmware/build/sanitize, and one session against a real
+# chorus-server (firmware/tests/sanitized.sh; gate step firmware-sanitize).
+firmware-sanitize: tools-executable
+	$(BUILD_RUNNER) $(MAKE) -j$(CHORUS_FIRMWARE_JOBS) -f firmware/Makefile sanitize
+
 # The image build. Refuses by name without the ESP-IDF toolchain and the
 # version firmware/config/endpoint.conf declares, and emits no partial image.
 firmware-image: tools-executable
@@ -544,7 +550,7 @@ verify-null-device: tools-executable
 	CHORUS_CLIENT_DEVICE=null bash tools/start-fill-and-log-shape.sh
  \
 	.PHONY: release image endpoint-packages build check discovery-vectors firmware-check firmware-golden-vectors  \
-	firmware-flash firmware-image firmware-image-guard firmware-safety-scans firmware-sync-scenarios  \
+	firmware-flash firmware-image firmware-image-guard firmware-safety-scans firmware-sanitize firmware-sync-scenarios  \
 	firmware-wireless gate gate-fast gate-full gate-quick measure-fixture-reports measure-fixtures one  \
 	ota-qemu probe qemu-boot qemu-env sim-house sync-vectors ten-minute-run ten-minute-run-null test tools-executable verify verify-alsa-null verify-control  \
 	verify-control-determinism verify-device verify-discovery-fallback  \

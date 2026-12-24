@@ -331,22 +331,13 @@ static void a_packet_that_is_not_a_message_is_refused_not_half_read(void)
          * with nothing to dial in it. What it must never do is make a host
          * and port out of a message that was cut. */
         for (long cut = 0; cut < good_len; cut++) {
-            /* A fresh copy sized to the cut, so a read past it is a read past
-             * an allocation and not into the rest of the packet. */
-            uint8_t *copy = malloc((size_t)cut + 1);
-            if (copy == NULL) {
-                chorus_check(0, "a %ld-byte copy could not be allocated", cut);
-                break;
-            }
-            memcpy(copy, good, (size_t)cut);
-            if (chorus_discovery_resolve(copy, (size_t)cut, AUDIO, found,
+            if (chorus_discovery_resolve(chorus_alone(good, (size_t)cut), (size_t)cut, AUDIO, found,
                                          CHORUS_DISCOVERY_MAX_INSTANCES,
                                          &count) == CHORUS_DISCOVERY_OK) {
                 for (size_t n = 0; n < count && n < CHORUS_DISCOVERY_MAX_INSTANCES; n++) {
                     dialable += found[n].have_address;
                 }
             }
-            free(copy);
             cuts++;
         }
         /* Every single-byte corruption: any verdict is allowed, a crash or an
@@ -357,8 +348,8 @@ static void a_packet_that_is_not_a_message_is_refused_not_half_read(void)
                 uint8_t bad[MAX_PACKET];
                 memcpy(bad, good, (size_t)good_len);
                 bad[at] ^= MASKS[flip];
-                if (chorus_discovery_resolve(bad, (size_t)good_len, AUDIO, found,
-                                             CHORUS_DISCOVERY_MAX_INSTANCES,
+                if (chorus_discovery_resolve(chorus_alone(bad, (size_t)good_len), (size_t)good_len,
+                                             AUDIO, found, CHORUS_DISCOVERY_MAX_INSTANCES,
                                              &count) == CHORUS_DISCOVERY_OK) {
                     for (size_t n = 0; n < count && n < CHORUS_DISCOVERY_MAX_INSTANCES; n++) {
                         insane +=
