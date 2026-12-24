@@ -1,4 +1,4 @@
-# 0000: the firmware's host suites run a second time under the address and undefined-behaviour sanitizers
+# 0336: the firmware's host suites run a second time under the address and undefined-behaviour sanitizers
 
 - Status: decided, 2026-12-24 (chorus's lead session; cheap to reverse: one gate step)
 - Recorded by: the pull request that adds it

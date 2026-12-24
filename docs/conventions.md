@@ -112,7 +112,7 @@ point after them: `-ffast-math`, `-Ofast`, `-funsafe-math-optimizations`, `-ffin
 
 `make firmware-sanitize` builds the same units a second time with the address and
 undefined-behaviour sanitizers added after these flags, and runs the host suites on that build too
-(`docs/decisions/0000-the-firmware-suites-run-under-the-sanitizers.md`). It adds to the build above
+(`docs/decisions/0336-the-firmware-suites-run-under-the-sanitizers.md`). It adds to the build above
 and never stands in for it: the bit-exact verdicts are the plain build's.
 
 ## 5. C format
