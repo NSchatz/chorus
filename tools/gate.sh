@@ -123,6 +123,7 @@ web-smoke                 app          build
 test                      test         -
 determinism               determinism  -
 firmware-check            endpoint     -
+firmware-sanitize         endpoint     -
 verify                    determinism  -
 alsa-null                 determinism  -
 firmware-esp32s3-wired    firmware     -
@@ -602,6 +603,11 @@ script_step() {
             step firmware-check env CHORUS_OUTAGE_SECONDS="${CHORUS_GATE_OUTAGE_SECONDS:-30}" \
                 make --no-print-directory BUILD_RUNNER= RELEASE_RUNNER= firmware-check
             ;;
+        # The same suites built again with the sanitizers in them: their own step, so that a
+        # report is not looked for in firmware-check's log and its cost shows in every summary.
+        firmware-sanitize)
+            step firmware-sanitize make --no-print-directory firmware-sanitize
+            ;;
         verify)
             step verify make --no-print-directory verify
             ;;
@@ -751,7 +757,7 @@ if [ "$MODE" = changed ]; then
         script_step fmt
         step clippy       cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
     fi
-    stop_if_cheap_steps_failed ha-test web-test web-build firmware-check test "${steps[@]}"
+    stop_if_cheap_steps_failed ha-test web-test web-build firmware-check firmware-sanitize test "${steps[@]}"
     if printf '%s\n' "$plan" | grep -qx ha; then
         script_step ha-test
     fi
@@ -761,6 +767,7 @@ if [ "$MODE" = changed ]; then
     fi
     if printf '%s\n' "$plan" | grep -qx firmware; then
         script_step firmware-check
+        script_step firmware-sanitize
     fi
     if [ "${#crates[@]}" -gt 0 ]; then
         changed_tests() {
