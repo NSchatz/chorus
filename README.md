@@ -197,7 +197,9 @@ declared when the server starts (`--zone`); no command creates one.
 
 The control plane has no authentication of its own. A deployment reaches it through the
 household's reverse proxy: HTTPS, local network only, behind the household login. The server
-itself refuses any `POST` that is not JSON or that names another origin.
+itself refuses any `POST` that is not JSON or that names another origin, and any request addressed
+to a name that cannot be its own ([`deploy/README.md`](deploy/README.md), "The names it is opened
+by").
 
 Discovery is hand-written multicast DNS and DNS-SD (`_chorus-audio._tcp` and `_chorus-ctl._tcp`),
 with a static address as the fallback. An endpoint that has neither exits and says which one it

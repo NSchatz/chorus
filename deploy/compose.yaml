@@ -75,6 +75,12 @@ services:
     #   - http://homeassistant.example:8123
     # Only URLs from that scheme, host and port are fetched, redirects
     # included (docs/control-plane.md, "Announcements").
+    # The control port answers to this host's addresses, to local names
+    # (chorus.local, chorus.lan) and to a reverse proxy in front of it. A
+    # public DNS name that leads straight to the port is added by name:
+    #   - --control-host
+    #   - nas.example.net
+    # (deploy/README.md, "The names it is opened by").
     command:
       - --listen
       - 0.0.0.0:4010
