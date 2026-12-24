@@ -11,7 +11,8 @@
 //! stalled, and the audio subscriber's sequence is checked for both delay and
 //! order.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -79,30 +80,52 @@ fn a_subscriber_that_disconnected_mid_write_is_dropped_and_nobody_else_notices()
     assert_eq!(reading.recv().unwrap().as_str(), "state");
 }
 
+/// The most the middle one of the timed broadcasts may take: far more than
+/// handing one message to some thirty queues does.
+const MIDDLE_LIMIT: Duration = Duration::from_millis(10);
+
+/// The middle one of `times`. Both timed tests keep the control fanout
+/// dropping stalled subscribers all the while, so a wait for one is in every
+/// time; a pause of the host is in a few of them, and moves the slowest and
+/// not the middle.
+fn middle(mut times: Vec<Duration>) -> Duration {
+    times.sort();
+    times[times.len() / 2]
+}
+
 #[test]
 fn a_stalled_subscriber_does_not_delay_another_ones_fanout() {
-    let fanout = Arc::new(ControlFanout::new());
+    let fanout = ControlFanout::new();
     let reading = fanout.subscribe();
-    let _stalled = fanout.subscribe();
 
-    // Ten times the ceiling, so the stalled subscriber is filled, dropped, and
-    // the rest of the run is served with it gone. Every broadcast is timed.
+    // One more subscriber that never reads joins before every broadcast. From
+    // the first one at its ceiling on, each broadcast finds one full queue
+    // and drops its subscriber, and each of those is timed.
     let broadcasts = CONTROL_QUEUE_LIMIT * 10;
-    let mut worst = Duration::ZERO;
+    let mut stalled = Vec::new();
+    let mut times = Vec::new();
     for index in 0..broadcasts {
+        stalled.push(fanout.subscribe());
+        let dropped = fanout.dropped_subscribers();
         let started = Instant::now();
         fanout.broadcast(Arc::new(format!("state {}", index)));
-        worst = worst.max(started.elapsed());
+        let took = started.elapsed();
+        if fanout.dropped_subscribers() > dropped {
+            times.push(took);
+        }
         assert_eq!(
             reading.recv().unwrap().as_str(),
             format!("state {}", index),
             "the reading subscriber gets every message, in order"
         );
     }
+    assert_eq!(times.len(), broadcasts - CONTROL_QUEUE_LIMIT);
+    let typical = middle(times);
     assert!(
-        worst < Duration::from_millis(100),
-        "the slowest broadcast took {:?}; a stalled subscriber must never make one wait",
-        worst
+        typical < MIDDLE_LIMIT,
+        "half of the broadcasts that met a stalled subscriber took {:?} or more; it must never \
+         make one wait",
+        typical
     );
 }
 
@@ -110,39 +133,57 @@ fn a_stalled_subscriber_does_not_delay_another_ones_fanout() {
 fn a_stalled_control_subscriber_does_not_block_or_reorder_the_audio_path() {
     use chorus_server::stream::{Fanout, Outbound};
 
-    let audio = Arc::new(Fanout::new());
+    let audio = Fanout::new();
     let control = Arc::new(ControlFanout::new());
     let (_listening_tx, listening) = audio.subscribe();
-    let _stalled_control = control.subscribe();
     let control_reader = control.subscribe();
 
-    // The control fanout is driven hard from its own thread, with one
-    // subscriber that never reads, while the audio fanout carries a numbered
-    // stream on this one.
-    let sent = Arc::new(AtomicU64::new(0));
+    // The control fanout is driven hard from its own thread for as long as
+    // the audio fanout carries a numbered stream on this one. A subscriber
+    // that never reads joins before every control broadcast, so all but the
+    // first few drop one.
+    let done = Arc::new(AtomicBool::new(false));
     let control_thread = {
         let control = Arc::clone(&control);
-        let sent = Arc::clone(&sent);
+        let done = Arc::clone(&done);
         thread::spawn(move || {
-            for index in 0..CONTROL_QUEUE_LIMIT * 20 {
-                control.broadcast(Arc::new(format!("state {}", index)));
-                sent.fetch_add(1, Ordering::Relaxed);
+            let mut stalled = VecDeque::new();
+            let mut sent = 0usize;
+            while !done.load(Ordering::Relaxed) {
+                stalled.push_back(control.subscribe());
+                control.broadcast(Arc::new(format!("state {}", sent)));
+                assert_eq!(
+                    control_reader.recv().unwrap().as_str(),
+                    format!("state {}", sent),
+                    "the control subscriber that reads gets every message, in order"
+                );
+                sent += 1;
+                // The oldest has been dropped by now: it was at its ceiling.
+                if stalled.len() > CONTROL_QUEUE_LIMIT {
+                    stalled.pop_front();
+                }
             }
+            sent
         })
     };
+    while control.dropped_subscribers() == 0 {
+        assert!(!control_thread.is_finished(), "the control thread ended");
+        thread::yield_now();
+    }
 
     // Below the audio fanout's own ceiling, so that this test is about the
     // control fanout's effect on the audio path and never about the audio
     // fanout's own bound, which crates/server's suite already asserts.
     let chunks = chorus_server::stream::SUBSCRIBER_QUEUE_LIMIT - 1;
-    let mut worst = Duration::ZERO;
+    let mut times = Vec::new();
     for index in 0..chunks {
         let frame = Outbound::Frame(Arc::new((index as u32).to_be_bytes().to_vec()));
         let started = Instant::now();
         audio.broadcast(frame);
-        worst = worst.max(started.elapsed());
+        times.push(started.elapsed());
     }
-    control_thread.join().expect("the control thread finished");
+    done.store(true, Ordering::Relaxed);
+    let sent = control_thread.join().expect("the control thread finished");
 
     // Order: exactly the frames that were sent, in the order they were sent.
     for index in 0..chunks {
@@ -155,19 +196,17 @@ fn a_stalled_control_subscriber_does_not_block_or_reorder_the_audio_path() {
             other => panic!("expected an audio frame, got {:?}", other),
         }
     }
+    let typical = middle(times);
     assert!(
-        worst < Duration::from_millis(100),
-        "the slowest audio broadcast took {:?} with a stalled control subscriber beside it",
-        worst
+        typical < MIDDLE_LIMIT,
+        "half of the audio broadcasts took {:?} or more with stalled control subscribers beside \
+         them",
+        typical
     );
     assert_eq!(audio.dropped(), 0, "no audio was dropped");
-    assert!(control.dropped_subscribers() >= 1, "the stalled one did go");
-    assert!(
-        control_reader.recv().is_ok(),
-        "and the control subscriber that was reading is still attached"
-    );
     assert_eq!(
-        sent.load(Ordering::Relaxed),
-        (CONTROL_QUEUE_LIMIT * 20) as u64
+        control.dropped_subscribers(),
+        (sent - CONTROL_QUEUE_LIMIT) as u64,
+        "every stalled one went at its ceiling"
     );
 }
