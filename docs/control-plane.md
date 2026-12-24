@@ -1373,7 +1373,7 @@ subscriber that has one message needs nothing else.
 |---|---|
 | `serial` | changes applied since the state was created or loaded. A subscriber can tell a message it has seen from one it has not without comparing the whole thing |
 | `zones` | every zone, in the order they were configured or loaded |
-| `zones[].audio` | where this zone's group's stream is served, from `--group-audio <group>=<address>` or the server's own listen address |
+| `zones[].audio` | where this zone's group's stream is served, from `--group-audio <group>=<address>` or the server's own listen address, as either was given. `0.0.0.0` and `[::]` therefore mean every address of the server, and `127.0.0.1` its own machine alone: a subscriber on another machine dials the host it reached the control plane at, with this port |
 
 (goal 17) A server started with `--soloist-receivers` adds one member after
 everything else, `soloist`, and a server without the flag writes none, which

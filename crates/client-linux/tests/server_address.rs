@@ -86,4 +86,11 @@ fn a_state_that_names_no_machine_is_played_from_the_host_of_the_control_plane() 
         said.contains(&format!("starting server=127.0.0.2:{port} ")),
         "and its log names the address it dialled: {said}"
     );
+    assert!(
+        said.contains(&format!(
+            "server-located how=control-host address=127.0.0.2:{port} \
+             because=the server says 0.0.0.0:{port}, "
+        )),
+        "and where it has that address from: {said}"
+    );
 }

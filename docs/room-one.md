@@ -20,6 +20,9 @@ session, which has to stay on while music plays:
 ```
 
 - **The same identity directory as before**: the speaker knows this server by it.
+- **The same address as before**: have the router always give this computer the same one (a "DHCP
+  reservation"). If it changed anyway, open the app at the new address, and type
+  `server ADDRESS:4010` with it on the speaker's console, as in the first session.
 - `--zone living` makes one room. Rooms are read from here at the **first start only**; after that
   the state file holds them. For more rooms, name them all before the first start (one `--zone`
   each, and `--slots` as many), or stop the server, delete `zones.state` and set the rooms up again.
