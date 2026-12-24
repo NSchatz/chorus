@@ -256,6 +256,19 @@ fn code(raw: &str) -> &str {
     raw
 }
 
+/// Whether `text`, written as a value of this file, comes back as itself.
+///
+/// The catalog holds every text a person can set to this before it accepts
+/// it. The rule is the format's own (a value is one line, and the white space
+/// around it, a no-break space as much as a space, is not part of it), asked
+/// of the functions that write and read a value rather than said again
+/// beside them.
+pub fn keeps(text: &str) -> bool {
+    let line = format!("value = {}", escape(text));
+    let value = code(&line).split_once('=').map(|(_, v)| v.trim());
+    line.lines().count() == 1 && value.and_then(|v| unescape(v).ok()).as_deref() == Some(text)
+}
+
 /// Render the persisted form of `zones`.
 ///
 /// Deterministic: the same state renders the same bytes, so a state file is
@@ -1147,6 +1160,20 @@ pub fn write_file(path: &Path, zones: &Zones) -> Result<(), StateError> {
     };
     std::fs::File::open(&directory)?.sync_all()?;
     Ok(())
+}
+
+/// Whether `next`, made from `now` by one change, can be saved: an error when
+/// it would not read back as itself and `now` would.
+///
+/// A change is asked this before it is made, so what is in force is always a
+/// state [`write_file`] installs. Where `now` already does not read back, this
+/// change is not the cause, and refusing it would only take the house's
+/// controls away as well.
+pub fn can_follow(now: &Zones, next: &Zones) -> Result<(), StateError> {
+    match check_round_trip(&render(next)) {
+        Err(e) if check_round_trip(&render(now)).is_ok() => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Refuse a rendered state that this module's own loader does not give back

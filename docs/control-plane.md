@@ -900,7 +900,8 @@ catalog (goal 18's `announce`, below, plays a URL from a configured origin
 and keeps nothing), and only an alarm plays it (`"source":"stored:<id>"` in `alarm_set`;
 `docs/inputs.md` says how it is played and what happens when it cannot be).
 `kind` `url`: `value` is `http://` or `https://` followed by a host, holds no
-control character, space, quote or backslash, and is at most 2048 bytes
+control character, space, quote or backslash, has no white space of any kind
+(a no-break space included) around it, and is at most 2048 bytes
 (ASSUMED bound, the art URL's). The scheme and the shape are checked when it
 is stored, field `value`; whether the server may fetch it is the fetch
 policy's to say when the alarm rings (`docs/streams.md`), not when it is
@@ -1618,7 +1619,9 @@ in no state message, and nothing is kept for a stream opened later.
 
 Every request is answered with `Connection: close`. A connection arriving when
 every worker is busy is answered `503` naming the ceiling and closed, rather
-than served by a thread nobody declared; see below.
+than served by a thread nobody declared; see below. When the server itself fails
+on a request (a panic, which is a bug and is in the log), the connection is
+closed with no answer and the worker goes back to the pool.
 
 ### What a request may be
 
@@ -1922,6 +1925,17 @@ things - and the report the host contract is graded on would never have seen
 them. `crates/server/tests/control_thread_population.rs` grades it against
 `/proc`, with `--slots 1` and `--slots 8` among its runs.
 
+A thread that ended would be missed until the server is started again, so the
+ones that accept and serve connections go on after a failure
+(`crates/server/src/listening.rs`). A listener (the speakers', the control
+plane's, the renderers') that cannot accept says so in the log, and again about
+once a minute while it lasts, tries again every tenth of a second, and says when
+it takes connections again. A worker that
+panics on one connection, or either thread of a speaker's slot, closes that
+connection and takes the next. Only a listener whose socket is gone for good
+ends anything, and that is the whole server, with exit code 4: nobody could
+reach it any more, and a restart opens the port again.
+
 ## Stream slots: every group served from one process (goal 11)
 
 `--slots S` (at most 32, ASSUMED; needs `--control-listen`; not combined with
@@ -2123,9 +2137,14 @@ knows its position and the moment a second track, written straight after the
 first, starts to go out (gapless: the audio thread never sees a boundary). An
 alarm whose source is a `player:<id>` rings the `bell` chime (reason
 `player-source`): an alarm has no media to hand a player. A room that was
-playing a player when an alarm or an autoplay took it gets the player back
-when that ends, unless another group took the player meanwhile: then the room
-plays `none` (`schedule restore group=<id> source=none reason=player-busy`).
+playing a player when an alarm or an autoplay took it does not get it back when
+that ends: the player was given back when the room's group began to play
+something else (the app that cast to it shows it stopped), so the room plays
+`none` and the player is free for any group. A room that left a group for the
+alarm goes back to the group and hears what the group plays by then, the player
+included. A Soloist receiver stays its target's, so a room that played one gets
+it back, unless another group took it meanwhile: then the room plays `none`
+(`schedule restore group=<id> source=none reason=receiver-busy`).
 
 **Test clocks.** `--civil-time <day>-<HH:MM>` holds the civil clock at that
 weekday and time (of the week of Monday 2024-01-01, in the zone loaded);
@@ -2252,4 +2271,5 @@ format 8 file (before `voice_wake_words`) with every room listening for every
 wake word, and a format 9 file (before `room_eq_undo`) with nothing to undo in
 any room; the next write is format 10. A write goes to a temporary that is `fsync`ed, renamed over the file, and the
 directory is `fsync`ed, and a render that would not read back as the same state
-is never installed (`crates/control/src/persist.rs`).
+is never installed (`crates/control/src/persist.rs`). A command that would leave
+the house in such a state is refused, field `t`, and changes nothing.

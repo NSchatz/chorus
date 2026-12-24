@@ -1,0 +1,1 @@
+- After the TV or an alarm took a room that was playing something sent from a phone, other rooms can play from a phone again. Before, every attempt was refused until the first room was given something else to play.

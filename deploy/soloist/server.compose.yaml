@@ -35,7 +35,7 @@ services:
       - --rttime-us
       - "200000"
       - --memlock-wanted-bytes
-      - "67108864"
+      - "402653184"
       # The receivers play into groups, and every group's stream is a stream
       # slot: as many as groups may play at once (at most 32).
       - --slots

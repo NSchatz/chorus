@@ -101,6 +101,7 @@ use crate::addressed::{Addressed, Logged};
 use crate::config::UpnpFlags;
 use crate::control::ControlState;
 use crate::hostreport::register_ordinary_thread;
+use crate::listening::{accept_each, serve_each};
 use crate::mediaplayer::{Action, Event, MediaInfo, PlayerHandle, PlayerReport, Players};
 use crate::player::player_id;
 use crate::playersessions::{Metadata, PlayRequest, PlayerSessions};
@@ -2820,15 +2821,11 @@ impl Upnp {
             let (to_worker, jobs) = mpsc::sync_channel::<TcpStream>(1);
             let shared = Arc::clone(&shared);
             let returning = free_tx.clone();
+            let role = format!("upnp-worker-{}", index);
             start(
-                format!("upnp-worker-{}", index),
+                role.clone(),
                 Box::new(move || {
-                    for connection in jobs {
-                        shared.serve(connection);
-                        if returning.send(index).is_err() {
-                            return;
-                        }
-                    }
+                    serve_each(&role, index, jobs, &returning, |c| shared.serve(c));
                 }),
             );
             to_workers.push(to_worker);
@@ -2839,23 +2836,20 @@ impl Upnp {
             start(
                 "upnp-acceptor".to_string(),
                 Box::new(move || {
-                    while keep.load(Ordering::SeqCst) {
-                        let Ok((connection, _)) = listener.accept() else {
-                            return;
-                        };
+                    accept_each("the UPnP listener", &listener, &keep, |connection, _| {
                         let _ = connection.set_nodelay(true);
                         match free.try_recv() {
+                            // A free worker is waiting for this, whatever
+                            // happened to the connections it served before.
                             Ok(index) => {
-                                if to_workers[index].send(connection).is_err() {
-                                    return;
-                                }
+                                let _ = to_workers[index].send(connection);
                             }
                             // Every worker is busy: answered honestly and
                             // closed, never queued behind a thread that does
                             // not exist.
                             Err(_) => refuse_busy(connection, &shared.server),
                         }
-                    }
+                    });
                 }),
             );
         }

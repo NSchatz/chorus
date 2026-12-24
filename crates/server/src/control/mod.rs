@@ -1135,7 +1135,16 @@ impl ControlState {
             let mut held = self.locked();
             Self::commit(&mut held, |zones| {
                 self.player_exists(&command)?;
+                let now = zones.clone();
                 zones.apply(&command)?;
+                // Asked before anything outside the room model is touched:
+                // what is put in force is a state the file can give back.
+                persist::can_follow(&now, zones).map_err(|e| {
+                    Refusal::rejected(
+                        "t",
+                        format!("this could not be saved, so it was not done: {}", e),
+                    )
+                })?;
                 // (goal 14) Forgetting a speaker forgets its pin too, after
                 // the room model has agreed and before anything is installed:
                 // a pin file that could not be rewritten refuses the command
@@ -1985,6 +1994,35 @@ mod tests {
             adoptions.check("den", &[9; 32]).unwrap(),
             chorus_protocol::v2::adoption::Verdict::Adopted
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A change the state file could not give back is refused, and the one
+    /// after it is saved.
+    #[test]
+    fn a_change_that_cannot_be_saved_is_refused_and_the_next_one_is_saved() {
+        let dir = std::env::temp_dir().join(format!("chorus-unsaveable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("zones.state");
+        let mut zones = Zones::new("127.0.0.1:4010");
+        zones.add(Zone::new("kitchen")).unwrap();
+        let state = ControlState::new(zones, Some(path.clone()));
+        let before = state.encoded_state();
+        // No decoder lets this name through; a command the server builds
+        // itself does not go through one.
+        let refusal = state
+            .apply_command(Command::Name {
+                zone: "kitchen".to_string(),
+                name: "Kitchen\nStudy".to_string(),
+            })
+            .expect_err("it could not be saved");
+        assert!(refusal.detail.contains("could not be saved"), "{}", refusal);
+        assert_eq!(state.encoded_state(), before, "nothing moved");
+        state
+            .apply(r#"{"v":1,"t":"name","zone":"kitchen","name":"Kitchen"}"#)
+            .unwrap();
+        let saved = std::fs::read_to_string(&path).expect("the next change is saved");
+        assert!(saved.contains("name = Kitchen\n"), "{}", saved);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
