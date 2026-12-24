@@ -86,9 +86,10 @@ A public DNS name that leads straight to the control port, such as
 be given: the browser shows a sentence that says so (`421`), and the log has
 `control request refused name=nas.example.net`. Start the server with
 `--control-host nas.example.net`, once for each such name, and only for names
-whose DNS records are yours. The same goes for the public name of a proxy that
-speaks plain HTTP on another port than 80, and for a program that is not a
-browser behind an `https` proxy on another port than 443.
+whose DNS records are yours. The same goes for a container's name with its
+network or namespace after a dot (`chorus.media`), for the public name of a
+proxy that speaks plain HTTP on another port than 80, and for a program that is
+not a browser behind an `https` proxy on another port than 443.
 
 Two things to get right in front of it:
 

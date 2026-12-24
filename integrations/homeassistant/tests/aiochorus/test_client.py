@@ -153,7 +153,7 @@ async def test_get_failures(client: ChorusClient, server: FakeChorusServer) -> N
     with pytest.raises(ChorusUnsupportedError, match="no /api/server"):
         await client.server()
     server.server_status = 421
-    with pytest.raises(ChorusNameError, match="--control-host 127.0.0.1"):
+    with pytest.raises(ChorusNameError, match=r"--control-host 127\.0\.0\.1"):
         await client.server()
     server.server_status = 500
     with pytest.raises(ChorusProtocolError, match="answered 500"):

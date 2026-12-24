@@ -91,7 +91,8 @@ anything new to be set.
 ## What it costs
 
 A few direct uses of a public name now need `--control-host`, and say so: the server's own port by
-a public DNS name (`nas.example.net:4020`, a `fritz.box` or `ts.net` name), a proxy that speaks
+a public DNS name (`nas.example.net:4020`, a `fritz.box` or `ts.net` name), a container's name with
+its network or namespace after a dot (`chorus.media` is a public name's shape too), a proxy that speaks
 plain HTTP on a port other than 80, a program that is not a browser through an `https` proxy on a
 port other than 443, a proxy on this listener's own port number, a proxy that is given the server
 by a public name and passes that name on, and a listener that is itself on port 80 behind a
