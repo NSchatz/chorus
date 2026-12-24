@@ -57,8 +57,9 @@ def read_host(typed: str, port: int) -> tuple[str, int]:
         host = url.host
         if url.explicit_port is not None:
             port = url.explicit_port
-    # What the client will build, so that a host it cannot use is refused here.
-    URL.build(scheme="http", host=host, port=port)
+    # What the client will build and send, so that a host it cannot use is refused
+    # here: an address with a broken zone is found out only when it is written.
+    str(URL.build(scheme="http", host=host, port=port))
     return host, port
 
 
