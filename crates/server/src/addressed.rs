@@ -4,13 +4,13 @@
 //! names this server by something that can be its own: an IP address, a name
 //! only the network it stands on can answer for, the public name of a reverse
 //! proxy in front of it, or a name its owner listed (`--control-host`). The
-//! reasons, and what this refuses that it need not, are ADR 0000.
+//! reasons, and what this refuses that it need not, are ADR 0330.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::{Mutex, PoisonError};
 
 /// The suffixes public DNS has no names under, so whoever answered for a name
-/// that ends in one is on this network. ADR 0000 has the source of each, and
+/// that ends in one is on this network. ADR 0330 has the source of each, and
 /// why others (`fritz.box`, `ts.net`, `corp`) are not here.
 const LOCAL_SUFFIXES: [&str; 8] = [
     "local",

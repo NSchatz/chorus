@@ -238,7 +238,7 @@ fn a_renderer_per_room_saved_group_and_live_group_is_discovered_and_described() 
     );
     assert_eq!(get(&home.http, "/").status, 404);
     // A control point asks by the address LOCATION gave it; a public name is
-    // not these renderers', whatever is asked for (ADR 0000).
+    // not these renderers', whatever is asked for (ADR 0330).
     for request in [
         format!("GET {path} HTTP/1.1\r\nHOST: renderer.example.com:4030\r\n\r\n"),
         format!("GET {path} HTTP/1.1\r\nHOST: renderer.example.com\r\n\r\n"),

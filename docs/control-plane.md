@@ -1643,7 +1643,7 @@ that can be its own. That is what its `Host` header says, or the host of a
 target in absolute form (`GET http://host/path`), which then counts instead of
 the header. It is looked at before the route: the page, the app, every read,
 event stream, upload and command, and a path that names nothing, alike
-(`docs/decisions/0000-the-control-plane-answers-to-its-own-names.md`).
+(`docs/decisions/0330-the-control-plane-answers-to-its-own-names.md`).
 
 | the request is addressed to | answered |
 |---|---|

@@ -13,7 +13,7 @@
 //! - B-5: event-stream subscribers cannot take the last worker, so with every
 //!   worker a stream may have held, a command is still served.
 //!
-//! And whom a request is addressed to (ADR 0000): every route is answered to
+//! And whom a request is addressed to (ADR 0330): every route is answered to
 //! a name that can be this server's own, and none to any other.
 //!
 //! Every server here is started on port 0 and asked where it landed, so no

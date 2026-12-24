@@ -1,4 +1,4 @@
-# 0000: the control plane answers only a request addressed to this server by a name that can be its own: an address, a local name, a reverse proxy's name, or one given with `--control-host`
+# 0330: the control plane answers only a request addressed to this server by a name that can be its own: an address, a local name, a reverse proxy's name, or one given with `--control-host`
 
 - Status: decided, 2026-12-24
 - Recorded by: the owner's agent harness, in the pull request that adds this record
