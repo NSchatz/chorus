@@ -1,4 +1,4 @@
-# 0000: a speaker's image holds its audio memory in internal RAM when it is linked, the session's two buffers live in external RAM, and an image that would run short is refused
+# 0344: a speaker's image holds its audio memory in internal RAM when it is linked, the session's two buffers live in external RAM, and an image that would run short is refused
 
 - Status: decided, 2026-12-24
 - Recorded by: the owner's agent harness, in the pull request that adds this record

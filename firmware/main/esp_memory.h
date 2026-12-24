@@ -7,7 +7,7 @@
  * (firmware/check/endpoint_scan.c, EXTERNAL_RAM_UNIT), and what it hands out is
  * the session's two buffers and nothing else (rule 3 of
  * firmware/endpoint-units.conf,
- * docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md).
+ * docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md).
  *
  * Compiled only by ESP-IDF and claimed no more than the rest of the binding. */
 

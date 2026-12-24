@@ -189,7 +189,7 @@ idf_component_register(
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CHORUS_TARGET_ESP32S3=1)
 # No function of chorus's own takes more than half of a 4 KiB task stack in one
 # frame. The amplifier's fault watch took 4672 bytes of its 4096, which no host
-# build could see (docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md).
+# build could see (docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md).
 # The host build has the same rule at its own compiler's size (firmware/Makefile);
 # the vendored units' -w below turns it off for them. Held by
 # tools/conventions/check-c-flags.sh.

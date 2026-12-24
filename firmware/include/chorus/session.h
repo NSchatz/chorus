@@ -161,7 +161,7 @@ size_t chorus_session_voice_capture(chorus_session_voice_t *voice, const int16_t
  * the playout path, and nothing that needs internal RAM touches them (no
  * interrupt, no I2S DMA, not the audio writer's task), so the board takes them
  * from external RAM, once, at boot (firmware/main/esp_memory.c,
- * docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md). A host
+ * docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md). A host
  * program hands in a static. One run at a time uses them. */
 
 /* One read at a time, and a buffer big enough that the largest frame the

@@ -84,7 +84,7 @@ extern const char sync_conf_end[] __asm__("_binary_sync_conf_end");
 /* Both tasks' stacks are static, in internal RAM, like the playout path's
  * memory (esp_playout.c): an image they do not fit in does not link, where a
  * stack the heap could not give was a speaker that stayed silent
- * (docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md).
+ * (docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md).
  * tools/firmware-ram-check.sh looks for them by name in the built image. */
 static StackType_t session_stack[SESSION_STACK_BYTES];
 static StaticTask_t session_control;

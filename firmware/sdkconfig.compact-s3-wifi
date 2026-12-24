@@ -40,7 +40,7 @@ CONFIG_MBEDTLS_CIPHER_MODE_CTR=y
 # Beside the jitter buffer, the sound chain and the task stacks there is not
 # enough internal RAM for a radio's driver under the rules the wired boards
 # have: the sum left a new speaker nothing while it is being set up
-# (docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md). So on this
+# (docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md). So on this
 # board memory that nobody asks to be internal comes from external RAM first:
 # the driver's and lwIP's frames and state, and every plain malloc(). What a
 # DMA or an interrupt touches is asked for by capability and stays inside. The
@@ -53,6 +53,9 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
 # each in internal RAM, 16 unless said (6 is Espressif's own "Memory saving"
 # rank for this chip with PSRAM, docs/en/api-guides/wifi-driver/
 # wifi-performance-and-power-save.rst in the pinned v6.1), and a block-ack
-# window of 16, kept here at the 6 the receive buffers are counted for.
+# window of 16, kept here at the 6 the receive buffers are counted for. It also
+# lifts TCP's own limit on segments that arrive out of order
+# (CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS becomes 0); the 5,760-byte receive window
+# bounds them to about four.
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
 CONFIG_ESP_WIFI_RX_BA_WIN=6

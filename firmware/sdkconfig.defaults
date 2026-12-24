@@ -23,7 +23,7 @@ CONFIG_SPIRAM_MODE_OCT=y
 # bytes of internal RAM that only the processor touches; with 4 KiB it is 8,344
 # at most (every block size, counted on the host with malloc wrapped,
 # 2026-12-24). Until
-# docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md
+# docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md
 # this file set CONFIG_SPIRAM_USE_MALLOC=n and said that it kept DMA descriptors
 # out of external RAM. It did nothing: the option is one of a Kconfig choice, "n"
 # selects no other member, and every image was built with it on. What keeps DMA

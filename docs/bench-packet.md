@@ -283,7 +283,7 @@ opens. The run takes under a minute after the console answers. Nothing is graded
 the figures feed the playout and DSP budgets. **For now the `dsp_` figures will not come:** the
 reply is `error dsp-cost reason=chain-failed detail="no memory for a 72792 byte chain"`, because
 the image holds the playout path's chain in internal RAM from the start and no block that large is
-left for a second one (`docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md`; v0.3.0
+left for a second one (`docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md`; v0.3.0
 had no room for it either). The report is FAIL with that line, and the decode figures are in it. What changes: goal 6's host-only decode cost gets its S3 counterpart and
 the DSP chain gets its first figure anywhere on the chip, so a headroom claim for the chain can
 cite a report; if the stack figure is small, the console's 16 KB stack (ASSUMED) grows.
@@ -863,7 +863,7 @@ off in every build.
 version=<A's version>`, `chorus-identity: identity id=chorus-<12 hex> key=<fingerprint>
 id_made_this_boot=1 key_made_this_boot=1`, then the session reaching the server; on the server
 `endpoint adopted id=chorus-<12 hex>`. Paste the `chorus-memory: everything is started` line too:
-the memory the board really had left is this session's question (ADR 0000).
+the memory the board really had left is this session's question (ADR 0344).
 Power-cycle the board. Expected: the same id and key with `id_made_this_boot=0
 key_made_this_boot=0`, and the server reports the session `verdict=known`, not adopted again.
 

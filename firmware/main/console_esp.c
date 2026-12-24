@@ -158,7 +158,7 @@ static void read_resources(void *ctx, chorus_console_resources_t *out)
  * is (esp_playout.c), so the figure is the one the endpoint pays and not a
  * slower external-RAM one. An image that holds that chain has no 72 KB block
  * left for a second, so today the answer is the command's no-memory refusal by
- * name (docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md). */
+ * name (docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md). */
 static void *dsp_alloc_internal(size_t bytes)
 {
     return heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);

@@ -34,7 +34,7 @@ static size_t block_bytes;
 /* The path's large memory is static, in internal RAM (rule 3 of
  * firmware/endpoint-units.conf), so that an image it does not fit in is one
  * that does not link. Taken from the heap at boot it was a speaker that stayed
- * silent instead (docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md).
+ * silent instead (docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md).
  * tools/firmware-ram-check.sh looks for these objects by name in the built
  * image (firmware/check/internal-ram.list). */
 static uint8_t playout_ring[CHORUS_PLAYOUT_IMAGE_RING_BYTES];

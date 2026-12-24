@@ -146,7 +146,7 @@ static const char *const AMP_DRIVER_UNIT = "firmware/src/amp.c";
 static const char *const OTA_GLUE_UNIT = "firmware/main/esp_ota.c";
 
 /* The one unit that may ask for external RAM
- * (docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md): it takes
+ * (docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md): it takes
  * the session's two buffers there and nothing else. Named here for the same
  * reason. */
 static const char *const EXTERNAL_RAM_UNIT = "firmware/main/esp_memory.c";

@@ -32,6 +32,6 @@ CONFIG_SPIRAM_MODE_QUAD=y
 # Nothing about malloc() here, on purpose: the emulated board gives out memory
 # by the rules a speaker's does (sdkconfig.defaults), so that the run which
 # measures what is left at boot (tools/qemu-boot-run.sh) measures them. Until
-# docs/decisions/0000-the-speaker-image-fits-its-internal-ram.md it had two rules
+# docs/decisions/0344-the-speaker-image-fits-its-internal-ram.md it had two rules
 # of its own, because the session's 32 KiB stack came from the heap and found no
 # block that large; the stack is part of the image now.
