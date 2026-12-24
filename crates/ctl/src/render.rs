@@ -9,6 +9,7 @@
 //! Without it the output is a table or `key: value` lines for a person. That
 //! form is not a contract; scripts use `--json`.
 
+use chorus_control::catalog::one_line;
 use chorus_control::json::{self, Value};
 
 use crate::parse::{Target, View};
@@ -30,7 +31,7 @@ fn plain(value: &Value) -> String {
         Value::Bool(false) => "no".to_string(),
         Value::Num(digits) => digits.clone(),
         Value::Str(text) if text.is_empty() => "-".to_string(),
-        Value::Str(text) => text.clone(),
+        Value::Str(text) => one_line(text).into_owned(),
         Value::Arr(items) if items.is_empty() => "-".to_string(),
         Value::Arr(items)
             if items
@@ -786,6 +787,17 @@ mod tests {
         assert_eq!(
             text,
             "A              LONGER\none            x\na-longer-cell  -\n"
+        );
+    }
+
+    #[test]
+    fn what_a_speaker_says_of_itself_stays_in_its_row() {
+        let state = json::parse(r#"{"speakers":[{"id":"den","software":"1.0\nx"}]}"#).unwrap();
+        assert_eq!(
+            endpoints(&state),
+            r"SPEAKER  NAME  ROOM  PRESENT  LINK  SOFTWARE  ROLES
+den      -     -     -        -     1.0\nx    -
+"
         );
     }
 
