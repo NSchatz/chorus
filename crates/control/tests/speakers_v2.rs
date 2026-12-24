@@ -14,6 +14,7 @@ mod common;
 
 use chorus_control::json::{self, Value};
 use chorus_control::persist::{load, render, STATE_FORMAT};
+use chorus_control::rooms::InputId;
 use chorus_control::speakers::{KeyChange, MAX_SPEAKERS};
 use chorus_control::zones::{Zone, Zones};
 
@@ -434,6 +435,67 @@ fn the_registry_is_bounded_and_says_so_by_name() {
         "id-not-an-identifier"
     );
     assert_eq!(zones.encode_state(), before, "nothing moved");
+}
+
+/// Which speakers the server may forget to make room for a new one: those
+/// that came and that nobody did anything with.
+#[test]
+fn a_speaker_is_unclaimed_until_somebody_uses_it() {
+    let input = InputId::parse(&format!("{}/line-1", A)).unwrap();
+    for (what, command) in [
+        (
+            "it was named",
+            format!(r#"{{"v":2,"t":"speaker_name","speaker":"{A}","name":"Den"}}"#),
+        ),
+        (
+            "it was assigned a room",
+            format!(r#"{{"v":2,"t":"speaker_room","speaker":"{A}","room":"living"}}"#),
+        ),
+        (
+            "it attached itself to a room",
+            format!(r#"{{"v":2,"t":"attach","zone":"kitchen","endpoint":"{A}"}}"#),
+        ),
+        (
+            "an input of it has a label",
+            format!(
+                r#"{{"v":2,"t":"input_label","input":"{A}/line-1","name":"Records","role":"line-in"}}"#
+            ),
+        ),
+        (
+            "an input of it plays by itself",
+            format!(
+                r#"{{"v":2,"t":"autoplay","input":"{A}/line-1","target":"living","enabled":true}}"#
+            ),
+        ),
+        (
+            "an alarm plays an input of it",
+            format!(
+                r#"{{"v":2,"t":"alarm_set","alarm":"wake","target":"living","time":"06:45","days":[],"source":"line-in:{A}/line-1","volume":0.300,"ramp_s":30,"duration_min":0,"enabled":true}}"#
+            ),
+        ),
+        (
+            "a room plays an input of it",
+            format!(r#"{{"v":2,"t":"take","target":"living","source":"line-in:{A}/line-1"}}"#),
+        ),
+    ] {
+        let mut zones = house();
+        for id in [A, B] {
+            zones.speaker_adopted(id, KEY_A).unwrap();
+        }
+        zones.offer_input(input.clone());
+        assert!(zones.speaker_unclaimed(A), "before {what}");
+        apply(&mut zones, &command);
+        assert!(!zones.speaker_unclaimed(A), "{what}");
+        assert!(zones.speaker_unclaimed(B), "and only that one: {what}");
+    }
+
+    // A session of it is up, for as long as one is.
+    let mut zones = house();
+    zones.speaker_adopted(A, KEY_A).unwrap();
+    zones.speaker_session_up(A, "sw", &players());
+    assert!(!zones.speaker_unclaimed(A));
+    zones.speaker_session_down(A);
+    assert!(zones.speaker_unclaimed(A));
 }
 
 // --- the state file: format 5 ----------------------------------------------

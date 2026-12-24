@@ -2429,6 +2429,26 @@ impl Zones {
         changed
     }
 
+    /// Whether nobody would miss speaker `id` if the server forgot it to make
+    /// room for another (docs/decisions/0000-adoption-bound.md): it was never
+    /// named, it is in no room, however it got there, nothing a person set or
+    /// is playing names an input of it, and no session of it is up. Such a
+    /// speaker is adopted again when it comes back, as it was before.
+    pub fn speaker_unclaimed(&self, id: &str) -> bool {
+        let of = |source: &Source| matches!(source, Source::LineIn(i) if i.endpoint == id);
+        let kept = self
+            .speakers
+            .get(id)
+            .is_some_and(|s| s.named || s.room.is_some() || s.now.present())
+            || self.room_of_endpoint(id).is_some()
+            || self.bonded_in(id).is_some()
+            || self.labels.iter().any(|l| l.input.endpoint == id)
+            || self.autoplay.iter().any(|a| a.input.endpoint == id)
+            || self.alarms.iter().any(|a| of(&a.source))
+            || self.sources.iter().any(|(_, s)| of(s));
+        !kept
+    }
+
     /// Say what the mic gate of speaker `id` is, from its own `mic_state`
     /// (the hardware switch, 0063; the protocol has no message that opens
     /// it): `live` or muted. Never persisted, and back to muted when the
