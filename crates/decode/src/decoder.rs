@@ -891,6 +891,9 @@ fn hint_says_aac(hint: &Hint) -> bool {
 }
 
 #[cfg(test)]
+mod bounds;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
