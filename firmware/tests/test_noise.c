@@ -220,6 +220,36 @@ static size_t id_payload(const char *id, uint8_t *out)
     return len + 1;
 }
 
+/* What may be a peer's id, from the list the Rust side is held to as well
+ * (crates/protocol/tests/peer_ids.rs). */
+static void the_listed_ids_are_taken_and_refused(void)
+{
+    chorus_section("what may be a peer's id: fixtures/protocol/v2/noise/peer_ids.fields");
+    static char fields[TEXT_CAP];
+    int read_ok = load("fixtures/protocol/v2/noise/peer_ids.fields", fields, sizeof(fields));
+    chorus_check(read_ok, "fixtures/protocol/v2/noise/peer_ids.fields is readable");
+    if (!read_ok) {
+        return;
+    }
+    static const char *const KINDS[2] = {"take", "refuse"};
+    for (int refused = 0; refused < 2; refused++) {
+        int listed = 0;
+        for (;; listed++) {
+            char key[32];
+            uint8_t id[300];
+            snprintf(key, sizeof(key), "%s.%d", KINDS[refused], listed);
+            long len = field_bytes(fields, key, id, sizeof(id));
+            if (len < 0) {
+                break;
+            }
+            const char *problem = chorus_v2_id_problem(id, (size_t)len);
+            chorus_check((problem != NULL) == refused, "%s, %ld bytes: %s", key, len,
+                         (problem != NULL) ? problem : "an id");
+        }
+        chorus_check(listed > 10, "%d ids under `%s`", listed, KINDS[refused]);
+    }
+}
+
 static void the_chorus_session_vectors_are_reproduced(void)
 {
     chorus_section("chorus v2 session vectors from the public test keys");
@@ -509,6 +539,7 @@ int main(void)
 {
     chorus_check(chorus_noise_setup() == CHORUS_NOISE_OK, "psa_crypto_init");
     cacophony_in_both_roles();
+    the_listed_ids_are_taken_and_refused();
     the_chorus_session_vectors_are_reproduced();
     the_fingerprints_in_the_refusal_vector_are_reproduced();
     the_handshake_fails_closed();

@@ -21,7 +21,7 @@
 
 mod common;
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::Command;
@@ -73,6 +73,7 @@ fn wait_for_control(address: &str) -> bool {
     false
 }
 
+#[track_caller]
 fn request(address: &str, head: &str, body: &str) -> String {
     let mut socket = TcpStream::connect(address).expect("the control channel is listening");
     socket
@@ -80,9 +81,7 @@ fn request(address: &str, head: &str, body: &str) -> String {
         .unwrap();
     write!(socket, "{}{}", head, body).expect("the request goes up");
     socket.flush().unwrap();
-    let mut response = String::new();
-    let _ = socket.read_to_string(&mut response);
-    response
+    common::read_answer(&mut socket, &format!("{}{}", head, body))
 }
 
 fn post(address: &str, body: &str) -> String {
