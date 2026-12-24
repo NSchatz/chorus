@@ -15,6 +15,14 @@ class ChorusProtocolError(ChorusError):
     """The server answered with something the control plane does not declare."""
 
 
+class ChorusBusyError(ChorusProtocolError):
+    """The server is there, and all its control workers are busy (HTTP 503)."""
+
+
+class ChorusNameError(ChorusError):
+    """The server does not answer to the name it was asked by (HTTP 421)."""
+
+
 class ChorusUnsupportedError(ChorusError):
     """The server does not offer what this client needs (catalog version 2)."""
 

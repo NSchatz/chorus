@@ -1,0 +1,1 @@
+- A stream address stored with white space around it, such as the invisible space that copying from a web page can bring along, is refused with the reason instead of accepted.

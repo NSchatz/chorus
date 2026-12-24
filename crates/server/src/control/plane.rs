@@ -12,6 +12,7 @@ use chorus_hostctl::ThreadRegistry;
 use super::routes::serve_connection;
 use super::{ControlRefused, ControlState};
 use crate::hostreport::register_ordinary_thread;
+use crate::listening::{accept_each, serve_each};
 
 /// One control worker's slot.
 struct Slot {
@@ -86,17 +87,15 @@ impl ControlPlane {
             let ready = ready.clone();
             let returning = free_tx.clone();
             thread::spawn(move || {
-                register_ordinary_thread(&format!("control-worker-{}", index), &registry);
+                let role = format!("control-worker-{}", index);
+                register_ordinary_thread(&role, &registry);
                 if ready.send(()).is_err() {
                     return;
                 }
                 drop(ready);
-                for connection in jobs {
+                serve_each(&role, index, jobs, &returning, |connection| {
                     serve_connection(connection, &state);
-                    if returning.send(index).is_err() {
-                        return;
-                    }
-                }
+                });
             });
             self.slots.push(Slot { to_worker });
             if free_tx.send(index).is_err() {
@@ -121,24 +120,25 @@ impl ControlPlane {
             free,
             ..
         } = self;
-        while keep.load(Ordering::SeqCst) {
-            let (connection, peer) = match listener.accept() {
-                Ok(v) => v,
-                Err(_) => return,
-            };
-            let _ = connection.set_nodelay(true);
-            let index = match free.try_recv() {
-                Ok(index) => index,
-                Err(_) => {
-                    state.turned_away.fetch_add(1, Ordering::Relaxed);
-                    refuse_busy(connection, peer, slots.len());
-                    continue;
+        accept_each(
+            "the control listener",
+            &listener,
+            &keep,
+            |connection, peer| {
+                let _ = connection.set_nodelay(true);
+                match free.try_recv() {
+                    // A free worker is waiting for this, whatever happened
+                    // to the connections it served before.
+                    Ok(index) => {
+                        let _ = slots[index].to_worker.send(connection);
+                    }
+                    Err(_) => {
+                        state.turned_away.fetch_add(1, Ordering::Relaxed);
+                        refuse_busy(connection, peer, slots.len());
+                    }
                 }
-            };
-            if slots[index].to_worker.send(connection).is_err() {
-                return;
-            }
-        }
+            },
+        );
     }
 }
 
@@ -166,4 +166,112 @@ fn refuse_busy(mut connection: TcpStream, peer: SocketAddr, workers: usize) {
          workers={}",
         peer, workers
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Read};
+    use std::time::{Duration, Instant};
+
+    use chorus_control::zones::{Zone, Zones};
+
+    use super::super::lock;
+    use super::*;
+
+    /// A plane of ONE worker over one room, running until it is dropped.
+    struct Running {
+        address: String,
+        state: Arc<ControlState>,
+        keep: Arc<AtomicBool>,
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            // The accept loop looks at the flag after its next connection.
+            self.keep.store(false, Ordering::SeqCst);
+            let _ = TcpStream::connect(&self.address);
+        }
+    }
+
+    impl Running {
+        /// `prepare` is given the plane before its accept loop runs.
+        fn start(prepare: impl FnOnce(&ControlPlane)) -> Running {
+            let mut zones = Zones::new("127.0.0.1:4010");
+            zones.add(Zone::new("kitchen")).unwrap();
+            let state = Arc::new(ControlState::new(zones, None));
+            let mut plane = ControlPlane::bind("127.0.0.1:0", Arc::clone(&state)).unwrap();
+            prepare(&plane);
+            let address = plane.address().to_string();
+            let (ready, up) = mpsc::channel();
+            plane.spawn_workers(1, Arc::new(ThreadRegistry::new()), ready);
+            up.recv_timeout(Duration::from_secs(30)).unwrap();
+            let keep = Arc::new(AtomicBool::new(true));
+            let running = Arc::clone(&keep);
+            thread::spawn(move || plane.accept_loop(running));
+            Running {
+                address,
+                state,
+                keep,
+            }
+        }
+
+        /// All that one request is answered with, on a connection of its own.
+        fn ask(&self, request: &str, body: &str) -> io::Result<String> {
+            let mut socket = TcpStream::connect(&self.address)?;
+            socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+            write!(
+                socket,
+                "{} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\n\r\n{}",
+                request,
+                self.address,
+                body.len(),
+                body
+            )?;
+            let mut answer = String::new();
+            socket.read_to_string(&mut answer)?;
+            Ok(answer)
+        }
+
+        /// The state, asked for until the plane serves it: the one worker may
+        /// still be on its way back from the request before, and is then
+        /// honestly busy.
+        fn state_is_served(&self) -> String {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                match self.ask("GET /api/state", "") {
+                    Ok(answer) if answer.starts_with("HTTP/1.1 200 OK") => return answer,
+                    other => assert!(Instant::now() < deadline, "never served: {:?}", other),
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    /// The planted panic holds the room model's lock, so what is served
+    /// afterwards says that both came back: the one worker and the lock.
+    #[test]
+    fn a_request_that_panics_ends_alone_and_its_worker_serves_the_next_one() {
+        let plane = Running::start(|_| {});
+        *lock(&plane.state.before_broadcast) = Some(Box::new(|_| panic!("planted")));
+        let answer = plane
+            .ask(
+                "POST /api/command",
+                r#"{"v":1,"t":"mute","zone":"kitchen","muted":true}"#,
+            )
+            .expect("the connection is closed");
+        assert_eq!(answer, "", "nothing was said on the one that panicked");
+        let state = plane.state_is_served();
+        assert!(state.contains(r#""id":"kitchen""#), "{}", state);
+    }
+
+    /// A listener that never waits fails every `accept` that finds nobody
+    /// there (`EAGAIN`): the call's own error, before and between requests.
+    #[test]
+    fn a_failed_accept_does_not_close_the_control_plane() {
+        let plane = Running::start(|plane| plane.listener.set_nonblocking(true).unwrap());
+        for _ in 0..3 {
+            plane.state_is_served();
+        }
+    }
 }

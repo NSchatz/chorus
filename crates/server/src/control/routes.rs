@@ -15,6 +15,7 @@ use super::http::{
     REQUEST_DEADLINE, WRITE_TIMEOUT,
 };
 use super::ControlState;
+use crate::addressed::Refusal;
 
 /// Serve one connection, whatever it turns out to be, and return the worker's
 /// thread to the pool.
@@ -44,6 +45,18 @@ pub(super) fn serve_connection(connection: TcpStream, state: &Arc<ControlState>)
     let version = requested_version(&request.path);
     // Who is asking, for the one route that is served to one address.
     let peer = connection.peer_addr().ok().map(|a| a.ip().to_canonical());
+    // No route answers a request that is not addressed to this server.
+    let Ok(own) = connection.local_addr() else {
+        return;
+    };
+    if let Some(refusal) =
+        state
+            .hosts
+            .refusal(request.host.as_deref(), request.over_https, own.port())
+    {
+        refuse_misdirected(&mut connection, state, &request, &path, &refusal, peer);
+        return;
+    }
     // (ADR 0200) The recording upload: its rules and its bound are checked
     // against the head, and only then is its body read.
     if let Some(declared) = request.upload {
@@ -190,6 +203,46 @@ pub(super) fn serve_connection(connection: TcpStream, state: &Arc<ControlState>)
             "application/json",
             "{\"v\":1,\"t\":\"error\",\"field\":\"\",\"detail\":\"no such route\"}",
         ),
+    }
+}
+
+/// Refuse a request that is not addressed to this server: an error message
+/// under `/api/`, where a program reads it, and plain text everywhere else,
+/// where a person has the address open in a browser.
+fn refuse_misdirected(
+    connection: &mut TcpStream,
+    state: &Arc<ControlState>,
+    request: &Request,
+    path: &str,
+    refusal: &Refusal,
+    peer: Option<IpAddr>,
+) {
+    if request.method == "POST" {
+        state.refused.fetch_add(1, Ordering::Relaxed);
+    }
+    if let Some(line) = &refusal.log {
+        println!(
+            "chorus-server: {} peer={}",
+            line,
+            peer.map_or("unknown".to_string(), |ip| ip.to_string())
+        );
+    }
+    if request.upload.is_some() {
+        refuse_unread(connection, refusal.status, &refusal.detail);
+    } else if path.starts_with("/api/") {
+        respond(
+            connection,
+            refusal.status,
+            "application/json",
+            &error_body(&refusal.detail),
+        );
+    } else {
+        respond_to_browser(
+            connection,
+            refusal.status,
+            "text/plain; charset=utf-8",
+            &format!("{}\n", refusal.detail),
+        );
     }
 }
 

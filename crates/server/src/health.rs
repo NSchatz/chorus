@@ -43,7 +43,9 @@ pub fn probe(address: &str, timeout: Duration) -> Result<String, String> {
         .map_err(|e| format!("cannot set timeouts: {e}"))?;
     write!(
         stream,
-        "GET /api/state HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        // The address it dialled, which the server answers to whatever name
+        // the probe was given (`crate::addressed`).
+        "GET /api/state HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n"
     )
     .map_err(|e| format!("cannot send the request to {address}: {e}"))?;
     let mut status = String::new();

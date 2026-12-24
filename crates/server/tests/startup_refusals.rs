@@ -495,6 +495,13 @@ const REFUSALS: &[Refusal] = &[
         ..ARGUMENT
     },
     Refusal {
+        name: "server id with a bell",
+        args: "@kept --server-id den\u{7}",
+        stopped: IDENTITY_REFUSED,
+        phrase: "configuration refused: --server-id cannot be used: an id is one line of text",
+        ..ARGUMENT
+    },
+    Refusal {
         name: "identity directory cannot be made",
         args: "@control --identity-dir {dir}/plain-file/id",
         stopped: IDENTITY_REFUSED,
@@ -514,7 +521,9 @@ const REFUSALS: &[Refusal] = &[
         name: "adoptions refused",
         args: "--identity-dir {dir}/bad-pins",
         stopped: IDENTITY_REFUSED,
-        phrase: "the server identity could not be loaded: {dir}/bad-pins/adopted-endpoints: ",
+        phrase: "the server identity could not be loaded: {dir}/bad-pins/adopted-endpoints: \
+                 line 1: a key is 64 hex digits. Each line keeps one speaker's key, so none is \
+                 skipped: correct this one, or delete it and",
         leaves: "bad-pins/server.key",
         ..ARGUMENT
     },

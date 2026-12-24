@@ -402,6 +402,9 @@ impl Shared {
                         self.record(Seen::Other { conn, first });
                         break;
                     };
+                    // Retained, acknowledged and logged as one step: the log stays locked over
+                    // the three, so a test that saw one of them finds the others.
+                    let mut log = self.log.lock().unwrap();
                     if let Seen::Publish {
                         topic,
                         payload,
@@ -418,7 +421,7 @@ impl Shared {
                             let _ = stream.write_all(&[0x40, 0x02, id[0], id[1]]);
                         }
                     }
-                    self.record(seen);
+                    log.push(seen);
                 }
                 12 if connected && first == 0xC0 && body.is_empty() => {
                     self.record(Seen::PingReq { conn });
@@ -443,7 +446,9 @@ impl Shared {
         }
         let _ = stream.shutdown(Shutdown::Both);
         // A connection that ended with no DISCONNECT has its will published
-        // [MQTT-3.1.2-8]; a DISCONNECT discards it [MQTT-3.14.4-3].
+        // [MQTT-3.1.2-8]; a DISCONNECT discards it [MQTT-3.14.4-3]. Retained
+        // and logged as one step, as a PUBLISH is.
+        let mut log = self.log.lock().unwrap();
         let mut will_published = false;
         if !clean {
             if let Some((topic, message, _, retain)) = will {
@@ -453,7 +458,7 @@ impl Shared {
                 will_published = true;
             }
         }
-        self.record(Seen::Closed {
+        log.push(Seen::Closed {
             conn,
             clean,
             will_published,

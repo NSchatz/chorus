@@ -23,7 +23,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 use crate::codec::{HEADER_LEN, MAX_PAYLOAD_LEN};
-use crate::v2::adoption::{KeyChange, Verdict, MAX_ID_LEN};
+use crate::v2::adoption::{id_problem, KeyChange, Verdict};
 use crate::v2::catalog::{RefusalReason, Suite, Type, MAGIC, PROTOCOL_VERSION};
 use crate::v2::codec::{decode_frame, encode, Outcome};
 use crate::v2::messages::{
@@ -40,7 +40,8 @@ pub const MAX_RECORD_PLAINTEXT: usize = MAX_PAYLOAD_LEN - TAG_LEN;
 /// Who this side is: an id and a long-term key.
 #[derive(Debug, Clone)]
 pub struct Identity {
-    /// The id the peer pins this side's key to (1 to 255 bytes of UTF-8).
+    /// The id the peer pins this side's key to ([`id_problem`] says what may
+    /// be one).
     pub id: String,
     /// The long-term key pair.
     pub keypair: Keypair,
@@ -154,10 +155,10 @@ pub fn prologue(protocol_version: u16, suite: Suite) -> [u8; 7] {
 
 /// The id payload of Noise messages 2 and 3: a length byte, then UTF-8.
 pub fn id_payload(id: &str) -> Result<Vec<u8>, SessionError> {
-    if id.is_empty() || id.len() > MAX_ID_LEN {
+    if let Some(problem) = id_problem(id) {
         return Err(SessionError::Protocol(format!(
-            "an id is 1 to 255 bytes, not {}",
-            id.len()
+            "this side's id cannot be used: {}",
+            problem
         )));
     }
     let mut out = vec![id.len() as u8];
@@ -165,14 +166,15 @@ pub fn id_payload(id: &str) -> Result<Vec<u8>, SessionError> {
     Ok(out)
 }
 
-fn parse_id(payload: &[u8]) -> Result<String, SessionError> {
-    let bad = || SessionError::Protocol("the handshake payload is not an id".to_string());
-    let (&n, rest) = payload.split_first().ok_or_else(bad)?;
-    let n = n as usize;
-    if n == 0 || rest.len() < n {
-        return Err(bad());
+/// The peer's id out of that payload, or what is wrong with it.
+fn parse_id(payload: &[u8]) -> Result<String, &'static str> {
+    let (&n, rest) = payload.split_first().ok_or("it is missing")?;
+    let id = rest.get(..n as usize).ok_or("it is cut short")?;
+    let id = std::str::from_utf8(id).map_err(|_| "an id is UTF-8")?;
+    match id_problem(id) {
+        Some(problem) => Err(problem),
+        None => Ok(id.to_string()),
     }
-    String::from_utf8(rest[..n].to_vec()).map_err(|_| bad())
 }
 
 /// Read one whole frame: its type byte and payload.
@@ -220,6 +222,14 @@ pub fn refuse<W: Write>(w: &mut W, reason: RefusalReason, detail: &str) {
         w,
         &Message::SessionRefused(SessionRefused { reason, detail }),
     );
+}
+
+/// Refuse a peer over its id: the answer and the error say what is wrong with
+/// the id and do not repeat it.
+fn refuse_id<W: Write>(w: &mut W, whose: &str, problem: &str) -> SessionError {
+    let detail = format!("the {}'s id cannot be used: {}", whose, problem);
+    refuse(w, RefusalReason::HandshakeFailed, &detail);
+    SessionError::Protocol(detail)
 }
 
 /// The server's side of the handshake.
@@ -319,7 +329,7 @@ where
             return Err(e.into());
         }
     };
-    let peer_id = parse_id(&payload)?;
+    let peer_id = parse_id(&payload).map_err(|p| refuse_id(stream, "endpoint", p))?;
     let verdict = check(&peer_id, &transport.remote_static);
     match &verdict {
         Verdict::KeyChanged { pinned, offered } => {
@@ -339,6 +349,7 @@ where
             );
             return Err(SessionError::Removed { id: peer_id });
         }
+        Verdict::NotAnId { problem } => return Err(refuse_id(stream, "endpoint", problem)),
         Verdict::Adopted | Verdict::Known => {}
     }
     Ok(Established {
@@ -404,7 +415,8 @@ where
             )))
         }
     };
-    let server_id = parse_id(&initiator.read_message2(&response.noise)?)?;
+    let server_id = parse_id(&initiator.read_message2(&response.noise)?)
+        .map_err(|p| refuse_id(stream, "server", p))?;
     let server_key = initiator.remote_static().ok_or(NoiseError::OutOfOrder)?;
     let verdict = check(&server_id, &server_key);
     match &verdict {
@@ -425,6 +437,7 @@ where
             );
             return Err(SessionError::Removed { id: server_id });
         }
+        Verdict::NotAnId { problem } => return Err(refuse_id(stream, "server", problem)),
         Verdict::Adopted | Verdict::Known => {}
     }
     let (message3, transport) = initiator.write_message3(&id_payload(&me.id)?)?;
