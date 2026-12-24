@@ -56,7 +56,14 @@ file's own comments list every argument worth setting. At least:
 - `--zone <zone>`: the room it plays.
 - `--discover` and/or `--server <host:4010>`: where the server is. With `--discover` the
   endpoint looks for the server by multicast DNS first and falls back to the static address.
-- `--control <host:4020>`: the server's control plane (volume, mute, grouping).
+- `--control <host:4020>`: the server's control plane (volume, mute, grouping). Once it has
+  answered, it also says where to play from, ahead of `--discover` and `--server`. For a server
+  that listens on every address (`--listen 0.0.0.0:4010`) that is this same `<host>` with the
+  server's audio port, so give the server's own address and not a reverse proxy's, and let a
+  container publish the audio port under its own number. The journal says so:
+  `server-located how=control-host address=... because=the state says 0.0.0.0:4010, ...`. If it
+  says `127.0.0.1:4010` there and the server cannot be reached, the server was started without
+  `--listen 0.0.0.0:4010` and takes no speaker on another machine.
 - `--device <name>`: the ALSA device; `aplay -L` (package `alsa-utils`) lists them.
 - `--max-volume <0.000-1.000>`: this speaker's own volume ceiling (default 1.000). Nothing the
   server or the control plane sends plays above it, and until the server's first `room_volume`

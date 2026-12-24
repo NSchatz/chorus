@@ -26,7 +26,7 @@
 //! its correction when the offset goes stale.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -53,7 +53,8 @@ pub struct ZoneFacts {
     pub name: String,
     /// The group whose stream this zone plays.
     pub group: String,
-    /// Where that group's stream is served.
+    /// Where that group's stream is served, as the state says it
+    /// ([`stand_in`] is what to dial).
     pub audio: String,
     /// Whether the zone is muted.
     pub muted: bool,
@@ -61,6 +62,45 @@ pub struct ZoneFacts {
     pub volume_thousandths: u32,
     /// The serial of the state message this came from.
     pub serial: u64,
+}
+
+/// What to dial in place of `audio`, the address the state gives a group's
+/// stream, where that text does not name the server from here; `None` where it
+/// can be dialled as it stands.
+///
+/// `audio` is the server's own `--listen` unless the owner gave the group
+/// another address, so it may be `0.0.0.0` (every address the server has) or
+/// `127.0.0.1` (its own machine alone), and dialled on a speaker both are the
+/// speaker. The state is one text for every subscriber, so the subscriber puts
+/// in what the server cannot know: the host it reached the control plane at
+/// (`control`, a `--control` address), with the state's port. A loopback
+/// address stays when the control plane is on this machine too: there it is
+/// right, and may be the only one that answers.
+pub fn stand_in(audio: &str, control: &str) -> Option<String> {
+    let (host, port) = audio.rsplit_once(':')?;
+    let (control_host, _) = control.rsplit_once(':')?;
+    let ip = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+        .map(|ip| ip.to_canonical());
+    let every_address = ip.is_ok_and(|ip| ip.is_unspecified());
+    let loopback = ip.map_or(host.eq_ignore_ascii_case("localhost"), |ip| {
+        ip.is_loopback()
+    });
+    (every_address || (loopback && !is_this_machine(control)))
+        .then(|| format!("{control_host}:{port}"))
+}
+
+/// Whether `address` is one of this machine's own: a UDP socket can be bound
+/// to it, which sends nothing.
+fn is_this_machine(address: &str) -> bool {
+    address.to_socket_addrs().is_ok_and(|mut found| {
+        found.any(|mut a| {
+            a.set_port(0);
+            UdpSocket::bind(a).is_ok()
+        })
+    })
 }
 
 /// What the endpoint knows about its own zone right now.
@@ -459,7 +499,7 @@ impl ControlLink {
 
     fn connect(&self) -> std::io::Result<TcpStream> {
         let mut last = None;
-        for address in std::net::ToSocketAddrs::to_socket_addrs(&self.address)? {
+        for address in self.address.to_socket_addrs()? {
             match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
                 Ok(connection) => {
                     let _ = connection.set_nodelay(true);
@@ -687,6 +727,50 @@ mod tests {
         assert_eq!(watch.moves(), 1);
         watch.absorb(&moved, "kitchen");
         assert_eq!(watch.moves(), 1, "the same address again is not a move");
+    }
+
+    #[test]
+    fn an_address_that_means_this_machine_gives_way_to_the_control_planes_host() {
+        // 192.0.2.10 and 2001:db8::10 are documentation addresses, so no
+        // machine's own; no name is resolved and nothing is sent.
+        const ELSEWHERE: &str = "192.0.2.10:4020";
+        for (audio, control, dialled) in [
+            ("0.0.0.0:4010", ELSEWHERE, "192.0.2.10:4010"),
+            ("0.0.0.0:4011", ELSEWHERE, "192.0.2.10:4011"),
+            ("[::]:4010", ELSEWHERE, "192.0.2.10:4010"),
+            ("[::]:4010", "[2001:db8::10]:4020", "[2001:db8::10]:4010"),
+            ("0.0.0.0:4010", "chorus.example:4020", "chorus.example:4010"),
+            ("0.0.0.0:4010", "127.0.0.1:4020", "127.0.0.1:4010"),
+            ("127.0.0.1:4010", ELSEWHERE, "192.0.2.10:4010"),
+            ("[::1]:4010", ELSEWHERE, "192.0.2.10:4010"),
+            ("localhost:4010", ELSEWHERE, "192.0.2.10:4010"),
+        ] {
+            assert_eq!(
+                stand_in(audio, control).as_deref(),
+                Some(dialled),
+                "{audio} from a control plane at {control}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_address_that_can_be_dialled_is_left_as_the_state_says_it() {
+        for (audio, control) in [
+            // One address of the server's, a name, a group's own server.
+            ("192.0.2.10:4010", "192.0.2.10:4020"),
+            ("198.51.100.7:4011", "192.0.2.10:4020"),
+            ("[2001:db8::10]:4010", "192.0.2.10:4020"),
+            ("chorus.example:4010", "192.0.2.10:4020"),
+            // Server and speaker on one machine: loopback is right, and with
+            // `--listen 127.0.0.1:4010` no other address of it answers.
+            ("127.0.0.1:4011", "127.0.0.1:4020"),
+            ("localhost:4010", "127.0.0.1:4020"),
+            // Nothing to put in its place.
+            ("0.0.0.0:4010", ""),
+            ("", "192.0.2.10:4020"),
+        ] {
+            assert_eq!(stand_in(audio, control), None, "{audio} from {control}");
+        }
     }
 
     #[test]
