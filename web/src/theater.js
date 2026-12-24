@@ -23,7 +23,7 @@
 // The control changes when the state that resulted comes back, and a refused
 // command shows the field the server named and its words. As on the sound
 // screen, the one thing held back from the server's state is a slider's
-// position while a person has hold of it.
+// position while a person has hold of it (sliders.js).
 //
 // Bass management is the sub's: a room whose set has no sub (the server's
 // `active`) shows no control for it, and says why. Nothing here says how well
@@ -45,6 +45,7 @@ import {
 } from "./api.js";
 import { autoplayRows } from "./autoplay.js";
 import { registerScreen } from "./routes.js";
+import { Sliders } from "./sliders.js";
 import { roomOf } from "./state.js";
 
 /** The subject a room's theater commands are sent under: its refusals are this screen's. */
@@ -113,8 +114,6 @@ export class ChorusRoomTheater extends LitElement {
     refusals: { attribute: false },
     // The field the server named in the last refused theater command, or "".
     refusalField: { type: String },
-    // A slider's position during a drag, by field; absent otherwise.
-    _dragged: { state: true },
   };
 
   static styles = css`
@@ -205,8 +204,11 @@ export class ChorusRoomTheater extends LitElement {
     this.groups = [];
     this.refusals = {};
     this.refusalField = "";
-    this._dragged = {};
-    this._held = new Set();
+    this._sliders = new Sliders(this, {
+      value: ({ dataset }) => this._position(dataset.field),
+      ask: ({ dataset: { field } }, position, done) =>
+        this._send(SLIDERS[field].command(this.room, this._inUnit(field, position)), done),
+    });
     this._shownRefusal = "";
   }
 
@@ -214,14 +216,20 @@ export class ChorusRoomTheater extends LitElement {
     return (this.room && this.refusals?.[theaterSubject(this.room.id)]) || "";
   }
 
-  // A slider's own figure for a value in the command's unit.
-  _position(field, value) {
-    return String(value / SLIDERS[field].scale);
+  // The server's value for a slider, in the slider's own unit, or null.
+  _position(field) {
+    const { held, scale } = SLIDERS[field];
+    const value = this.room ? held(this.room) : null;
+    return value === null ? null : value / scale;
   }
 
-  // A slider takes the server's value unless a person has hold of it. A
-  // refusal overrides that: the command did not happen, and the control goes
-  // back to what the server still holds.
+  // A slider's own figure in the command's unit.
+  _inUnit(field, position) {
+    return Math.round(position * SLIDERS[field].scale);
+  }
+
+  // A refusal puts a slider back whoever has hold of it: the command did not
+  // happen, and it goes back to what the server still holds.
   // (The shell clears a subject's refusal when it sends the next command, so
   // a refusal that is new is one that was not there at the last paint.)
   updated() {
@@ -229,57 +237,17 @@ export class ChorusRoomTheater extends LitElement {
     const refusal = this._refusal;
     const refused = Boolean(refusal) && refusal !== this._shownRefusal;
     this._shownRefusal = refusal;
-    if (refused && Object.keys(this._dragged).length > 0) this._dragged = {};
-    for (const slider of this.renderRoot.querySelectorAll("input[data-field]")) {
-      const field = slider.dataset.field;
-      const value = SLIDERS[field].held(this.room);
-      if (value === null) continue;
-      if (!this._held.has(field) || refused) slider.value = this._position(field, value);
-    }
+    if (refused) this._sliders.putBack();
   }
 
-  _send(body) {
+  _send(body, done) {
     this.dispatchEvent(
       new CustomEvent("chorus-command", {
-        detail: { subject: theaterSubject(this.room.id), body },
+        detail: { subject: theaterSubject(this.room.id), body, done },
         bubbles: true,
         composed: true,
       }),
     );
-  }
-
-  _release(field) {
-    if (!(field in this._dragged)) return;
-    const { [field]: _, ...rest } = this._dragged;
-    this._dragged = rest;
-  }
-
-  // What a slider stands at, in the command's unit.
-  _read(slider) {
-    return Math.round(Number(slider.value) * SLIDERS[slider.dataset.field].scale);
-  }
-
-  _onSliderFocus(event) {
-    this._held.add(event.target.dataset.field);
-  }
-
-  _onSliderBlur(event) {
-    const field = event.target.dataset.field;
-    this._held.delete(field);
-    this._release(field);
-    const value = this.room ? SLIDERS[field].held(this.room) : null;
-    if (value !== null) event.target.value = this._position(field, value);
-  }
-
-  _onSliderInput(event) {
-    this._dragged = { ...this._dragged, [event.target.dataset.field]: this._read(event.target) };
-  }
-
-  // The gesture is over: ask for the value it ended on.
-  _onSliderChange(event) {
-    const field = event.target.dataset.field;
-    this._release(field);
-    this._send(SLIDERS[field].command(this.room, this._read(event.target)));
   }
 
   // One millisecond earlier or later than the server holds: a slider over
@@ -302,7 +270,8 @@ export class ChorusRoomTheater extends LitElement {
     const room = this.room;
     const { name, range, scale, step, held, words } = SLIDERS[field];
     const value = held(room);
-    const figure = value === null ? "Unavailable" : words(this._dragged[field] ?? value);
+    const moved = this._sliders.at(field);
+    const figure = value === null ? "Unavailable" : words(moved === null ? value : this._inUnit(field, moved));
     return html`
       <div class="row">
         <label for=${field}>${name}</label>
@@ -317,10 +286,6 @@ export class ChorusRoomTheater extends LitElement {
               step=${step}
               aria-label="${name} for ${room.name}"
               aria-valuetext=${figure}
-              @focus=${this._onSliderFocus}
-              @blur=${this._onSliderBlur}
-              @input=${this._onSliderInput}
-              @change=${this._onSliderChange}
             />`}
         <span class="figure" data-value=${field}>${figure}</span>
       </div>

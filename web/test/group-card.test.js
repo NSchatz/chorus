@@ -150,7 +150,8 @@ test("the group slider asks for a group volume when it is let go, and for nothin
   assert.equal(text(card.shadowRoot.querySelector("[data-volume]")), "80%");
   assert.deepEqual(events, []);
   slider.dispatchEvent(new Event("change", { bubbles: true }));
-  assert.deepEqual(events, [
+  // `done` is the slider's own (sliders.js): what is asked for is the rest.
+  assert.deepEqual(events.map(([kind, { done, ...asks }]) => [kind, asks]), [
     ["command", { subject: "downstairs", body: '{"v":2,"t":"group_volume","group":"downstairs","volume":0.800}' }],
   ]);
   // Until the server answers, the figure is the server's last word again.

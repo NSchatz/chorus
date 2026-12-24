@@ -1,0 +1,2 @@
+- The app's sliders work with a finger. On a phone the thumb sprang back while it was dragged, and no volume, limit, tone or theater setting was set; now it follows the finger, a tap on the track works, and it stays where it was let go until the server has answered.
+- Scrolling with a finger that lands on a slider, or stopping a moving page with one, sets nothing: neither in the app nor on the server's own page, where it set the room's volume to wherever the finger was.

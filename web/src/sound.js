@@ -14,15 +14,15 @@
 // shows the field the server named and its words.
 //
 // As on a room's card, the one thing held back from the server's state is a
-// slider's position while a person has hold of it: the figure beside it
-// follows the finger during a drag and otherwise says the server's value,
-// and the slider takes the server's value again when it loses focus, and at
-// once when the server refuses.
+// slider's position while a person has hold of it (sliders.js): the figure
+// beside it follows the finger during a drag and otherwise says the server's
+// value, and a refusal puts the slider back at once.
 
 import { LitElement, css, html, nothing } from "lit";
 
 import { TONE_DB, soundCommand } from "./api.js";
 import { registerScreen } from "./routes.js";
+import { Sliders } from "./sliders.js";
 import { roomOf } from "./state.js";
 
 /** The subject a room's sound commands are sent under: its refusals are this screen's, not the card's. */
@@ -56,8 +56,6 @@ export class ChorusRoomSound extends LitElement {
     // or "", and the field it named, or "".
     refusal: { type: String },
     refusalField: { type: String },
-    // A slider's position during a drag, by field; absent otherwise.
-    _dragged: { state: true },
   };
 
   static styles = css`
@@ -136,67 +134,27 @@ export class ChorusRoomSound extends LitElement {
     this.known = false;
     this.refusal = "";
     this.refusalField = "";
-    this._dragged = {};
-    this._held = new Set();
+    this._sliders = new Sliders(this, {
+      value: ({ id }) => this.room?.sound[id],
+      ask: ({ id }, value, done) => this._ask(id, value, done),
+    });
   }
 
-  _slider(field) {
-    return this.renderRoot.querySelector(`input[data-field="${field}"]`);
-  }
-
-  // A slider takes the server's value unless a person has hold of it. A
-  // refusal overrides that: the command did not happen, and the control goes
-  // back to what the server still holds.
+  // A refusal puts a slider back whoever has hold of it: the command did not
+  // happen, and it goes back to what the server still holds.
   updated(changed) {
-    if (!this.room) return;
-    const refused = changed.has("refusal") && Boolean(this.refusal);
-    if (refused && Object.keys(this._dragged).length > 0) this._dragged = {};
-    for (const { field } of TONES) {
-      const slider = this._slider(field);
-      const value = this.room.sound[field];
-      if (!slider || value === null) continue;
-      if (!this._held.has(field) || refused) slider.value = String(value);
-    }
+    if (changed.has("refusal") && this.refusal) this._sliders.putBack();
   }
 
   // Ask for one field to change, and nothing else.
-  _ask(field, value) {
+  _ask(field, value, done) {
     this.dispatchEvent(
       new CustomEvent("chorus-command", {
-        detail: { subject: soundSubject(this.room.id), body: soundCommand(this.room.id, { [field]: value }) },
+        detail: { subject: soundSubject(this.room.id), body: soundCommand(this.room.id, { [field]: value }), done },
         bubbles: true,
         composed: true,
       }),
     );
-  }
-
-  _release(field) {
-    if (!(field in this._dragged)) return;
-    const { [field]: _, ...rest } = this._dragged;
-    this._dragged = rest;
-  }
-
-  _onSliderFocus(event) {
-    this._held.add(event.target.dataset.field);
-  }
-
-  _onSliderBlur(event) {
-    const field = event.target.dataset.field;
-    this._held.delete(field);
-    this._release(field);
-    const value = this.room?.sound[field];
-    if (value !== null && value !== undefined) event.target.value = String(value);
-  }
-
-  _onSliderInput(event) {
-    this._dragged = { ...this._dragged, [event.target.dataset.field]: Number(event.target.value) };
-  }
-
-  // The gesture is over: ask for the value it ended on.
-  _onSliderChange(event) {
-    const field = event.target.dataset.field;
-    this._release(field);
-    this._ask(field, Number(event.target.value));
   }
 
   _onSwitch(event) {
@@ -207,7 +165,7 @@ export class ChorusRoomSound extends LitElement {
   _tone({ field, name }) {
     const room = this.room;
     const value = room.sound[field];
-    const figure = value === null ? "Unavailable" : decibels(this._dragged[field] ?? value);
+    const figure = value === null ? "Unavailable" : decibels(this._sliders.at(field) ?? value);
     return html`
       <div class="row">
         <label for=${field}>${name}</label>
@@ -215,17 +173,12 @@ export class ChorusRoomSound extends LitElement {
           ? nothing
           : html`<input
               id=${field}
-              data-field=${field}
               type="range"
               min=${TONE_DB.min}
               max=${TONE_DB.max}
               step="1"
               aria-label="${name} for ${room.name}"
               aria-valuetext=${figure}
-              @focus=${this._onSliderFocus}
-              @blur=${this._onSliderBlur}
-              @input=${this._onSliderInput}
-              @change=${this._onSliderChange}
             />`}
         <span class="figure" data-value=${field}>${figure}</span>
       </div>

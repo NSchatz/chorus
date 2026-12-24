@@ -7,13 +7,12 @@
 // when the state that resulted comes back.
 //
 // The one thing held back from the server's state is the slider's position
-// while a person has hold of it: Lit patches the card in place, so an update
-// never replaces the slider, and while the slider has focus an update does
-// not move it either. The figure beside it follows the finger during a drag
-// and otherwise says the server's volume, so the two never disagree in
-// silence; the slider takes the server's value again when it loses focus, and
-// at once when the server refuses a command.
-
+// while a person has hold of it (sliders.js): Lit patches the card in place, so
+// an update never replaces the slider, and it does not move one that is held
+// either. The figure beside it follows the finger during a drag and otherwise
+// says the server's volume, so the two never disagree in silence; the slider
+// takes the server's value again once it is let go and the server has answered,
+// and at once when the server refuses a command.
 //
 // While the room is alone it also shows what it plays and what is playing,
 // and offers the server's inputs (playing.js); a room in a group is shown
@@ -48,6 +47,7 @@ import "./playing.js";
 import { addressOf } from "./routes.js";
 import { LIMITS_SCREEN } from "./limits.js";
 import { CORRECTION_SCREEN } from "./room-correction.js";
+import { Sliders } from "./sliders.js";
 import { SOUND_SCREEN } from "./sound.js";
 import { THEATER_SCREEN } from "./theater.js";
 
@@ -83,8 +83,6 @@ export class ChorusRoomCard extends LitElement {
     // now (grouping.js: placesFor, placeOf).
     places: { attribute: false },
     place: { type: String },
-    // The slider's position during a drag, in thousandths; null otherwise.
-    _dragged: { state: true },
     // Whether the room's name is being typed.
     _naming: { state: true },
   };
@@ -225,52 +223,25 @@ export class ChorusRoomCard extends LitElement {
     this._naming = false;
     this.places = [];
     this.place = "alone";
-    this._dragged = null;
-    this._sliderHeld = false;
+    this._sliders = new Sliders(this, {
+      value: () => this.room?.volume,
+      ask: (_, volume, done) => this._ask(volumeCommand(this.room.id, volume), done),
+    });
   }
 
-  get _slider() {
-    return this.renderRoot.querySelector("input[type=range]");
-  }
-
-  // The slider takes the server's volume unless a person has hold of it. A
-  // refusal overrides that: the command did not happen, and the control goes
-  // back to what the server still holds.
+  // A refusal puts the slider back whoever has hold of it: the command did not
+  // happen, and it goes back to what the server still holds.
   updated(changed) {
     // The list says where the server has the room, after every update.
     const list = this._list;
     if (list) list.value = this.place;
-    const slider = this._slider;
-    if (!slider || this.room.volume === null) return;
-    const refused = changed.has("refusal") && Boolean(this.refusal);
-    if (refused) this._dragged = null;
-    if (!this._sliderHeld || refused) slider.value = String(this.room.volume);
+    if (changed.has("refusal") && this.refusal) this._sliders.putBack();
   }
 
-  _ask(body) {
+  _ask(body, done) {
     this.dispatchEvent(
-      new CustomEvent("chorus-command", { detail: { room: this.room.id, body }, bubbles: true, composed: true }),
+      new CustomEvent("chorus-command", { detail: { room: this.room.id, body, ...(done ? { done } : {}) }, bubbles: true, composed: true }),
     );
-  }
-
-  _onSliderFocus() {
-    this._sliderHeld = true;
-  }
-
-  _onSliderBlur() {
-    this._sliderHeld = false;
-    this._dragged = null;
-    if (this.room.volume !== null) this._slider.value = String(this.room.volume);
-  }
-
-  _onSliderInput(event) {
-    this._dragged = Number(event.target.value);
-  }
-
-  // The gesture is over: ask for the volume it ended on.
-  _onSliderChange(event) {
-    this._dragged = null;
-    this._ask(volumeCommand(this.room.id, Number(event.target.value)));
   }
 
   get _list() {
@@ -327,7 +298,7 @@ export class ChorusRoomCard extends LitElement {
   render() {
     const room = this.room;
     if (!room) return nothing;
-    const figure = room.volume === null ? "Unavailable" : percent(this._dragged ?? room.volume);
+    const figure = room.volume === null ? "Unavailable" : percent(this._sliders.at("volume") ?? room.volume);
     return html`
       <div class="head">
         <h2>${room.name}</h2>
@@ -404,10 +375,6 @@ export class ChorusRoomCard extends LitElement {
               step="1"
               aria-label="Volume for ${room.name}"
               aria-valuetext=${figure}
-              @focus=${this._onSliderFocus}
-              @blur=${this._onSliderBlur}
-              @input=${this._onSliderInput}
-              @change=${this._onSliderChange}
             />`}
         <span class="figure" data-volume>${figure}</span>
       </div>

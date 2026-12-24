@@ -681,7 +681,10 @@ the page; after the page has read the state, followed an event and sent a comman
 hold the build's files and nothing under `/api/`; with the fake login expired the page says
 "Signed out", its link leads to the login page and no cache holds that page; the phone layout
 at 390 pixels, the desktop layout at 1280, the breakpoint (767 is one column, 768 is two) and
-kiosk mode. A later change that needs a browser adds to that one file.
+kiosk mode; and, on a phone's screen, a finger that drags a room's volume slider and one that
+taps it set that volume on the server, while one that scrolls the page from the slider sets
+none, in the app and on the control page at `/`. A later change that needs a browser adds to
+that one file.
 
 Its second test is part 2 in a browser, on a server with a scripted session
 (`web/live/endpoint.js`) that is a speaker of one room and offers a TV's optical input:
@@ -774,7 +777,9 @@ its model, its OS version and its browser with its version.
    the release, and dissolves again; whether the group's volume slider moves both rooms. If the
    drag does not work, whether the "Plays with" list on the card does the same move.
 8. **Anything else the hand notices.** Controls too small to hit, text cut off, the bottom bar
-   under the phone's own home indicator, a slider that fights the finger.
+   under the phone's own home indicator, a slider that does not follow the finger, or that
+   moves when the page is scrolled from it. (Chromium was driven with touch events; no iPhone
+   was tried.)
 
 Optional, when a tablet is on hand: open `/app/?kiosk`, install it, and report whether the
 controls are larger, whether the screen stays on for longer than the tablet's own sleep time, and

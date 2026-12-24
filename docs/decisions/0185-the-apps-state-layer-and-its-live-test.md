@@ -102,3 +102,24 @@ again; it lists only the sources the record itself names above.
 - `crates/server/src/control.rs` (`KEEPALIVE`), `fixtures/control/volume.json` and
   `fixtures/control/mute.json`.
 - The record names no source outside this repository.
+
+## Note, 2026-12-24: a finger gives a slider no focus
+
+Decision 5 held a slider by its focus. A finger gives it none: on a phone every update put the
+slider back under the finger, the browser found it where it had stood when the finger was
+lifted, and nothing was asked for. No slider that shows a value of the server's could be set by
+touch. The decision stands as written; what "holds" means is now one module's,
+`web/src/sliders.js`, for every slider of the app: the focus as before, a finger or a mouse's
+button from when it comes down until it leaves, and from then until the command it asked for is
+answered, for at most `ANSWER_MS` (10 s, ASSUMED). The figure beside a slider is still the
+server's as soon as it is let go (decision 2), and a refusal still puts the slider back at once.
+
+Two kinds of touch on a slider choose no value, though the browser moves the thumb to the finger
+as it lands and may say `change`: one that goes on to scroll the page, and one that only stops a
+page still scrolling. Neither asks for anything. The control page at `/`
+(`crates/server/src/ui/chorus.js`) sent the volume under both, and now does not.
+
+The events were read off Chromium 156 driven with touch events over the DevTools protocol, on a
+development host on 2026-12-24 (their order is in `web/test/finger.js`); the smoke test of
+record 0183 holds a drag, a tap and a scroll in a browser. No Safari and no phone was tried. No
+source outside this repository was opened for it.

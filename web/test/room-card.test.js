@@ -112,7 +112,8 @@ test("the slider is not replaced or reset while it has focus and an update arriv
 test("releasing the slider asks for that volume and shows no value the server has not sent", async () => {
   const card = await mount(living());
   const asked = [];
-  card.addEventListener("chorus-command", (event) => asked.push(event.detail));
+  // `done` is the slider's own (sliders.js): what is asked for is the rest.
+  card.addEventListener("chorus-command", ({ detail: { done, ...asks } }) => asked.push(asks));
   const slider = getByLabel(card, "Volume for Living Room");
   slider.focus();
   slider.value = "250";

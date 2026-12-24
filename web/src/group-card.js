@@ -30,12 +30,13 @@
 // during one gesture would round the balance away step by step, and passing
 // through zero would lose it. As on a room's card, the slider is not moved
 // by an update while a person has hold of it, and the figure follows the
-// finger meanwhile.
+// finger meanwhile (sliders.js).
 
 import { LitElement, css, html, nothing } from "lit";
 
 import { groupDeleteCommand, groupVolumeCommand, takeCommand } from "./api.js";
 import "./playing.js";
+import { Sliders } from "./sliders.js";
 
 /** Words in a list: "a", "a and b", "a, b and c". */
 export const wordList = (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`);
@@ -56,8 +57,6 @@ export class ChorusGroupCard extends LitElement {
     // groups.js's way to say what was done once this card may be gone:
     // `say(words)`, or null.
     say: { attribute: false },
-    // The slider's position during a drag, in thousandths; null otherwise.
-    _dragged: { state: true },
     // Whether "Delete group" was pressed and waits for its answer.
     _deleting: { state: true },
   };
@@ -151,12 +150,10 @@ export class ChorusGroupCard extends LitElement {
     this.say = null;
     this._deleting = false;
     this._kind = null;
-    this._dragged = null;
-    this._sliderHeld = false;
-  }
-
-  get _slider() {
-    return this.renderRoot.querySelector("input[type=range]");
+    this._sliders = new Sliders(this, {
+      value: () => this.group?.volume,
+      ask: (_, volume, done) => this._ask(groupVolumeCommand(this.group.id, volume), done),
+    });
   }
 
   // A saved group that is deleted while it plays goes on as a live group under
@@ -172,40 +169,16 @@ export class ChorusGroupCard extends LitElement {
     this.renderRoot.querySelector("[data-save]")?.focus();
   }
 
-  // The slider takes the server's group volume unless a person has hold of
-  // it; a refusal puts it back at once.
+  // A refusal puts the slider back whoever has hold of it: the command did not
+  // happen, and it goes back to what the server still holds.
   updated(changed) {
-    const slider = this._slider;
-    if (!slider || !this.group || this.group.volume === null) return;
-    const refused = changed.has("refusal") && Boolean(this.refusal);
-    if (refused) this._dragged = null;
-    if (!this._sliderHeld || refused) slider.value = String(this.group.volume);
+    if (changed.has("refusal") && this.refusal) this._sliders.putBack();
   }
 
   _ask(body, done) {
     this.dispatchEvent(
       new CustomEvent("chorus-command", { detail: { subject: this.group.id, body, ...(done ? { done } : {}) }, bubbles: true, composed: true }),
     );
-  }
-
-  _onSliderFocus() {
-    this._sliderHeld = true;
-  }
-
-  _onSliderBlur() {
-    this._sliderHeld = false;
-    this._dragged = null;
-    if (this._slider && this.group.volume !== null) this._slider.value = String(this.group.volume);
-  }
-
-  _onSliderInput(event) {
-    this._dragged = Number(event.target.value);
-  }
-
-  // The gesture is over: ask the server for the group volume it ended on.
-  _onSliderChange(event) {
-    this._dragged = null;
-    this._ask(groupVolumeCommand(this.group.id, Number(event.target.value)));
   }
 
   // Form a saved group: `take` on it moves every one of its rooms into it.
@@ -315,7 +288,7 @@ export class ChorusGroupCard extends LitElement {
   render() {
     const group = this.group;
     if (!group) return nothing;
-    const figure = group.volume === null ? "" : percent(this._dragged ?? group.volume);
+    const figure = group.volume === null ? "" : percent(this._sliders.at("volume") ?? group.volume);
     return html`
       <h2>${group.name}</h2>
       <p data-kind=${group.kind} data-active=${group.active === null ? nothing : String(group.active)}>
@@ -360,10 +333,6 @@ export class ChorusGroupCard extends LitElement {
               step="1"
               aria-label="Group volume for ${group.name}"
               aria-valuetext=${figure}
-              @focus=${this._onSliderFocus}
-              @blur=${this._onSliderBlur}
-              @input=${this._onSliderInput}
-              @change=${this._onSliderChange}
             />
             <span class="figure" data-volume>${figure}</span>
           </div>`}

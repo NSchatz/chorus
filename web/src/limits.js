@@ -27,14 +27,15 @@
 //
 // Two things here are the page's own and not the server's. A slider or a
 // time held by a person keeps its position until it is let go, as on a
-// room's card. And the window being written under "Add a window" is a draft:
-// nothing of it is sent until "Add window" is pressed, so no cap comes into
-// force while a person is still choosing its hours.
+// room's card (sliders.js). And the window being written under "Add a window"
+// is a draft: nothing of it is sent until "Add window" is pressed, so no cap
+// comes into force while a person is still choosing its hours.
 
 import { LitElement, css, html, nothing } from "lit";
 
 import { MAX_QUIET_WINDOWS, WEEK, limitCommand, quietHoursCommand, quietHoursEnabledCommand } from "./api.js";
 import { registerScreen } from "./routes.js";
+import { Sliders } from "./sliders.js";
 import { roomOf } from "./state.js";
 
 /** The subject a room's limit and quiet-hours commands are sent under: its refusals are this screen's. */
@@ -71,8 +72,6 @@ export class ChorusRoomLimits extends LitElement {
     // "", and the field it named, or "".
     refusal: { type: String },
     refusalField: { type: String },
-    // A slider's position during a drag, by the control's key; absent otherwise.
-    _dragged: { state: true },
     // The window being written, not yet sent.
     _draft: { state: true },
   };
@@ -186,8 +185,13 @@ export class ChorusRoomLimits extends LitElement {
     this.known = false;
     this.refusal = "";
     this.refusalField = "";
-    this._dragged = {};
     this._draft = { ...DRAFT };
+    // The room's own limit, its windows' and the draft's.
+    this._sliders = new Sliders(this, {
+      value: ({ id, dataset }) => (id === "draft-limit" ? this._draft.limit : dataset.server),
+      ask: (slider, limit, done) => this._onLimit(slider, limit, done),
+    });
+    // The time fields a person is in, by their key.
     this._held = new Set();
     // The windows the last unanswered `quiet_hours` asked for, { room,
     // windows }, and how many of this screen's are unanswered.
@@ -195,15 +199,16 @@ export class ChorusRoomLimits extends LitElement {
     this._unanswered = 0;
   }
 
-  // A control that shows a value of the server's (`data-server`) takes it
-  // unless a person has hold of it. A refusal overrides that: the command did
-  // not happen, and the control goes back to what the server still holds.
+  // A time that shows the server's (`data-server`) takes it unless a person is
+  // in the field, as a slider does unless one has hold of it. A refusal
+  // overrides that: the command did not happen, and the control goes back to
+  // what the server still holds.
   updated(changed) {
     if (!this.room) return;
     const refused = changed.has("refusal") && Boolean(this.refusal);
-    if (refused && Object.keys(this._dragged).length > 0) this._dragged = {};
-    for (const control of this.renderRoot.querySelectorAll("input[data-server]")) {
-      if (!this._held.has(control.dataset.key) || refused) control.value = control.dataset.server;
+    if (refused) this._sliders.putBack();
+    for (const field of this.renderRoot.querySelectorAll("input[type=time][data-server]")) {
+      if (!this._held.has(field.dataset.key) || refused) field.value = field.dataset.server;
     }
   }
 
@@ -220,7 +225,7 @@ export class ChorusRoomLimits extends LitElement {
   // The room's windows with one change made: the windows as the server last
   // said them, or, while a `quiet_hours` of this screen is unanswered, the
   // windows that one asked for.
-  _askWindows(change) {
+  _askWindows(change, done) {
     const room = this.room.id;
     const windows = (this._asked?.room === room ? this._asked.windows : this.room.limits.windows).map(sendable);
     change(windows);
@@ -229,13 +234,23 @@ export class ChorusRoomLimits extends LitElement {
     this._ask(quietHoursCommand(room, windows), () => {
       this._unanswered -= 1;
       if (this._unanswered === 0) this._asked = null;
+      done?.();
     });
   }
 
-  _release(key) {
-    if (!(key in this._dragged)) return;
-    const { [key]: _, ...rest } = this._dragged;
-    this._dragged = rest;
+  // A limit's slider was let go: the draft's, the room's own or a window's.
+  _onLimit({ id, dataset }, limit, done) {
+    if (id === "draft-limit") {
+      this._draft = { ...this._draft, limit };
+      done();
+    } else if (id === "limit") {
+      this._ask(limitCommand(this.room.id, limit), done);
+    } else {
+      const at = Number(dataset.window);
+      this._askWindows((windows) => {
+        windows[at] = { ...windows[at], limit };
+      }, done);
+    }
   }
 
   _onFocus(event) {
@@ -245,31 +260,11 @@ export class ChorusRoomLimits extends LitElement {
   _onBlur(event) {
     const { key, server } = event.target.dataset;
     this._held.delete(key);
-    this._release(key);
     event.target.value = server;
-  }
-
-  _onSliderInput(event) {
-    this._dragged = { ...this._dragged, [event.target.dataset.key]: Number(event.target.value) };
-  }
-
-  // The gesture is over: ask for the value it ended on.
-  _onLimitChange(event) {
-    this._release(event.target.dataset.key);
-    this._ask(limitCommand(this.room.id, Number(event.target.value)));
   }
 
   _onEnabled() {
     this._ask(quietHoursEnabledCommand(this.room.id, !this.room.limits.quietEnabled));
-  }
-
-  _onWindowLimit(event) {
-    const at = Number(event.target.dataset.window);
-    const limit = Number(event.target.value);
-    this._release(event.target.dataset.key);
-    this._askWindows((windows) => {
-      windows[at] = { ...windows[at], limit };
-    });
   }
 
   // A time that is not one (the field was cleared) is not asked for: the
@@ -320,15 +315,16 @@ export class ChorusRoomLimits extends LitElement {
     this._draft = { ...this._draft, [edge]: event.target.value };
   }
 
-  _onDraftLimit(event) {
-    this._draft = { ...this._draft, limit: Number(event.target.value) };
+  // The draft as it is shown: its limit is where a person has the slider now.
+  _written() {
+    return { ...this._draft, limit: this._sliders.at("draft-limit") ?? this._draft.limit };
   }
 
   // Add the draft after the room's windows. The draft stays as written: it
   // is the server's answer, a new window in the list or a refusal, that says
   // what became of it.
   _onAdd() {
-    this._askWindows((windows) => windows.push({ ...this._draft }));
+    this._askWindows((windows) => windows.push(this._written()));
   }
 
   _days(pressed, which, onClick, at) {
@@ -361,6 +357,7 @@ export class ChorusRoomLimits extends LitElement {
       return html`<li data-window=${at}><p data-value="active">Unavailable</p></li>`;
     }
     const key = `window-${at}`;
+    const limit = percent(this._sliders.at(`${key}-limit`) ?? window.limit);
     return html`
       <li data-window=${at} ?data-active=${window.active}>
         <div class="row">
@@ -404,17 +401,12 @@ export class ChorusRoomLimits extends LitElement {
             min="0"
             max="1000"
             step="1"
-            data-key="${key}-limit"
             data-window=${at}
             data-server=${window.limit}
             aria-label="Limit of ${which} for ${room.name}"
-            aria-valuetext=${percent(this._dragged[`${key}-limit`] ?? window.limit)}
-            @focus=${this._onFocus}
-            @blur=${this._onBlur}
-            @input=${this._onSliderInput}
-            @change=${this._onWindowLimit}
+            aria-valuetext=${limit}
           />
-          <span class="figure" data-value="window-limit">${percent(this._dragged[`${key}-limit`] ?? window.limit)}</span>
+          <span class="figure" data-value="window-limit">${limit}</span>
         </div>
         <div class="row">
           <button type="button" data-window=${at} aria-label="Remove ${which} for ${room.name}" @click=${this._onRemove}>
@@ -430,7 +422,7 @@ export class ChorusRoomLimits extends LitElement {
     if (count >= MAX_QUIET_WINDOWS) {
       return html`<p data-full>A room has at most ${MAX_QUIET_WINDOWS} windows. Remove one to add another.</p>`;
     }
-    const draft = this._draft;
+    const draft = this._written();
     const which = "the new window";
     return html`
       <div class="draft" data-draft>
@@ -463,10 +455,8 @@ export class ChorusRoomLimits extends LitElement {
             min="0"
             max="1000"
             step="1"
-            .value=${String(draft.limit)}
             aria-label="Limit of ${which} for ${room.name}"
             aria-valuetext=${percent(draft.limit)}
-            @input=${this._onDraftLimit}
           />
           <span class="figure" data-value="draft-limit">${percent(draft.limit)}</span>
         </div>
@@ -498,7 +488,7 @@ export class ChorusRoomLimits extends LitElement {
     const refused = this.refusal
       ? `Refused${this.refusalField ? ` (${this.refusalField})` : ""}: ${this.refusal}`
       : nothing;
-    const figure = limit === null ? "Unavailable" : percent(this._dragged.limit ?? limit);
+    const figure = limit === null ? "Unavailable" : percent(this._sliders.at("limit") ?? limit);
     return html`
       <h2>Volume limits of ${room.name}</h2>
       <div class="row">
@@ -511,14 +501,9 @@ export class ChorusRoomLimits extends LitElement {
               min="0"
               max="1000"
               step="1"
-              data-key="limit"
               data-server=${limit}
               aria-label="Volume limit for ${room.name}"
               aria-valuetext=${figure}
-              @focus=${this._onFocus}
-              @blur=${this._onBlur}
-              @input=${this._onSliderInput}
-              @change=${this._onLimitChange}
             />`}
         <span class="figure" data-value="limit">${figure}</span>
       </div>

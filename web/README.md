@@ -39,13 +39,14 @@ below).
 | `src/alarms.js` | the house's alarms, stored sources and sleep timers, registered at `#/alarms`: an alarm's source picker offers the four kinds from the state (chimes, inputs, stored stream URLs, stored Spotify URIs) |
 | `src/inputs.js` | the house's inputs, registered at `#/inputs`: each input's label (a name, and whether a line-in or a network streamer is wired to it), saved and removed |
 | `src/names.js`, `src/name-form.js` | what the catalog takes for a name and the identifier made for a new saved group; the field that renames a room (on its card) and saves a live group (under the groups) |
+| `src/sliders.js` | who has hold of a slider (a finger, a mouse, a keyboard) and what it is let go at: every slider of the app goes through it |
 | `src/focus.js` | whether the focus was lost with a control that has gone, which is when an element may move it |
 | `src/theater.js` | a room's theater settings, registered at `#/rooms/<room>/theater`: the A/V trim, TV autoplay for the room's TV inputs, the TV upmix and the sub's bass management; a room's card links to it only for a room with a TV input or a bonded set larger than a pair |
 | `src/speakers.js` | the house's speakers, registered at `#/speakers`: each adopted speaker's name, room, presence and link, a refused changed key, and its firmware (the update, install, cancel and rescan); it also registers the walk-through's address |
 | `src/speaker-setup.js` | the walk-through for a compact Wi-Fi speaker, at `#/speakers/setup`: the steps at the speaker, and a watch on the state that ends it when a new speaker is adopted |
 | `src/layout.js`, `src/mode.js`, `src/wake-lock.js` | the two layouts and the one breakpoint between them; the kiosk's switch (`?kiosk`) and its memory; the screen wake lock a kiosk holds |
 | `src/grouping.js`, `src/drag.js` | a move (a room and a destination) as its one command, and the drag gesture on Pointer Events that makes one |
-| `test/` | the unit tests (`*.test.js`), `setup.js` (happy-dom's globals, loaded before Lit), `assert-nodes.js` (a failed assertion about an element names it, and does not print the document), `label-query.js` (find an element by its label, through shadow roots) and `fake-server.js` (a scripted server: the three routes, answered as the test says) |
+| `test/` | the unit tests (`*.test.js`), `setup.js` (happy-dom's globals, loaded before Lit), `assert-nodes.js` (a failed assertion about an element names it, and does not print the document), `label-query.js` (find an element by its label, through shadow roots), `finger.js` (a finger on a slider, with the events a browser sends for one) and `fake-server.js` (a scripted server: the three routes, answered as the test says) |
 | `live/` | the live tests (`rooms.live.js`, `groups.live.js`, `playing.live.js`, `sound.live.js`, `limits.live.js`, `autoplay.live.js`, `inputs.live.js`, `alarms.live.js`, `room-correction.live.js`, `theater.live.js`, `speakers.live.js`, `firmware.live.js`): the same elements and store, in node with no browser, against a real `chorus-server`; `house.js` starts that server and `setup.js` gives the tests happy-dom's document and node's own network. `endpoint.js` is a scripted endpoint session that offers a line-in, and `control-point.js` a UPnP control point with the media and the cover it plays: what `playing.live.js` gives the server from outside (`autoplay.live.js` uses the endpoint too). `house.js` also starts what `alarms.live.js` needs for a stored source: a stream on loopback and the fake Soloist under the real receiver supervisor |
 | `smoke/` | the one browser test (`app.spec.js`) and the fake login it signs in through (`fake-login.js`); `playwright.config.js` configures it |
 | `build.mjs` | the build: `src/` into `dist/`, deterministic |
@@ -113,7 +114,9 @@ and uploading to `POST /api/room-fit`; afterwards the worker has answered nothin
 and no cache holds any of it (`docs/app.md`, "Running the tests"). The tests after the first in that file are the layouts
 and the kiosk, each named for what it holds: the phone layout at 390 pixels, the desktop
 layout at 1280, the breakpoint (767 pixels is one column, 768 is two, followed as the window
-is resized) and kiosk mode.
+is resized) and kiosk mode. With the phone's is a finger on a volume slider, in the app and on
+the control page at `/`: a drag, a tap and a scroll that starts on it, each read back from
+`/api/state`.
 
 The Chromium build is the one the pinned `@playwright/test` names. Install it once with
 `make web-smoke-install` (CI: `bash tools/web.sh smoke-install --with-deps`, which also
@@ -216,5 +219,7 @@ Rules, each held by a check (`docs/conventions.md`, rules 13 and 14):
 - The server owns the state. An element shows what the store's last state message says and
   keeps no value of its own; a command changes the page when the state that resulted comes
   back, never before (no optimistic value), and a refused one shows the server's words. The
-  one thing an update does not touch is a control a person has hold of. A group's volume is
+  one thing an update does not touch is a control a person has hold of. For a slider
+  `src/sliders.js` says when that is, and an element with a slider uses it: a finger gives a
+  slider no focus, and one that scrolls the page moves it first. A group's volume is
   the figure the server gives for the group: the app averages and scales nothing.

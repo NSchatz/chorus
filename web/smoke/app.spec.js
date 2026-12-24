@@ -22,7 +22,9 @@
 // layout at a phone's width, the desktop layout at a desktop's, the breakpoint
 // between them, and the kiosk of a wall tablet (its switch, its wake lock, its
 // touch targets and its memory). They run after the first two, in this file's
-// order, against the same server, each in a browser context of its own.
+// order, against the same server, each in a browser context of its own. With
+// the phone's is a finger on a volume slider, of the app and of the control
+// page at `/`: what it drags, taps and scrolls is read back from the server.
 //
 // It is the only place a browser runs. A later change that needs a browser
 // (the service worker, the install) adds to this file; the unit tests of
@@ -750,6 +752,67 @@ test("the phone layout at a phone width: one column, and the navigation at the b
   await nav.getByRole("button", { name: "Go to groups" }).tap();
   await expect(groups).toBeFocused();
   await expect(groups).toBeInViewport();
+
+  expect(reported.violations, "Content-Security-Policy violations the page reported").toEqual([]);
+  expect(reported.errors, "errors the page logged or threw").toEqual([]);
+  await context.close();
+});
+
+// A slider under a finger. Only a browser has the events of one: it gives the
+// slider no focus, moves the thumb as it lands, and takes it back by a
+// `pointercancel` when it finds that the page is being scrolled.
+test("on a phone a finger sets a room's volume with its slider, dragged or tapped, and scrolls the page from there without setting any: in the app and on the control page", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: PHONE, hasTouch: true });
+  const page = await context.newPage();
+  const reported = await watch(page);
+  // Playwright's own finger only taps; this one is the browser's.
+  const devtools = await context.newCDPSession(page);
+  const touch = (type, ...touchPoints) => devtools.send("Input.dispatchTouchEvent", { type, touchPoints });
+  const { name, volume: found } = await zoneOf("den");
+  await open(page);
+
+  for (const address of ["/app/", "/"]) {
+    await page.goto(`${login.origin}${address}`);
+    await command({ v: 1, t: "volume", zone: "den", volume: 0.3 });
+    const slider = page.getByLabel(`Volume for ${name}`, { exact: true });
+    await expect(slider).toHaveValue("300");
+    // The page is at its end, so that it can be scrolled back by a finger that goes down.
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const box = await slider.boundingBox();
+    const at = (part, down = 0) => ({ x: box.x + box.width * part, y: box.y + box.height / 2 + down });
+    // How near a volume is to a part of the box: its track ends half a thumb inside it.
+    const NEAR = 0.1;
+    // The slider stands where the finger let go of it, and that is the server's volume.
+    const expectSetTo = async (part) => {
+      await expect.poll(async () => Math.abs((await zoneOf("den")).volume - part), `${address}: the server's volume, off ${part}`).toBeLessThan(NEAR);
+      await expect(slider).toHaveValue(String(Math.round((await zoneOf("den")).volume * 1000)));
+    };
+
+    await touch("touchStart", at(0.3));
+    for (const part of [0.4, 0.5, 0.6]) await touch("touchMove", at(part));
+    await expect.poll(async () => Math.abs((await slider.inputValue()) / 1000 - 0.6), `${address}: the thumb, off the finger`).toBeLessThan(NEAR);
+    await expect(slider).not.toBeFocused();
+    await touch("touchEnd");
+    await expectSetTo(0.6);
+
+    await touch("touchStart", at(0.2));
+    await touch("touchEnd");
+    await expectSetTo(0.2);
+
+    const { volume, muted } = await zoneOf("den");
+    const top = await page.evaluate(() => window.scrollY);
+    await touch("touchStart", at(0.9));
+    for (const down of [20, 50, 80, 110]) await touch("touchMove", at(0.9, down));
+    await touch("touchEnd");
+    await expect.poll(() => page.evaluate(() => window.scrollY), `${address}: the page is scrolled`).toBeLessThan(top);
+    // The page's commands leave in order: once the one after it is in the state, one of the scroll's would be too.
+    await page.getByRole("button", { name: `Mute ${name}`, exact: true }).click();
+    await expect.poll(async () => (await zoneOf("den")).muted).toBe(!muted);
+    expect((await zoneOf("den")).volume, `${address}: a scroll sets no volume`).toBe(volume);
+    await expect(slider).toHaveValue(String(Math.round(volume * 1000)));
+  }
+  // Muted and unmuted, by the two pages: the volume is what is left to put back.
+  await command({ v: 1, t: "volume", zone: "den", volume: found });
 
   expect(reported.violations, "Content-Security-Policy violations the page reported").toEqual([]);
   expect(reported.errors, "errors the page logged or threw").toEqual([]);

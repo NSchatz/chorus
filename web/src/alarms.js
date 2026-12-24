@@ -57,6 +57,7 @@ import {
   sourceStoreCommand,
 } from "./api.js";
 import { registerScreen } from "./routes.js";
+import { Sliders } from "./sliders.js";
 import { alarmsOf, chimesOf, receiversOf, sleepOf, storedSourcesOf } from "./state.js";
 
 /** The subjects this screen's commands are sent under: a refusal is shown where it was asked. */
@@ -273,6 +274,14 @@ export class ChorusAlarms extends LitElement {
     this._alarm = { ...ALARM_DRAFT };
     this._source = { ...STORED_DRAFT };
     this._timer = { ...SLEEP_DRAFT };
+    // The draft's volume: where its slider is let go is the draft's at once.
+    this._sliders = new Sliders(this, {
+      value: () => this._alarm.volume,
+      ask: (_, volume, done) => {
+        this._setAlarm({ volume });
+        done();
+      },
+    });
     // The monotonic clock the countdown reads, in milliseconds, and when the
     // state now shown was heard on it. A test gives its own clock.
     this.clock = () => globalThis.performance.now();
@@ -497,11 +506,13 @@ export class ChorusAlarms extends LitElement {
 
   // The draft with its target and its source filled in from what the server
   // has: the first room and the first source offered, until a person chooses.
+  // Its volume is where a person has the slider now.
   _alarmDraft() {
     const draft = this._alarm;
     const places = [...(this.rooms ?? []), ...(this.savedGroups ?? [])];
     const first = this._offeredSources().flatMap((group) => group.options)[0];
-    return { ...draft, target: draft.target || (places[0]?.id ?? ""), source: draft.source || (first?.value ?? "") };
+    const volume = this._sliders.at("alarm-volume") ?? draft.volume;
+    return { ...draft, volume, target: draft.target || (places[0]?.id ?? ""), source: draft.source || (first?.value ?? "") };
   }
 
   _setAlarm(change) {
@@ -530,10 +541,6 @@ export class ChorusAlarms extends LitElement {
       ? this._alarm.days.filter((other) => other !== day)
       : WEEK.filter((other) => other === day || this._alarm.days.includes(other));
     this._setAlarm({ days });
-  }
-
-  _onAlarmVolume(event) {
-    this._setAlarm({ volume: Number(event.target.value) });
   }
 
   _onAlarmCount(event) {
@@ -645,10 +652,8 @@ export class ChorusAlarms extends LitElement {
             min="0"
             max="1000"
             step="1"
-            .value=${String(draft.volume)}
             aria-label="Alarm volume"
             aria-valuetext=${percent(draft.volume)}
-            @input=${this._onAlarmVolume}
           />
           <span class="figure" data-value="volume">${percent(draft.volume)}</span>
         </div>

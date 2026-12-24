@@ -381,8 +381,39 @@
       "data-volume-slider": zone.id
     });
     var readout = element("span", { class: "value", "data-volume": zone.id });
+    // A finger gives the slider no focus, so `held` says that one is on it. And
+    // the slider jumps to a finger as it lands, before the browser knows that
+    // it scrolls the page (`pointercancel`), or while it only stops a page
+    // still scrolling (a `touchstart` that cannot be cancelled). Neither
+    // chooses a volume, so both put the slider back where it stood.
+    var stood = "";
+    var stopping = false;
+    slider.addEventListener("pointerdown", function (event) {
+      slider.held = event.button === 0;
+      stood = slider.value;
+    });
+    slider.addEventListener("touchstart", function (event) {
+      stopping = !event.cancelable;
+    });
     slider.addEventListener("input", function () {
+      if (stopping) {
+        slider.value = stood;
+      }
+      stopping = false;
       readout.textContent = percentText(Number(slider.value));
+    });
+    ["pointerup", "pointercancel"].forEach(function (type) {
+      slider.addEventListener(type, function () {
+        if (type === "pointercancel") {
+          slider.value = stood;
+        }
+        stopping = false;
+        slider.held = false;
+        // Nothing is asked for, so a state it was held against is shown now.
+        if (slider.value === stood) {
+          paintZones(false);
+        }
+      });
     });
     slider.addEventListener("change", function () {
       command(
@@ -568,7 +599,7 @@
         parts.volumeRow.insertBefore(parts.slider, parts.readout);
       }
       parts.slider.setAttribute("aria-label", "Volume for " + zone.name);
-      if (force || document.activeElement !== parts.slider) {
+      if (force || !(parts.slider.held || document.activeElement === parts.slider)) {
         parts.slider.value = String(Math.round(zone.volume * 1000));
       }
       parts.readout.textContent = percentText(Number(parts.slider.value));
