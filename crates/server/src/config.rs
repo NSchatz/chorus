@@ -1764,7 +1764,7 @@ mod tests {
             ServerConfig::from_args(["--new-room-volume".to_string(), text.to_string()])
         };
         let unset = ServerConfig::from_args([]).unwrap().new_room_volume;
-        assert_eq!(unset.thousandths(), 200, "ADR 0000");
+        assert_eq!(unset.thousandths(), 200, "ADR 0338");
         for (text, thousandths) in [("0.35", 350), ("0", 0), ("1", 1000), ("1.000", 1000)] {
             assert_eq!(
                 with(text).unwrap().new_room_volume.thousandths(),

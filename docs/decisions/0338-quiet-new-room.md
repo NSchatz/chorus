@@ -1,4 +1,4 @@
-# 0000: a room nobody has set yet starts at 20 % volume, in the server itself, and `--new-room-volume` chooses another; a saved room keeps its own
+# 0338: a room nobody has set yet starts at 20 % volume, in the server itself, and `--new-room-volume` chooses another; a saved room keeps its own
 
 - Status: decided, 2026-12-24
 - Recorded by: the owner's agent harness, in the pull request that adds this record

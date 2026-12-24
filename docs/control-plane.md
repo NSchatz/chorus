@@ -204,7 +204,7 @@ refusal rather than a new room nobody has.
 knows yet what amplifier is behind it. `--new-room-volume <0-1>` chooses another
 volume. Both are only for a room nobody has set yet: a room in the state file
 comes back at the volume it was saved with, `1.000` included
-(`docs/decisions/0000-quiet-new-room.md`). A server without `--state-file` saves
+(`docs/decisions/0338-quiet-new-room.md`). A server without `--state-file` saves
 nothing, so each of its starts is a new house, with every room at 20 % again.
 
 ## Identifiers, names and numbers
