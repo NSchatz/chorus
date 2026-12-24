@@ -774,7 +774,7 @@ could name it (the firmware's and the Linux client's ids are identifiers).
 
 **The list holds 64 speakers, and new ones are taken at a pace.** Adoption asks
 nobody, and any peer on the LAN can present a new id, so both are bounded
-(`docs/decisions/0000-adoption-bound.md`; the numbers are ASSUMED). Up to 64
+(`docs/decisions/0337-adoption-bound.md`; the numbers are ASSUMED). Up to 64
 new speakers are adopted at once, a whole house, and then one a minute. A
 speaker on the list is never refused, slowed or dropped for this while anybody
 uses it, and is let in while a new one's pin is being written.

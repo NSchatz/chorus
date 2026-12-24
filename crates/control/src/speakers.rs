@@ -48,7 +48,7 @@ use crate::rooms::Link;
 /// It exists because adoption is automatic: any peer on the LAN can present a
 /// new id, and the state message every subscriber is sent must not grow with
 /// each one. The server adopts no more ids than this either
-/// (docs/decisions/0000-adoption-bound.md), so what it adopted is listed; only
+/// (docs/decisions/0337-adoption-bound.md), so what it adopted is listed; only
 /// a store that held more pins before that has some that are not, until
 /// records are forgotten.
 pub const MAX_SPEAKERS: usize = 64;

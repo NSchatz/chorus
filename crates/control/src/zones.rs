@@ -2430,7 +2430,7 @@ impl Zones {
     }
 
     /// Whether nobody would miss speaker `id` if the server forgot it to make
-    /// room for another (docs/decisions/0000-adoption-bound.md): it was never
+    /// room for another (docs/decisions/0337-adoption-bound.md): it was never
     /// named, it is in no room, however it got there, nothing a person set or
     /// is playing names an input of it, and no session of it is up. Such a
     /// speaker is adopted again when it comes back, as it was before.

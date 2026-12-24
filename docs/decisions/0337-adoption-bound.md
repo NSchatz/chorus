@@ -1,4 +1,4 @@
-# 0000: a server adopts at most 64 speakers, a whole house at once and then one a minute, and a full list drops the ones nobody named, placed or is connected to
+# 0337: a server adopts at most 64 speakers, a whole house at once and then one a minute, and a full list drops the ones nobody named, placed or is connected to
 
 - Status: decided, 2026-12-24
 - Recorded by: the owner's agent harness, in the pull request that adds this record

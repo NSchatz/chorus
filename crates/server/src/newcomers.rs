@@ -3,7 +3,7 @@
 //!
 //! A speaker is adopted on its first handshake without anybody doing
 //! anything (K92), so how many arrive is not the owner's choice. Three rules
-//! keep that bounded (docs/decisions/0000-adoption-bound.md):
+//! keep that bounded (docs/decisions/0337-adoption-bound.md):
 //!
 //! - the list holds [`MAX_ADOPTED`] speakers, as many as the app lists;
 //! - a whole house may arrive at once ([`AT_ONCE`]), and after that one new
