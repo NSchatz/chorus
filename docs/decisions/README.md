@@ -161,3 +161,4 @@ the number of the pull request that added it.
 | 0281 | [a ringing alarm can be snoozed: `alarm_snooze`, 9 minutes by default, kept by the schedule runtime only, from a button in the app](0281-alarm-snooze.md) |
 | 0282 | [a line-in start with no `stream_format` within 3 s (ASSUMED), or one whose format is refused, counts as the input gone, so an alarm on it rings the chime](0282-an-unanswered-or-refused-line-in-start-is-the-input-gone.md) |
 | 0283 | [a pull request merges when an independent reviewer passes it and its CI run is green, through the merge queue](0283-a-merge-waits-for-its-pull-requests-ci.md) |
+| 0000 | [a room nobody has set yet starts at 20 % volume, in the server itself, and `--new-room-volume` chooses another; a saved room keeps its own](0000-quiet-new-room.md) |

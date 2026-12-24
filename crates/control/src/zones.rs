@@ -183,9 +183,10 @@ pub struct Zone {
 }
 
 impl Zone {
-    /// A zone with the shipped defaults: named for its identifier, alone in a
-    /// group of its own, at full scale and unmuted, with no limit below full
-    /// scale, no quiet hours and no bonded set.
+    /// A zone with nothing set: named for its identifier, alone in a group of
+    /// its own, at full scale and unmuted, with no limit below full scale, no
+    /// quiet hours and no bonded set. The server starts a new room below full
+    /// scale instead ([`Volume::NEW_ROOM`]).
     pub fn new(id: &str) -> Zone {
         Zone {
             id: id.to_string(),

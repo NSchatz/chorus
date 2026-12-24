@@ -126,9 +126,23 @@ impl RunningServer {
     /// [`RunningServer::start`] with the audio address and the identity
     /// flags given: for a test that restarts the server and wants the same
     /// audio port and the same key and pins back (`--identity-dir <dir>`).
+    ///
+    /// Its rooms start at full scale, the level these tests' samples and
+    /// volumes are written for; `extra` comes later and may say another.
     pub fn start_on(listen: &str, identity: &[&str], extra: &[&str]) -> RunningServer {
+        let full = ["--new-room-volume", "1"];
+        RunningServer::start_with(listen, &[identity, &full, extra])
+    }
+
+    /// [`RunningServer::start`] with no word about a new room's volume: what
+    /// a house gets.
+    pub fn start_as_shipped(extra: &[&str]) -> RunningServer {
+        RunningServer::start_with("127.0.0.1:0", &[&["--ephemeral-identity"], extra])
+    }
+
+    fn start_with(listen: &str, flags: &[&[&str]]) -> RunningServer {
         let control = ["--control-listen", "127.0.0.1:0"];
-        let server = RunningServer::launch(listen, &[&control, identity, extra]);
+        let server = RunningServer::launch(listen, &[&control, &flags.concat()]);
         assert!(
             !server.control.is_empty(),
             "the server never said where its control plane listens; it said:\n{}",

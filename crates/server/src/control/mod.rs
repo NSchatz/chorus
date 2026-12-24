@@ -74,8 +74,8 @@ use chorus_control::fanout::ControlFanout;
 use chorus_control::persist;
 use chorus_control::rooms::{CivilTime, NowPlaying, Source};
 use chorus_control::speakers::{KeyChange, NotListed, SpeakerNow};
-use chorus_control::zones::Zones;
-use chorus_control::Command;
+use chorus_control::zones::{Zone, Zones};
+use chorus_control::{Command, Volume};
 use chorus_protocol::v2::{roles, ControllerCommand, ControllerState};
 use chorus_schedule_runtime::Effect;
 
@@ -1727,8 +1727,18 @@ pub struct ControllerApplied {
     pub state: ControllerState,
 }
 
+/// A room nobody has set yet: the model's defaults, at the volume this server
+/// gives a new room (`--new-room-volume`). Every room the server makes is made
+/// here; one read back from the state file is not, and keeps its own volume.
+fn new_room(id: &str, volume: Volume) -> Zone {
+    Zone {
+        volume,
+        ..Zone::new(id)
+    }
+}
+
 /// Build the zone state a run starts from: the persisted file where there is
-/// one, and the configured zones otherwise.
+/// one, and the configured zones otherwise, each at `new_room_volume`.
 ///
 /// The two are not merged. A state file is the whole answer or it is not
 /// consulted, because merging would mean deciding whether a zone in the file
@@ -1740,6 +1750,7 @@ pub fn initial_state(
     configured: &[String],
     group_audio: &[(String, String)],
     default_audio: &str,
+    new_room_volume: Volume,
 ) -> Result<(Zones, PathBuf, bool), ControlRefused> {
     let path = PathBuf::from(state_file.unwrap_or("chorus-zones.state"));
     let mut loaded = None;
@@ -1761,7 +1772,7 @@ pub fn initial_state(
             let mut zones = Zones::new(default_audio);
             for id in configured {
                 zones
-                    .add(chorus_control::zones::Zone::new(id))
+                    .add(new_room(id, new_room_volume))
                     .map_err(|e| ControlRefused::Zones {
                         detail: format!("the zone '{}' was refused: {}", id, e),
                     })?;
@@ -1778,7 +1789,6 @@ pub fn initial_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chorus_control::zones::Zone;
 
     #[test]
     fn a_command_that_is_applied_reaches_every_subscriber() {
@@ -2005,6 +2015,7 @@ mod tests {
             &[],
             &[],
             "127.0.0.1:4010",
+            Volume::NEW_ROOM,
         )
         .expect_err("a state file this build does not understand is refused");
         assert!(err.to_string().contains("could not be read"), "{}", err);
@@ -2021,9 +2032,49 @@ mod tests {
             &["kitchen".to_string()],
             &[],
             "127.0.0.1:4010",
+            Volume::NEW_ROOM,
         )
         .expect("a first run has no state file");
         assert!(!from_file);
         assert!(zones.zone("kitchen").is_some());
+    }
+
+    #[test]
+    fn a_new_room_starts_at_the_volume_given_for_one_and_a_saved_room_at_its_own() {
+        let path =
+            std::env::temp_dir().join(format!("chorus-new-room-{}.conf", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let house = |new_room_volume| {
+            let configured = ["kitchen".to_string(), "study".to_string()];
+            let (zones, _, from_file) = initial_state(
+                Some(&path.display().to_string()),
+                &configured,
+                &[],
+                "127.0.0.1:4010",
+                new_room_volume,
+            )
+            .expect("the house starts");
+            let volumes = zones.zones().iter().map(|z| z.volume.thousandths());
+            (volumes.collect::<Vec<_>>(), zones, from_file)
+        };
+        let given = Volume::from_thousandths(350).unwrap();
+        let (volumes, _, from_file) = house(given);
+        assert_eq!((volumes, from_file), (vec![350, 350], false));
+        let (volumes, mut zones, _) = house(Volume::NEW_ROOM);
+        assert_eq!(volumes, [200, 200], "nobody has set either room");
+        // Somebody turned the kitchen up to full scale, and the house was
+        // saved. What a new room gets says nothing about it any more.
+        zones
+            .apply(&Command::Volume {
+                zone: "kitchen".to_string(),
+                volume: Volume::FULL,
+            })
+            .unwrap();
+        persist::write_file(&path, &zones).unwrap();
+        for new_room_volume in [Volume::NEW_ROOM, given, Volume::SILENT] {
+            let (volumes, _, from_file) = house(new_room_volume);
+            assert_eq!((volumes, from_file), (vec![1000, 200], true));
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }

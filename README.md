@@ -583,7 +583,7 @@ cargo build --release -p chorus-server -p chorus-client-linux
   - the control page, at `/`;
   - the API that `chorusctl --server 127.0.0.1:4020 rooms list` talks to.
 
-  The client's `--control` and `--zone` attach it to that room.
+  The client's `--control` and `--zone` attach it to that room, which starts at 20 % volume.
 
 [`docs/sound-2.md`](docs/sound-2.md) is the guide to this basic path: every number it chose, and
 the checks behind each. [`docs/linux-endpoint.md`](docs/linux-endpoint.md) covers the endpoint's

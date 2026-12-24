@@ -205,6 +205,7 @@ fn load_zones(
         &config.zones,
         &config.group_audio,
         &config.listen,
+        config.new_room_volume,
     ) {
         Ok(v) => v,
         Err(e) => {

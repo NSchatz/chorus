@@ -10,6 +10,7 @@ use std::fmt;
 use chorus_audio::UnsupportedFormat;
 use chorus_control::rooms::{CivilTime, ClockTime, DAY_NAMES};
 use chorus_control::transport::{Transport, DEFAULT_TRANSPORT};
+use chorus_control::Volume;
 use chorus_hostctl::LARGEST_CPU_TIME_BOUND_US;
 use chorus_protocol::MAX_SAMPLE_RATE_HZ;
 
@@ -105,6 +106,9 @@ pub struct ServerConfig {
     /// because `docs/control-plane.md` says that set is configured and not
     /// commanded, and which wire a room is on is the same kind of fact.
     pub zone_transports: Vec<(String, Transport)>,
+    /// The volume a room starts at until somebody sets it. A room read back
+    /// from the state file has its own and never takes this one.
+    pub new_room_volume: Volume,
     /// Where each group's audio stream is served, as `group=address`.
     pub group_audio: Vec<(String, String)>,
     /// Whether to advertise this server by multicast DNS.
@@ -639,6 +643,7 @@ impl Default for ServerConfig {
             state_file: None,
             zones: Vec::new(),
             zone_transports: Vec::new(),
+            new_room_volume: Volume::NEW_ROOM,
             group_audio: Vec::new(),
             advertise: false,
             instance: "chorus".to_string(),
@@ -780,6 +785,11 @@ pub enum ServerConfigError {
         value: String,
         /// Every transport the committed configuration names.
         permitted: String,
+    },
+    /// A `--new-room-volume` that is not a volume from 0.000 to 1.000.
+    NotAVolume {
+        /// The value as it was given.
+        value: String,
     },
     /// (goal 15) An `--mqtt-*` flag the publisher cannot run with.
     Mqtt {
@@ -962,6 +972,12 @@ impl fmt::Display for ServerConfigError {
                  would be a zone held to a bound nobody chose",
                 zone, value, permitted
             ),
+            ServerConfigError::NotAVolume { value } => write!(
+                f,
+                "'{}' is not a volume; --new-room-volume is what a room starts at until \
+                 somebody sets it, from 0 to 1 in steps of 0.001, for example 0.2 for 20 %",
+                value
+            ),
         }
     }
 }
@@ -1076,6 +1092,11 @@ impl ServerConfig {
                     }
                     config.zones.push(id.clone());
                     config.zone_transports.push((id, transport));
+                }
+                "--new-room-volume" => {
+                    let text = value()?;
+                    config.new_room_volume = Volume::parse(&text)
+                        .ok_or_else(|| ServerConfigError::NotAVolume { value: text })?;
                 }
                 "--group-audio" => {
                     let pair = value()?;
@@ -1735,6 +1756,34 @@ mod tests {
             c.group_audio,
             vec![("downstairs".to_string(), "127.0.0.1:4011".to_string())]
         );
+    }
+
+    #[test]
+    fn a_new_room_starts_at_a_fifth_unless_a_volume_is_given_for_it() {
+        let with = |text: &str| {
+            ServerConfig::from_args(["--new-room-volume".to_string(), text.to_string()])
+        };
+        let unset = ServerConfig::from_args([]).unwrap().new_room_volume;
+        assert_eq!(unset.thousandths(), 200, "ADR 0000");
+        for (text, thousandths) in [("0.35", 350), ("0", 0), ("1", 1000), ("1.000", 1000)] {
+            assert_eq!(
+                with(text).unwrap().new_room_volume.thousandths(),
+                thousandths,
+                "{}",
+                text
+            );
+        }
+        // A percentage is refused rather than read as full scale.
+        for bad in ["20", "20%", "1.5", "-0.1", "0.2001", "quiet", ""] {
+            let err = with(bad).unwrap_err();
+            assert_eq!(
+                err,
+                ServerConfigError::NotAVolume {
+                    value: bad.to_string()
+                }
+            );
+            assert!(err.to_string().contains("--new-room-volume"), "{}", err);
+        }
     }
 
     #[test]

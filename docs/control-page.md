@@ -170,8 +170,8 @@ chorus-server --control-listen 127.0.0.1:4020 --zone kitchen --zone study
 ```
 
 Restart the server with those and the page shows them, with no further
-configuration and nothing to click here first. A control message cannot add one,
-for the reason `id` gives above.
+configuration and nothing to click here first. Each is at `20%` until somebody
+sets it. A control message cannot add one, for the reason `id` gives above.
 
 ## When the state cannot be read at all
 

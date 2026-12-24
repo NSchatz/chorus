@@ -83,8 +83,12 @@ pub struct Volume(u32);
 impl Volume {
     /// Silence.
     pub const SILENT: Volume = Volume(0);
-    /// Full scale, which is the shipped default.
+    /// Full scale.
     pub const FULL: Volume = Volume(VOLUME_SCALE);
+    /// Where a room nobody has set yet starts, unless the server is told
+    /// otherwise (`--new-room-volume`): 20 %, which is 14 dB below full scale
+    /// (ADR 0000). Nobody knows yet what amplifier is behind it.
+    pub const NEW_ROOM: Volume = Volume(VOLUME_SCALE / 5);
 
     /// A volume from thousandths of full scale, refusing anything outside the
     /// declared range.

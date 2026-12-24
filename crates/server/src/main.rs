@@ -214,6 +214,8 @@ control plane:
   --control-workers <n>         control worker threads (default 8)
   --state-file <path>           persist zone state here
   --zone <id[=transport]>       declare a zone (repeatable)
+  --new-room-volume <0-1>       what a room starts at until somebody sets it (default 0.2, which
+                                is 20 %; a room in the state file keeps its own volume)
   --group-audio <group=addr>    where a group's stream is served (repeatable; not with --slots)
   --event-streams <n>           GET /api/events streams held at once (default 64)
   --civil-time <day-HH:MM>      hold the civil clock at this weekday and time (tests)

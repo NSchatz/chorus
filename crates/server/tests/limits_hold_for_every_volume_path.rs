@@ -569,3 +569,53 @@ fn in_the_one_stream_shape_the_greeting_carries_room_volume_before_the_first_chu
         p.messages.lock().unwrap()
     );
 }
+
+/// What a room plays at before anybody has set it, and after a restart: the
+/// house as shipped starts it at 20 %, tells its players so before the first
+/// chunk, and brings a room somebody set to full scale back at full scale.
+#[test]
+fn a_new_room_starts_at_a_fifth_and_a_saved_room_comes_back_at_its_own_volume() {
+    let saved = std::env::temp_dir().join(format!("chorus-new-room-{}.state", std::process::id()));
+    let _ = std::fs::remove_file(&saved);
+    let start = || {
+        RunningServer::start_as_shipped(&[
+            "--state-file",
+            saved.to_str().unwrap(),
+            "--source",
+            "tone",
+            "--serve-forever",
+            "--zone",
+            "den",
+            "--zone",
+            "attic",
+        ])
+    };
+    let volumes = |state: &str| ["den", "attic"].map(|id| room(state, id).0.thousandths());
+    // The gain a player of the den is told before its first chunk.
+    let greeted = |server: &RunningServer| {
+        let id = common::fresh_id("new-room");
+        server.applied(&format!(
+            r#"{{"v":1,"t":"attach","zone":"den","endpoint":"{}"}}"#,
+            id
+        ));
+        let mut p = Player::connect(&server.audio, &id, 0);
+        p.next_chunk(Duration::from_secs(5)).expect("a chunk");
+        p.room_volumes()[0].gain
+    };
+
+    let server = start();
+    assert_eq!(
+        volumes(&server.state()),
+        [200, 200],
+        "nobody has set either"
+    );
+    assert_eq!(greeted(&server), 200);
+    server.applied(r#"{"v":1,"t":"volume","zone":"den","volume":1.000}"#);
+    drop(server);
+
+    let server = start();
+    assert_eq!(volumes(&server.state()), [1000, 200]);
+    assert_eq!(greeted(&server), 1000);
+    drop(server);
+    let _ = std::fs::remove_file(&saved);
+}

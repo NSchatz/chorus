@@ -68,7 +68,7 @@ A **zone** is a room (catalog v2's documents say "room"; the wire keeps the key
 | `id` | the identifier, fixed at configuration and never changed by a message |
 | `name` | the human-set name, which is what a person sees |
 | `group` | the group whose stream this zone plays |
-| `volume` | the amplitude factor its endpoints apply |
+| `volume` | the amplitude factor its endpoints apply, `0.200` in a new room (below) |
 | `muted` | whether it is silenced |
 | `endpoints` | every endpoint this zone has ever had, persisted |
 | `present` | the subset attached right now, never persisted |
@@ -199,6 +199,13 @@ The set of zones is **configured, not commanded**. `--zone <id>` on the server's
 command line, one per room. A control message cannot create a zone, because the
 set of rooms is a fact about a house, and a typo in a zone name has to be a
 refusal rather than a new room nobody has.
+
+**A new room starts at 20 %** (`0.200`, 14 dB below full scale), because nobody
+knows yet what amplifier is behind it. `--new-room-volume <0-1>` chooses another
+volume. Both are only for a room nobody has set yet: a room in the state file
+comes back at the volume it was saved with, `1.000` included
+(`docs/decisions/0000-quiet-new-room.md`). A server without `--state-file` saves
+nothing, so each of its starts is a new house, with every room at 20 % again.
 
 ## Identifiers, names and numbers
 
