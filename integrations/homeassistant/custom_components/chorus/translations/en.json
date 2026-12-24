@@ -4,13 +4,17 @@
       "already_configured": "This chorus server is already set up.",
       "cannot_connect": "The chorus server did not answer.",
       "invalid_response": "The answer did not come from a chorus control plane.",
+      "name_refused": "The chorus server does not answer to that name.",
       "reconfigure_successful": "The chorus server's address was updated.",
       "unsupported_catalog": "This chorus server does not offer control catalog version 2, or is too old to say who it is. Update the server.",
       "wrong_server": "That address belongs to a different chorus server. To add it, set it up as a new entry."
     },
     "error": {
       "cannot_connect": "The chorus server did not answer. Check the host, the control port, and that the server is running.",
+      "https_host": "Home Assistant reaches the chorus server over plain HTTP, on its control port. Enter the server's own name or IP address, not the https address of a proxy in front of it.",
+      "invalid_host": "That is not a host name or an IP address. Enter it alone, such as chorus.local or 192.0.2.10.",
       "invalid_response": "Something answered, and it was not a chorus control plane. Check the port: it is the server's control port, not its audio port.",
+      "name_refused": "The chorus server does not answer to that name. Enter its IP address instead, or start chorus-server with --control-host and that name.",
       "unsupported_catalog": "This chorus server does not offer control catalog version 2, or is too old to say who it is. Update the server."
     },
     "flow_title": "chorus ({host})",
@@ -21,8 +25,8 @@
           "port": "Control port"
         },
         "data_description": {
-          "host": "The hostname or IP address of the chorus server.",
-          "port": "The port of the server's control plane (its --control-listen port)."
+          "host": "The hostname or IP address of the chorus server. The address of its page in a browser works too.",
+          "port": "The port of the server's control plane (its --control-listen port). A port given with the host counts instead."
         },
         "description": "Change where Home Assistant reaches this chorus server."
       },
@@ -32,8 +36,8 @@
           "port": "Control port"
         },
         "data_description": {
-          "host": "The hostname or IP address of the chorus server.",
-          "port": "The port of the server's control plane (its --control-listen port)."
+          "host": "The hostname or IP address of the chorus server. The address of its page in a browser works too.",
+          "port": "The port of the server's control plane (its --control-listen port). A port given with the host counts instead."
         },
         "description": "Enter where the chorus server's control plane listens."
       },
@@ -265,6 +269,9 @@
     },
     "announcement_timeout": {
       "message": "The chorus server did not say the announcement was over."
+    },
+    "another_server": {
+      "message": "Another chorus server answers at {host}:{port}, not the one this entry was set up with. If this one was installed anew and lost its identity, delete the entry and add the server again; otherwise reconfigure the entry with its server's address."
     },
     "autoplay_gone": {
       "message": "The chorus server no longer has an autoplay rule for the input {input}."

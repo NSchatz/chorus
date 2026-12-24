@@ -79,6 +79,7 @@ use chorus_control::Command;
 use chorus_protocol::v2::{roles, ControllerCommand, ControllerState};
 use chorus_schedule_runtime::Effect;
 
+use crate::addressed::ControlHosts;
 use crate::controller::{translate, ControllerAction};
 use crate::events::EventStreams;
 use crate::firmware::Firmware;
@@ -194,6 +195,8 @@ pub struct ControlState {
     turned_away: AtomicU64,
     /// The event streams the event writer holds, and how one is handed to it.
     events: EventStreams,
+    /// Whom a request may be addressed to ([`ControlState::set_control_hosts`]).
+    hosts: ControlHosts,
     /// Poked after every change, so the conductor carries it to the sessions
     /// it concerns. Bounded at one: a poke already waiting covers every
     /// change made before the conductor next looks.
@@ -286,6 +289,7 @@ impl ControlState {
             fitting: AtomicBool::new(false),
             turned_away: AtomicU64::new(0),
             events: EventStreams::new(crate::events::DEFAULT_EVENT_STREAMS),
+            hosts: ControlHosts::default(),
             conductor_wake,
             conductor_woken: Mutex::new(Some(woken)),
             applied_commands: Mutex::new(Vec::new()),
@@ -309,6 +313,12 @@ impl ControlState {
             #[cfg(test)]
             before_broadcast: Mutex::new(None),
         }
+    }
+
+    /// The names of `--control-host`: what this server answers to beside its
+    /// addresses, local names and a reverse proxy's (`crate::addressed`).
+    pub fn set_control_hosts(&mut self, listed: Vec<String>) {
+        self.hosts = ControlHosts::new(listed);
     }
 
     /// (goal 18) Say who this server is: its stable `id`
@@ -1125,7 +1135,16 @@ impl ControlState {
             let mut held = self.locked();
             Self::commit(&mut held, |zones| {
                 self.player_exists(&command)?;
+                let now = zones.clone();
                 zones.apply(&command)?;
+                // Asked before anything outside the room model is touched:
+                // what is put in force is a state the file can give back.
+                persist::can_follow(&now, zones).map_err(|e| {
+                    Refusal::rejected(
+                        "t",
+                        format!("this could not be saved, so it was not done: {}", e),
+                    )
+                })?;
                 // (goal 14) Forgetting a speaker forgets its pin too, after
                 // the room model has agreed and before anything is installed:
                 // a pin file that could not be rewritten refuses the command
@@ -1975,6 +1994,35 @@ mod tests {
             adoptions.check("den", &[9; 32]).unwrap(),
             chorus_protocol::v2::adoption::Verdict::Adopted
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A change the state file could not give back is refused, and the one
+    /// after it is saved.
+    #[test]
+    fn a_change_that_cannot_be_saved_is_refused_and_the_next_one_is_saved() {
+        let dir = std::env::temp_dir().join(format!("chorus-unsaveable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("zones.state");
+        let mut zones = Zones::new("127.0.0.1:4010");
+        zones.add(Zone::new("kitchen")).unwrap();
+        let state = ControlState::new(zones, Some(path.clone()));
+        let before = state.encoded_state();
+        // No decoder lets this name through; a command the server builds
+        // itself does not go through one.
+        let refusal = state
+            .apply_command(Command::Name {
+                zone: "kitchen".to_string(),
+                name: "Kitchen\nStudy".to_string(),
+            })
+            .expect_err("it could not be saved");
+        assert!(refusal.detail.contains("could not be saved"), "{}", refusal);
+        assert_eq!(state.encoded_state(), before, "nothing moved");
+        state
+            .apply(r#"{"v":1,"t":"name","zone":"kitchen","name":"Kitchen"}"#)
+            .unwrap();
+        let saved = std::fs::read_to_string(&path).expect("the next change is saved");
+        assert!(saved.contains("name = Kitchen\n"), "{}", saved);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

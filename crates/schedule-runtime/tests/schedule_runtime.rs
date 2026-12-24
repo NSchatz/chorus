@@ -398,20 +398,79 @@ fn an_alarm_that_displaced_a_mixed_announcement_puts_back_the_volume_from_before
     assert_eq!(h.volume("kitchen"), 500);
 }
 
-/// (goal 16) A player plays in one group. A room that was playing one when
-/// its alarm rang gets it back when the alarm ends, unless another group
-/// took the player meanwhile: then the room plays nothing, and is not left
-/// ringing.
+/// (goal 16) A cast is over when an alarm takes its room: the player is given
+/// back, so the room is not put back on it. It would play nothing under the
+/// player's name and keep the player from every other room.
 #[test]
-fn alarm_ending_gives_a_room_its_player_back_unless_another_group_took_it() {
+fn an_alarm_that_took_a_room_from_a_player_leaves_the_player_free_for_other_rooms() {
     let p0 = || Source::Player("p0".to_string());
+    let mut h = House::new(
+        Zone::utc(),
+        thursday(6, 59, 0),
+        &[("kitchen", 500), ("study", 500)],
+    );
+    h.zones.set_group_source("kitchen", p0()).unwrap();
+    h.command(Command::AlarmSet(alarm(
+        "wake",
+        "kitchen",
+        "07:00",
+        "chime:bell",
+        600,
+        10,
+    )));
+    h.run(60_000, 100);
+    assert_eq!(h.source_of("kitchen"), Source::Chime("bell".to_string()));
+    // duration_min 1: it ends at 07:01, fades, and the room is put back.
+    h.run(70_000, 100);
+    assert!(!h.zones.is_ringing("wake") && h.rt.ringing().is_empty());
+    assert_eq!(h.source_of("kitchen"), Source::None);
+    assert_eq!(h.volume("kitchen"), 500);
+    h.zones
+        .set_group_source("study", p0())
+        .expect("no group is left on the player");
+}
+
+/// The same for the TV, and for a player whose group only lost the room: the
+/// rest of the group plays on, and the room comes back to it.
+#[test]
+fn a_room_the_tv_took_from_a_player_goes_back_to_it_only_where_it_still_plays() {
+    let p0 = || Source::Player("p0".to_string());
+    // The kitchen and the lounge play a cast together; the TV takes the
+    // lounge and goes off again.
+    let mut h = tv_house(true);
+    h.zones.set_group_source("downstairs", p0()).unwrap();
+    h.signal("hub/tv", true);
+    assert_eq!(h.source_of("lounge"), Source::LineIn(input("hub/tv")));
+    assert_eq!(h.source_of("kitchen"), p0(), "the kitchen plays on");
+    h.standby("hub/tv");
+    assert_eq!(h.group("lounge"), "downstairs");
+    assert_eq!(h.source_of("lounge"), p0());
+
+    // The lounge plays a cast alone.
+    let mut h = tv_house(true);
+    h.command(Command::Ungroup {
+        zone: "lounge".into(),
+    });
+    h.zones.set_group_source("lounge", p0()).unwrap();
+    h.signal("hub/tv", true);
+    h.standby("hub/tv");
+    assert_eq!(h.source_of("lounge"), Source::None);
+    assert_eq!(h.zones.player_group("p0"), None);
+}
+
+/// (goal 17) A Soloist receiver stays its room's, so a room that played one
+/// gets it back when its alarm ends, unless another group took the receiver
+/// meanwhile: then the room plays nothing, and is not left ringing.
+#[test]
+fn alarm_ending_gives_a_room_its_receiver_back_unless_another_group_took_it() {
+    let r0 = || Source::Soloist("r0".to_string());
     for taken_meanwhile in [false, true] {
         let mut h = House::new(
             Zone::utc(),
             thursday(6, 59, 0),
             &[("kitchen", 500), ("study", 500)],
         );
-        h.zones.set_group_source("kitchen", p0()).unwrap();
+        h.zones.set_group_source("kitchen", r0()).unwrap();
         h.command(Command::AlarmSet(alarm(
             "wake",
             "kitchen",
@@ -422,24 +481,22 @@ fn alarm_ending_gives_a_room_its_player_back_unless_another_group_took_it() {
         )));
         h.run(60_000, 100);
         assert_eq!(h.source_of("kitchen"), Source::Chime("bell".to_string()));
-        assert_eq!(h.zones.player_group("p0"), None, "the alarm freed it");
         if taken_meanwhile {
-            h.zones.set_group_source("study", p0()).unwrap();
+            h.zones.set_group_source("study", r0()).unwrap();
         }
-        // duration_min 1: it ends at 07:01, fades, and the room is put back.
         h.run(70_000, 100);
         assert!(!h.zones.is_ringing("wake") && h.rt.ringing().is_empty());
         if taken_meanwhile {
-            assert_eq!(h.source_of("study"), p0());
+            assert_eq!(h.source_of("study"), r0());
             assert_eq!(
                 h.source_of("kitchen"),
                 Source::None,
-                "not given a player another group has, and not left ringing"
+                "not given a receiver another group has, and not left ringing"
             );
-            assert_eq!(h.logged("reason=player-busy wanted=player:p0"), 1);
+            assert_eq!(h.logged("reason=receiver-busy wanted=soloist:r0"), 1);
         } else {
-            assert_eq!(h.source_of("kitchen"), p0());
-            assert_eq!(h.logged("reason=player-busy"), 0);
+            assert_eq!(h.source_of("kitchen"), r0());
+            assert_eq!(h.logged("reason=receiver-busy"), 0);
         }
     }
 }

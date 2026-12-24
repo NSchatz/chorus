@@ -109,8 +109,13 @@ pub(super) struct Request {
     content_type: Option<String>,
     /// The `Origin` header, as sent, if there was one.
     origin: Option<String>,
-    /// The `Host` header, as sent, if there was one.
-    host: Option<String>,
+    /// What the request was sent to: the `Host` header, or the host of a
+    /// target in absolute form, as sent, if there was one.
+    pub(super) host: Option<String>,
+    /// Whether a browser sent this for an `https` address. It adds
+    /// `Sec-Fetch-Site` for those and this machine's own only (W3C Fetch
+    /// Metadata), and no page's script can set a `Sec-` header.
+    pub(super) over_https: bool,
     /// The `If-None-Match` header, as sent, if there was one: the validator a
     /// browser holds for a file of the app (`crate::app`).
     pub(super) if_none_match: Option<String>,
@@ -128,6 +133,22 @@ pub(super) struct Request {
 /// [`MAX_REQUEST_BYTES`]. Every other route keeps the one bound.
 fn is_upload(method: &str, target: &str) -> bool {
     method == "POST" && target.split('?').next() == Some(crate::roomfit::ROUTE)
+}
+
+/// A request target's host, when it is in absolute form (`http://host/path`,
+/// which every server has to take, RFC 9112 section 3.2.2), and its path.
+fn split_target(target: &str) -> (Option<&str>, &str) {
+    let absolute = ["http://", "https://"].into_iter().find_map(|scheme| {
+        let (head, rest) = target.split_at_checked(scheme.len())?;
+        head.eq_ignore_ascii_case(scheme).then_some(rest)
+    });
+    match absolute {
+        None => (None, target),
+        Some(rest) => match rest.find('/') {
+            Some(at) => (Some(&rest[..at]), &rest[at..]),
+            None => (Some(rest), "/"),
+        },
+    }
 }
 
 /// Why a request could not be read, each with the answer it gets.
@@ -225,12 +246,14 @@ pub(super) fn read_request<R: BufRead>(reader: &mut R) -> Result<Request, Unread
     let line = next_line(&mut limited)?;
     let mut parts = line.split_whitespace();
     let method = parts.next().ok_or(Unreadable::Malformed)?.to_string();
-    let path = parts.next().ok_or(Unreadable::Malformed)?.to_string();
+    let (named, path) = split_target(parts.next().ok_or(Unreadable::Malformed)?);
+    let (named, path) = (named.map(str::to_string), path.to_string());
     let mut length = 0usize;
     let mut declared = false;
     let mut content_type = None;
     let mut origin = None;
     let mut host = None;
+    let mut over_https = false;
     let mut if_none_match = None;
     loop {
         let header = next_line(&mut limited)?;
@@ -249,12 +272,19 @@ pub(super) fn read_request<R: BufRead>(reader: &mut R) -> Result<Request, Unread
             } else if name.eq_ignore_ascii_case("origin") {
                 origin = Some(value);
             } else if name.eq_ignore_ascii_case("host") {
-                host = Some(value);
+                // Two are refused, not chosen between (RFC 9112 section 3.2).
+                if host.replace(value).is_some() {
+                    return Err(Unreadable::Malformed);
+                }
+            } else if name.eq_ignore_ascii_case("sec-fetch-site") {
+                over_https = true;
             } else if name.eq_ignore_ascii_case("if-none-match") {
                 if_none_match = Some(value);
             }
         }
     }
+    // The host in a target counts, and the header beside it does not.
+    let host = named.or(host);
     // (ADR 0200) The recording upload's body is not read here at all: its
     // head came through the one bound like every request's, and its body
     // has a bound of its own, checked by the route before a byte of it is
@@ -266,6 +296,7 @@ pub(super) fn read_request<R: BufRead>(reader: &mut R) -> Result<Request, Unread
             content_type,
             origin,
             host,
+            over_https,
             if_none_match,
             body: String::new(),
             upload: Some(declared.then_some(length)),
@@ -289,6 +320,7 @@ pub(super) fn read_request<R: BufRead>(reader: &mut R) -> Result<Request, Unread
         content_type,
         origin,
         host,
+        over_https,
         if_none_match,
         body: String::from_utf8_lossy(&body).to_string(),
         upload: None,
@@ -520,6 +552,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_request_names_one_host_in_its_header_or_its_target() {
+        for (head, host, path) in [
+            ("GET /api/state HTTP/1.1\r\n", None, "/api/state"),
+            (
+                "GET /api/state HTTP/1.1\r\nhOST:  Chorus.local:4020 \r\n",
+                Some("Chorus.local:4020"),
+                "/api/state",
+            ),
+            // The absolute form: its host counts, and the header does not.
+            (
+                "GET http://192.0.2.10:4020/api/state?v=1 HTTP/1.1\r\nHost: chorus.local\r\n",
+                Some("192.0.2.10:4020"),
+                "/api/state?v=1",
+            ),
+            (
+                "GET HTTPS://chorus.example.com HTTP/1.1\r\nHost: chorus.local\r\n",
+                Some("chorus.example.com"),
+                "/",
+            ),
+        ] {
+            let request = read_request(&mut format!("{}\r\n", head).as_bytes()).expect(head);
+            assert_eq!(request.host.as_deref(), host, "{:?}", head);
+            assert_eq!(request.path, path, "{:?}", head);
+            assert!(!request.over_https, "{:?}", head);
+        }
+        let upload = "POST http://192.0.2.10/api/room-fit?zone=a HTTP/1.1\r\n\r\n";
+        let upload = read_request(&mut upload.as_bytes()).expect("an upload");
+        assert_eq!(upload.upload, Some(None), "its body is left to the route");
+        for twice in ["Host: a\r\nHost: a\r\n", "Host:\r\nhost: a\r\n"] {
+            let request = format!("GET / HTTP/1.1\r\n{}\r\n", twice);
+            assert_eq!(
+                read_request(&mut request.as_bytes()).err(),
+                Some(Unreadable::Malformed),
+                "{:?}",
+                twice
+            );
+        }
+        let browser = "GET / HTTP/1.1\r\nHost: a\r\nSec-Fetch-Site: none\r\n\r\n";
+        let browser = read_request(&mut browser.as_bytes()).expect("a browser's request");
+        assert!(browser.over_https);
+    }
+
     fn command_request(content_type: Option<&str>, origin: Option<&str>) -> Request {
         Request {
             method: "POST".to_string(),
@@ -528,6 +603,7 @@ mod tests {
             upload: None,
             origin: origin.map(str::to_string),
             host: Some("chorus.example:4011".to_string()),
+            over_https: false,
             if_none_match: None,
             body: String::new(),
         }

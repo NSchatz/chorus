@@ -1,0 +1,2 @@
+- The server's container starts with Spotify, phone apps, several rooms or many speakers: the compose files and `deploy/run-server.sh` now grant 384 MiB of locked memory, and 64 MiB was too little for them, so Docker restarted the server for ever.
+- A compose file of your own needs the same: `ulimits: memlock: 402653184` (`deploy/README.md`, "How much locked memory to grant").

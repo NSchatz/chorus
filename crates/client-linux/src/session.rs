@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chorus_control::transport::Transport;
-use chorus_protocol::v2::adoption::{KeyChange, PinStore, Verdict};
+use chorus_protocol::v2::adoption::{id_problem, KeyChange, PinStore, Verdict};
 use chorus_protocol::v2::noise::{fingerprint, Keypair};
 use chorus_protocol::v2::session::{
     connect, Established, Identity, SecureReader, SecureWriter, SessionError,
@@ -155,9 +155,15 @@ impl EndpointIdentity {
             load_or_create_key(&key_path).map_err(|e| format!("{}: {}", key_path.display(), e))?;
         let pins_path = dir.join(PINS_FILE);
         let pins = match fs::read_to_string(&pins_path) {
-            Ok(text) => {
-                PinStore::from_text(&text).map_err(|e| format!("{}: {}", pins_path.display(), e))?
-            }
+            Ok(text) => PinStore::from_text(&text).map_err(|e| {
+                format!(
+                    "{}: {}. Each line keeps one server's key, so none is skipped: correct \
+                     this one, or delete it and its server is pinned afresh when this endpoint \
+                     next meets it, then start again",
+                    pins_path.display(),
+                    e
+                )
+            })?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => PinStore::new(),
             Err(e) => return Err(format!("{}: {}", pins_path.display(), e)),
         };
@@ -217,13 +223,13 @@ impl EndpointIdentity {
 }
 
 fn check_id(id: &str) -> Result<(), String> {
-    if id.is_empty() || id.len() > 255 {
-        return Err(format!(
-            "an endpoint id is 1 to 255 bytes, not {}",
-            id.len()
-        ));
+    match id_problem(id) {
+        Some(problem) => Err(format!(
+            "the endpoint id {:?} cannot be used: {}",
+            id, problem
+        )),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// What the server announced inside the session.

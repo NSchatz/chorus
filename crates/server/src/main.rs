@@ -13,7 +13,9 @@
 //! - `3`  the host contract was refused: the granted rtprio ceiling is zero,
 //!   the real-time policy was denied, or locking memory was denied. The
 //!   message names the limit that was read and what was wanted.
-//! - `4`  the socket could not be bound, or the client connection failed.
+//! - `4`  the socket could not be bound, or the client connection failed, or
+//!   one of the listeners is gone for good while the server runs
+//!   (`chorus_server::listening`). The message names which.
 //! - `5`  the PCM source failed mid-stream. No end-of-stream signal is sent in
 //!   this case, on purpose.
 //! - `6`  a thread runs under a real-time policy that was not reported.
@@ -144,6 +146,7 @@ use chorus_server::hostreport::{
     decide_memory_lock, register_ordinary_thread, take_contract_for_this_thread, ContractRefused,
     RealTimeOutcome,
 };
+use chorus_server::listening::accept_each;
 use chorus_server::serve::{serve_stream, ServeError, ServeParams, ServeReport};
 use chorus_server::session::{IdentitySource, SessionContext};
 use chorus_server::slots::{serve_slots, SlotCommand, SlotEvent};
@@ -212,6 +215,10 @@ host contract:
 control plane:
   --control-listen <addr:port>  serve the control API and page (off by default)
   --control-workers <n>         control worker threads (default 8)
+  --control-host <name>         a public DNS name this server is opened by directly
+                                (repeatable); its IP addresses, local names (chorus.local,
+                                chorus.lan, chorus) and the name of a reverse proxy in front
+                                of it need none
   --state-file <path>           persist zone state here
   --zone <id[=transport]>       declare a zone (repeatable)
   --group-audio <group=addr>    where a group's stream is served (repeatable; not with --slots)
@@ -748,17 +755,14 @@ fn main() -> ExitCode {
                 Ok(listener) => listener,
                 Err(_) => return,
             };
-            while keep.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, peer)) => {
-                        attach(stream, peer, &pool, &status);
-                    }
-                    Err(e) => {
-                        report("a client connection failed", &e.to_string());
-                        return;
-                    }
-                }
-            }
+            accept_each(
+                "the speakers' listener",
+                &listener,
+                &keep,
+                |stream, peer| {
+                    attach(stream, peer, &pool, &status);
+                },
+            );
         });
     }
     // (goal 16) The players, `--players` of them. Each player thread (made

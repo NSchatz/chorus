@@ -10,6 +10,7 @@ use chorus_control::transport::{Transport, ZoneTransports};
 use chorus_control::zones::{Zone, Zones};
 use chorus_discovery::dnssd::{Advertisement, AUDIO_SERVICE, CONTROL_SERVICE};
 use chorus_discovery::net::{advertisable_addresses, Advertiser};
+use chorus_protocol::v2::adoption::{id_problem, MAX_ID_LEN};
 use chorus_protocol::v2::session::Identity;
 
 use super::{port_of, Refused, EXIT_ADVERTISE, EXIT_CONFIG, EXIT_CONTROL, EXIT_SOLOIST, EXIT_UPNP};
@@ -318,6 +319,7 @@ fn open_control(
     let zone_count = zones.zones().len();
     let mut state = ControlState::new(zones, config.state_file.as_ref().map(|_| state_path));
     state.set_event_streams(config.event_streams);
+    state.set_control_hosts(config.control_hosts.clone());
     // A fixed civil time, when one is configured, before any group is
     // planned onto a slot: the quiet hours it activates clamp first.
     state.set_civil_time(config.civil_time);
@@ -370,16 +372,17 @@ fn open_identity(config: &ServerConfig) -> Result<(IdentitySource, Identity, Ado
         )
         .stopped("chorus-server: stopped reason=no-identity chunks_sent=0 played=0"));
     };
-    if config.server_id.is_empty() || config.server_id.len() > 255 {
-        return Err(Refused::new(
-            EXIT_CONFIG,
-            "configuration refused",
-            format!(
-                "--server-id is 1 to 255 bytes, not {}",
-                config.server_id.len()
-            ),
-        )
-        .stopped("chorus-server: stopped reason=identity-refused chunks_sent=0 played=0"));
+    let problem = if config.server_id.is_empty() || config.server_id.len() > MAX_ID_LEN {
+        Some(format!(
+            "--server-id is 1 to 255 bytes, not {}",
+            config.server_id.len()
+        ))
+    } else {
+        id_problem(&config.server_id).map(|p| format!("--server-id cannot be used: {p}"))
+    };
+    if let Some(problem) = problem {
+        return Err(Refused::new(EXIT_CONFIG, "configuration refused", problem)
+            .stopped("chorus-server: stopped reason=identity-refused chunks_sent=0 played=0"));
     }
     match load_identity(&source, &config.server_id) {
         Ok((identity, adoptions)) => Ok((source, identity, adoptions)),

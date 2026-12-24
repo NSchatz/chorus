@@ -363,6 +363,30 @@ int chorus_v2_is_utf8(const uint8_t *text, size_t len)
     return 1;
 }
 
+const char *chorus_v2_id_problem(const uint8_t *id, size_t len)
+{
+    if (len == 0 || len > 255) {
+        return "an id is 1 to 255 bytes";
+    }
+    if (!chorus_v2_is_utf8(id, len)) {
+        return "an id is UTF-8";
+    }
+    for (size_t i = 0; i < len; i++) {
+        /* This is UTF-8, so what follows a lead byte is there to read. U+0080 to
+         * U+009F is C2 80 to C2 9F; U+2028 and U+2029 are E2 80 A8 and E2 80 A9. */
+        int control = id[i] < 0x20 || id[i] == 0x7F || (id[i] == 0xC2 && id[i + 1] < 0xA0);
+        int separator =
+            id[i] == 0xE2 && id[i + 1] == 0x80 && (id[i + 2] == 0xA8 || id[i + 2] == 0xA9);
+        if (control || separator) {
+            return "an id is one line of text, with no control character in it";
+        }
+    }
+    if (id[len - 1] == ' ') {
+        return "an id does not end in a space";
+    }
+    return NULL;
+}
+
 /* --- reading ---------------------------------------------------------------- */
 
 static int fail(chorus_v2_field_error_t *error, const char *field, chorus_v2_problem_t problem,
