@@ -66,6 +66,7 @@
 
 #![warn(missing_docs)]
 
+mod addressed;
 pub mod announce;
 pub mod app;
 pub mod artwork;

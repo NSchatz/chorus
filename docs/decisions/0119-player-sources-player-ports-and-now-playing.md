@@ -80,6 +80,7 @@ nothing here was written from another project.
    driving what it was driving. The schedule runtime's restore after an alarm or an autoplay is
    the one caller for which the refusal is not the end: a room whose player another group took
    meanwhile is given `none` (logged `reason=player-busy`), not left on the alarm's chime.
+   (Changed by the note of 2026-12-24 below.)
 
 4. **Now-playing is a record per group, set by the runtime, never persisted.**
    `NowPlaying { title, artist, album, art_url: Option<String>, duration_ms: Option<u64>,
@@ -224,6 +225,26 @@ port's own unmeasured reasoning; ADR 0077's follow-up (measure the tick at S = 3
   DIDL-Lite, tags or ICY; what a renderer does when its group's source is taken away (an alarm,
   another `take`): it learns it from `ControlState::player_group`.
 - An alarm that restores a room's player source restores no record: the record was cleared when
-  the chime took the group, and comes back when the player's driver says it again.
+  the chime took the group, and comes back when the player's driver says it again. (Changed by the
+  note of 2026-12-24 below: no player source is restored.)
 - `docs/protocol.md` does not yet say when `controller_state` says paused; the rule is in
   `docs/control-plane.md`.
+
+## Note, 2026-12-24: a room taken from a player is not put back on it
+
+Decision 3 and the second follow-up expected a player's driver to go on after an alarm or an
+autoplay gave the room its player source back. The drivers built since do not: a session ends as
+soon as no group plays its player (`PlayerSessions::reconcile`), its renderer says STOPPED and
+the player is free. The restore then put a room on a player nobody feeds, and because a player
+plays in one group, every play in another room was refused until the first room was given
+something else: turning the TV on and off over a cast was enough. An announcement mixed over a
+third room used that free player too, and the silent room took half of its frames.
+
+So the restore gives a room whose snapshot names a player the source `none`, as the end of an
+announcement does (`announce.rs`, `back_to`). A room that only left a group for the alarm still
+goes back to the group, player and all, since that group kept playing it. A Soloist receiver is
+restored as before: it stays its target's, paused, and the refusal that is not the end of a
+restore is now a receiver's (`reason=receiver-busy`).
+
+Not chosen: starting the cast again where it stopped. Its app shows it stopped, and music that
+begins by itself when the TV goes off is not what turning the TV off asks for.

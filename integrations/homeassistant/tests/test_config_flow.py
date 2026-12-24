@@ -61,6 +61,7 @@ async def test_user_flow(hass: HomeAssistant, server: FakeChorusServer) -> None:
         ("down", "cannot_connect"),
         ("catalog-1", "unsupported_catalog"),
         ("no-server-route", "unsupported_catalog"),
+        ("another-name", "name_refused"),
         ("not-chorus", "invalid_response"),
         ("bad-state", "invalid_response"),
     ],
@@ -76,6 +77,8 @@ async def test_user_flow_errors_then_recovers(
         server.server_bytes = CATALOG_1
     elif fault == "no-server-route":
         server.server_status = 404
+    elif fault == "another-name":
+        server.server_status = 421
     elif fault == "not-chorus":
         server.server_bytes = b"<html>a router's page</html>"
     else:

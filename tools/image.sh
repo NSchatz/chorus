@@ -250,6 +250,27 @@ ports = [x.getsockname()[1] for x in s]
 for x in s: x.close()
 print(*ports, flush=True)'
 }
+# What the deploy files grant has to hold what the server maps. It locks all of that, now and
+# later (mlockall(2)), so past RLIMIT_MEMLOCK the next thread's stack is refused, and a container
+# that restarts `unless-stopped` never comes up. The kernel counts the whole of VmSize, which a
+# server that locks nothing shows as well. A quarter of the grant stays free for what is mapped
+# once music plays.
+MEMLOCK="$(sed -n 's/^      memlock: \([0-9]*\)$/\1/p' deploy/compose.yaml)"
+[ -n "$MEMLOCK" ] || { echo "image test: FAIL: deploy/compose.yaml grants no memlock"; exit 1; }
+grep -qxF "MEMLOCK=\"\${CHORUS_MEMLOCK:-$MEMLOCK}\"" deploy/run-server.sh ||
+    { echo "image test: FAIL: deploy/run-server.sh does not grant the memlock of deploy/compose.yaml, $MEMLOCK"; exit 1; }
+grep -A 1 -e '--memlock-wanted-bytes' deploy/compose.yaml | grep -qF "\"$MEMLOCK\"" ||
+    { echo "image test: FAIL: deploy/compose.yaml's --memlock-wanted-bytes is not the memlock it grants, $MEMLOCK"; exit 1; }
+fits_memlock() { # <pid> <what runs>
+    local kib threads
+    kib="$(sed -n 's/^VmSize:[^0-9]*\([0-9]*\) kB$/\1/p' "/proc/$1/status")"
+    threads="$(sed -n 's/^Threads:[^0-9]*//p' "/proc/$1/status")"
+    if [ "$((kib * 1024))" -gt "$((MEMLOCK * 3 / 4))" ]; then
+        echo "image test: FAIL: $2 maps $kib KiB with $threads threads: more than three quarters of the $((MEMLOCK / 1024)) KiB of locked memory the deploy files grant"
+        exit 1
+    fi
+    echo "image test: $2 maps $kib KiB with $threads threads; the deploy files grant $((MEMLOCK / 1024)) KiB of locked memory"
+}
 STATE=""
 PID=""
 trap 'if [ -n "$PID" ]; then kill "$PID" 2>/dev/null || true; fi' EXIT
@@ -282,6 +303,7 @@ if ! printf '%s' "$STATE" | grep -q kitchen; then
     exit 1
 fi
 echo "image test: GET /api/state -> $(printf '%s' "$STATE" | head -c 160)"
+fits_memlock "$PID" "the plain server"
 # chorusctl in the image answers from the running server: the room it lists
 # is the zone the server was started with.
 CTL="$T/bundle/rootfs/usr/local/bin/chorusctl"
@@ -350,10 +372,12 @@ read -r UPNP_AUDIO UPNP_NOTIFY < <(free_ports)
     --allow-non-realtime --no-lock-memory > "$UPNP_DIR/server.log" 2>&1 &
 UPNP_PID=$!
 SOL_PID=""
+BIG_PID=""
 stop_servers() {
     if [ -n "$PID" ]; then kill "$PID" 2>/dev/null || true; fi
     if [ -n "$UPNP_PID" ]; then kill "$UPNP_PID" 2>/dev/null || true; fi
     if [ -n "$SOL_PID" ]; then kill "$SOL_PID" 2>/dev/null || true; fi
+    if [ -n "$BIG_PID" ]; then kill "$BIG_PID" 2>/dev/null || true; fi
 }
 trap stop_servers EXIT
 UPNP_HTTP=""
@@ -443,6 +467,7 @@ if ! printf '%s' "$SOL_STATE" | grep -q kitchen || ! kill -0 "$SOL_PID" 2>/dev/n
     cat "$SOL_DIR/server.log"
     exit 1
 fi
+fits_memlock "$SOL_PID" "the server with the override's flags"
 kill "$SOL_PID" 2>/dev/null || true
 wait "$SOL_PID" 2>/dev/null || true
 SOL_PID=""
@@ -453,6 +478,45 @@ timeout 30 "$BIN" --listen 127.0.0.1:0 --control-listen 127.0.0.1:0 --state-file
 [ "$SOL_RC" -eq 11 ] ||
     { echo "image test: FAIL: a receiver directory that is not there gave exit $SOL_RC, not 11"; cat "$SOL_DIR/absent.log"; exit 1; }
 echo "image test: the override's command is the base's plus: $SOLOIST_FLAGS; the image's server serves with them (GET /api/state), and exits 11 without the receiver directory"
+
+# The largest house the documentation sizes (docs/proposals/P11-concurrent-streams.md: 8 streams
+# with their players, 16 receivers, phone apps), with 32 speakers. On a CI runner, whose sudo can
+# raise the limit as Docker does, its memory is really locked; elsewhere only its size is held.
+BIG="$T/largest"
+mkdir -p "$BIG/receivers"
+LOCK=(--no-lock-memory)
+if [ "${CI:-}" = true ] && sudo -n prlimit --pid $$ --memlock="$MEMLOCK:$MEMLOCK"; then
+    LOCK=(--memlock-wanted-bytes "$MEMLOCK")
+fi
+ROOMS=()
+for n in 1 2 3 4 5 6 7 8; do ROOMS+=(--zone "room$n"); done
+"$BIN" --listen 127.0.0.1:0 --control-listen 127.0.0.1:0 --state-file "$BIG/zones.state" \
+    "${ROOMS[@]}" --source silence --serve-forever --max-clients 32 --slots 8 --players 8 \
+    --upnp --upnp-listen 127.0.0.1:0 --upnp-ssdp-port 0 --upnp-ssdp-group "127.0.0.1:$UPNP_NOTIFY" \
+    --soloist-dir "$BIG/receivers" --soloist-receivers 16 \
+    --allow-non-realtime "${LOCK[@]}" > "$BIG/server.log" 2>&1 &
+BIG_PID=$!
+for _ in $(seq 1 100); do
+    if grep -q 'chorus-server: listening on=' "$BIG/server.log"; then
+        break
+    fi
+    kill -0 "$BIG_PID" 2>/dev/null || break
+    sleep 0.1
+done
+if ! grep -q 'chorus-server: listening on=' "$BIG/server.log" || ! kill -0 "$BIG_PID" 2>/dev/null; then
+    echo "image test: FAIL: the largest house's server did not start (${LOCK[*]})"
+    tail -n 20 "$BIG/server.log"
+    exit 1
+fi
+fits_memlock "$BIG_PID" "the largest house's server"
+if [ "${LOCK[0]}" != --no-lock-memory ]; then
+    grep -q 'listening on=.* memory=locked ' "$BIG/server.log" ||
+        { echo "image test: FAIL: the largest house's server did not lock its memory"; tail -n 20 "$BIG/server.log"; exit 1; }
+    echo "image test: it serves with its memory locked: $(tr -s '[:blank:]' ' ' < "/proc/$BIG_PID/status" | grep '^VmLck')"
+fi
+kill "$BIG_PID" 2>/dev/null || true
+wait "$BIG_PID" 2>/dev/null || true
+BIG_PID=""
 
 # The probe the owner runs in the deployed container: present, static, and it runs.
 PROBE="$T/bundle/rootfs/usr/local/bin/chorus-wakeup-probe"

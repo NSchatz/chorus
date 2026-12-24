@@ -215,6 +215,10 @@ host contract:
 control plane:
   --control-listen <addr:port>  serve the control API and page (off by default)
   --control-workers <n>         control worker threads (default 8)
+  --control-host <name>         a public DNS name this server is opened by directly
+                                (repeatable); its IP addresses, local names (chorus.local,
+                                chorus.lan, chorus) and the name of a reverse proxy in front
+                                of it need none
   --state-file <path>           persist zone state here
   --zone <id[=transport]>       declare a zone (repeatable)
   --group-audio <group=addr>    where a group's stream is served (repeatable; not with --slots)

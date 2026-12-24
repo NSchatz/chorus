@@ -319,6 +319,7 @@ fn open_control(
     let zone_count = zones.zones().len();
     let mut state = ControlState::new(zones, config.state_file.as_ref().map(|_| state_path));
     state.set_event_streams(config.event_streams);
+    state.set_control_hosts(config.control_hosts.clone());
     // A fixed civil time, when one is configured, before any group is
     // planned onto a slot: the quiet hours it activates clamp first.
     state.set_civil_time(config.civil_time);
