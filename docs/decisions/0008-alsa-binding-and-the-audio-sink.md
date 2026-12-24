@@ -106,8 +106,8 @@ well, so starting it once, where it is opened, would have lasted until the first
   way, a start threshold of one frame through the software parameters, needs five more functions,
   and starts on the first piece of a write that a plugin takes in pieces.
 - A capture is started by whoever first asks it for frames (`Pcm::read`, `Pcm::avail_frames`), and
-  not when it is opened. Nothing is overrun between the two, and an input that will not start while
-  nothing is connected is asked again at the next read, instead of being given up at the start.
+  not when it is opened. Nothing is overrun between the two, and a TV input that will not start
+  while nothing is connected is asked again at the next read, instead of being given up at the start.
 - Read for this on 2026-12-24, and no source of alsa-lib: the states and the start threshold
   (<https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html>) and `snd_pcm_start`, `snd_pcm_state`
   and `snd_pcm_recover` (<https://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html>).
