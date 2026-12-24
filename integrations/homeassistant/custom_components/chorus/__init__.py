@@ -53,6 +53,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ChorusConfigEntry) -> bo
             translation_placeholders={"error": str(err)},
         ) from err
     ir.async_delete_issue(hass, DOMAIN, unsupported_issue_id(entry))
+    if server.id != entry.unique_id:
+        # Tried again, not given up on: the entry's own server may come back here,
+        # or be discovered at the address it has now.
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN,
+            translation_key="another_server",
+            translation_placeholders={"host": client.host, "port": str(client.port)},
+        )
 
     coordinator = ChorusCoordinator(hass, entry, client, server)
     await coordinator.async_config_entry_first_refresh()

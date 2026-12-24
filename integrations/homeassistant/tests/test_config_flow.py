@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from ipaddress import ip_address
 
-from homeassistant.config_entries import SOURCE_USER, SOURCE_ZEROCONF
+from homeassistant.config_entries import (
+    SOURCE_IGNORE,
+    SOURCE_USER,
+    SOURCE_ZEROCONF,
+    ConfigEntryState,
+)
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -12,7 +17,8 @@ from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.chorus.const import DOMAIN
+from custom_components.chorus.config_flow import read_host
+from custom_components.chorus.const import DEFAULT_PORT, DOMAIN
 
 from .conftest import SERVER_ID, wait_for
 from .fake_server import FakeChorusServer
@@ -101,6 +107,91 @@ async def test_user_flow_errors_then_recovers(
     await hass.async_block_till_done()
 
 
+@pytest.mark.parametrize(
+    ("typed", "host", "port"),
+    [
+        ("192.0.2.10", "192.0.2.10", DEFAULT_PORT),
+        (" 192.0.2.10 ", "192.0.2.10", DEFAULT_PORT),
+        ("192.0.2.10:4021", "192.0.2.10", 4021),
+        ("chorus.local", "chorus.local", DEFAULT_PORT),
+        ("chorus/", "chorus", DEFAULT_PORT),
+        ("http://192.0.2.10", "192.0.2.10", DEFAULT_PORT),
+        ("http://192.0.2.10:4021/app/#/rooms", "192.0.2.10", 4021),
+        ("HTTP://Chorus.Local:4021", "chorus.local", 4021),
+        ("2001:db8::5", "2001:db8::5", DEFAULT_PORT),
+        ("[2001:db8::5]", "2001:db8::5", DEFAULT_PORT),
+        ("[2001:db8::5]:4021", "2001:db8::5", 4021),
+        ("http://[2001:db8::5]:4021/", "2001:db8::5", 4021),
+    ],
+)
+def test_a_host_is_read_as_people_type_it(typed: str, host: str, port: int) -> None:
+    assert read_host(typed, DEFAULT_PORT) == (host, port)
+
+
+@pytest.mark.parametrize(
+    "typed", [" 127.0.0.1 ", "127.0.0.1:{port}", "http://127.0.0.1:{port}/app/"]
+)
+async def test_user_flow_takes_a_host_as_it_is_typed(
+    hass: HomeAssistant, server: FakeChorusServer, typed: str
+) -> None:
+    """The entry holds the host and the port alone, whatever they came in."""
+    port = DEFAULT_PORT if "{port}" in typed else server.port
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={CONF_HOST: typed.format(port=server.port), CONF_PORT: port},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {CONF_HOST: "127.0.0.1", CONF_PORT: server.port}
+    assert result["result"].unique_id == SERVER_ID
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    ("typed", "error"),
+    [
+        ("", "invalid_host"),
+        ("the chorus server", "invalid_host"),
+        ("192.0.2.10:control", "invalid_host"),
+        ("192.0.2.10:99999", "invalid_host"),
+        ("someone@192.0.2.10", "invalid_host"),
+        ("ftp://192.0.2.10", "invalid_host"),
+        ("https://chorus.example/app/", "https_host"),
+    ],
+)
+async def test_a_host_that_cannot_be_read_is_said_on_its_field(
+    hass: HomeAssistant,
+    server: FakeChorusServer,
+    setup: MockConfigEntry,
+    typed: str,
+    error: str,
+) -> None:
+    """In the form and in Reconfigure: nothing is asked, and the form stays open."""
+    asked = server.requests.count("GET /api/server")
+    user = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={CONF_HOST: typed, CONF_PORT: DEFAULT_PORT},
+    )
+    reconfigure = await setup.start_reconfigure_flow(hass)
+    reconfigure = await hass.config_entries.flow.async_configure(
+        reconfigure["flow_id"], {CONF_HOST: typed, CONF_PORT: DEFAULT_PORT}
+    )
+    for result in (user, reconfigure):
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {CONF_HOST: error}
+    assert server.requests.count("GET /api/server") == asked
+
+    # The same form then takes the address as it is.
+    result = await hass.config_entries.flow.async_configure(
+        reconfigure["flow_id"],
+        {CONF_HOST: f"http://127.0.0.1:{server.port}", CONF_PORT: DEFAULT_PORT},
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert setup.data == {CONF_HOST: "127.0.0.1", CONF_PORT: server.port}
+    await hass.async_block_till_done()
+
+
 async def test_user_flow_aborts_on_a_server_already_set_up(
     hass: HomeAssistant, server: FakeChorusServer, setup: MockConfigEntry
 ) -> None:
@@ -140,12 +231,15 @@ async def test_zeroconf_updates_the_address_of_an_existing_entry(
     hass: HomeAssistant, server: FakeChorusServer, txt: dict[str, str]
 ) -> None:
     """The server moved: its entry follows it instead of a second one appearing."""
+    before = FakeChorusServer(server.state_bytes)
+    await before.start()
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id=SERVER_ID,
-        data={CONF_HOST: "192.0.2.10", CONF_PORT: 4020},
+        data={CONF_HOST: "127.0.0.1", CONF_PORT: before.port},
     )
     entry.add_to_hass(hass)
+    await before.stop()
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_ZEROCONF}, data=discovery(server.port, txt)
     )
@@ -154,6 +248,89 @@ async def test_zeroconf_updates_the_address_of_an_existing_entry(
     assert entry.data == {CONF_HOST: "127.0.0.1", CONF_PORT: server.port}
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
     await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("txt", [{"v": "2", "id": SERVER_ID}, {"v": "2"}])
+async def test_zeroconf_keeps_an_address_where_the_server_still_answers(
+    hass: HomeAssistant,
+    server: FakeChorusServer,
+    setup: MockConfigEntry,
+    txt: dict[str, str],
+) -> None:
+    """The same id answers at another address as well: the entry stays where it is."""
+    other = FakeChorusServer(server.state_bytes)
+    await other.start()
+    try:
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_ZEROCONF}, data=discovery(other.port, txt)
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "already_configured"
+        await hass.async_block_till_done()
+        assert setup.data == {CONF_HOST: "127.0.0.1", CONF_PORT: server.port}
+        assert setup.state is ConfigEntryState.LOADED
+        assert server.subscribers == 1
+        assert other.subscribers == 0
+    finally:
+        await other.stop()
+
+
+@pytest.mark.parametrize("found", ["nothing", "another server"])
+async def test_zeroconf_does_not_follow_to_where_the_server_does_not_answer(
+    hass: HomeAssistant, server: FakeChorusServer, entry: MockConfigEntry, found: str
+) -> None:
+    """The server is away, and what is discovered is not it: the address is kept."""
+    home = server.port
+    await server.stop()
+    other = FakeChorusServer(server.state_bytes, server_bytes=OTHER)
+    await other.start()
+    try:
+        port = other.port
+        if found == "nothing":
+            await other.stop()
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_ZEROCONF},
+            data=discovery(port, {"v": "2", "id": SERVER_ID}),
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "already_configured"
+        assert entry.data == {CONF_HOST: "127.0.0.1", CONF_PORT: home}
+    finally:
+        await other.stop()
+
+
+async def test_zeroconf_at_the_known_address_retries_the_entry(
+    hass: HomeAssistant, server: FakeChorusServer, entry: MockConfigEntry
+) -> None:
+    """Home Assistant started first: the advertisement is what ends the waiting."""
+    server.refuse_connections = True
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    server.refuse_connections = False
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_ZEROCONF},
+        data=discovery(server.port, {"v": "2", "id": SERVER_ID}),
+    )
+    assert result["reason"] == "already_configured"
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_zeroconf_leaves_an_ignored_server_ignored(
+    hass: HomeAssistant, server: FakeChorusServer
+) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=SERVER_ID, source=SOURCE_IGNORE)
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_ZEROCONF},
+        data=discovery(server.port, {"v": "2", "id": SERVER_ID}),
+    )
+    assert result["reason"] == "already_configured"
+    assert entry.data == {}
+    assert server.requests == []
 
 
 @pytest.mark.parametrize(

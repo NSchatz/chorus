@@ -31,7 +31,11 @@ it is shaped this way is `docs/decisions/0138-the-home-assistant-integration.md`
 `GET /api/server` answers
 `{"v":2,"t":"server","id":"<id>","software":"<version>","catalogs":[1,2],"announce_origins":[...]}`.
 `id` is the config entry's unique id (and the `id=` of the advertisement's TXT record), so a
-server cannot be set up twice and a discovered server that moved updates its entry. A server
+server cannot be set up twice. An advertisement says where to look and changes nothing by
+itself: an entry takes a discovered address only when the server no longer answers with that id
+at the address the entry has and does answer with it at the new one (`config_flow.py`,
+`_async_moved`). An entry whose address is answered by a server with another id is not set up
+with it: it keeps its devices and is tried again. A server
 whose `catalogs` lack 2, that has no such route, or that answers a command `refused` (426), is
 a translated error in the flow and a repair issue at run time. The id is opaque to the
 integration (`chorus-server-` and 16 hex digits, derived from the server's key); a server

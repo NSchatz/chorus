@@ -1,0 +1,3 @@
+- Adding chorus to Home Assistant takes the server's address as people type or paste it (`http://192.0.2.10:4020/app/`, an address with its port, a stray space, an IPv6 address), and says on the field what is wrong with one it cannot read, instead of "unknown error".
+- A chorus entry in Home Assistant moves to a newly discovered address only once the server answers there with its own identifier and no longer answers at the old one. A server with two addresses, or an entry set up with a name, stays as it is.
+- A Home Assistant entry whose address is answered by a different chorus server says so, keeps its devices and tries again.
