@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from ipaddress import ip_address
+from unittest.mock import patch
 
 from homeassistant.config_entries import (
     SOURCE_IGNORE,
@@ -17,7 +19,7 @@ from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.chorus.config_flow import read_host
+from custom_components.chorus.config_flow import ChorusConfigFlow, read_host
 from custom_components.chorus.const import DEFAULT_PORT, DOMAIN
 
 from .conftest import SERVER_ID, wait_for
@@ -115,6 +117,7 @@ async def test_user_flow_errors_then_recovers(
     [
         ("192.0.2.10", "192.0.2.10", DEFAULT_PORT),
         (" 192.0.2.10 ", "192.0.2.10", DEFAULT_PORT),
+        ("192.0.2.10. ", "192.0.2.10", DEFAULT_PORT),
         ("192.0.2.10:4021", "192.0.2.10", 4021),
         ("chorus.local", "chorus.local", DEFAULT_PORT),
         ("chorus/", "chorus", DEFAULT_PORT),
@@ -159,6 +162,7 @@ async def test_user_flow_takes_a_host_as_it_is_typed(
         ("192.0.2.10:99999", "invalid_host"),
         ("someone@192.0.2.10", "invalid_host"),
         ("ftp://192.0.2.10", "invalid_host"),
+        ("fe80::1%eth0]", "invalid_host"),
         ("https://chorus.example/app/", "https_host"),
     ],
 )
@@ -253,16 +257,25 @@ async def test_zeroconf_updates_the_address_of_an_existing_entry(
     await hass.async_block_till_done()
 
 
+@pytest.mark.parametrize("answer", ["who it is", "busy", "not to that name"])
 @pytest.mark.parametrize("txt", [{"v": "2", "id": SERVER_ID}, {"v": "2"}])
 async def test_zeroconf_keeps_an_address_where_the_server_still_answers(
     hass: HomeAssistant,
     server: FakeChorusServer,
     setup: MockConfigEntry,
     txt: dict[str, str],
+    answer: str,
 ) -> None:
-    """The same id answers at another address as well: the entry stays where it is."""
+    """The same id answers at another address as well: the entry stays where it is.
+
+    A server that is busy, or does not answer to the name it is asked by, is still
+    at its address.
+    """
     other = FakeChorusServer(server.state_bytes)
     await other.start()
+    server.refuse_connections = answer == "busy"
+    if answer == "not to that name":
+        server.server_status = 421
     try:
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": SOURCE_ZEROCONF}, data=discovery(other.port, txt)
@@ -319,6 +332,55 @@ async def test_zeroconf_at_the_known_address_retries_the_entry(
     assert result["reason"] == "already_configured"
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_what_a_person_types_does_not_wait_for_a_discovery(
+    hass: HomeAssistant, server: FakeChorusServer
+) -> None:
+    """The same server was discovered, and nobody has answered that yet."""
+    found = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_ZEROCONF},
+        data=discovery(server.port, {"v": "2", "id": SERVER_ID}),
+    )
+    assert found["step_id"] == "zeroconf_confirm"
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={CONF_HOST: "127.0.0.1", CONF_PORT: server.port},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert hass.config_entries.flow.async_progress() == []
+    await hass.async_block_till_done()
+
+
+async def test_reconfigure_does_not_wait_for_a_discovery(
+    hass: HomeAssistant, server: FakeChorusServer, setup: MockConfigEntry
+) -> None:
+    """A discovery of the same server is still asking an address that is slow."""
+    asking, slow = asyncio.Event(), asyncio.Event()
+
+    async def is_at(*_: object) -> None:
+        asking.set()
+        await slow.wait()
+
+    with patch.object(ChorusConfigFlow, "_async_is_at", is_at):
+        found = hass.async_create_task(
+            hass.config_entries.flow.async_init(
+                DOMAIN,
+                context={"source": SOURCE_ZEROCONF},
+                data=discovery(server.port + 1, {"v": "2", "id": SERVER_ID}),
+            )
+        )
+        await asking.wait()
+        result = await setup.start_reconfigure_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: server.port}
+        )
+        assert result["reason"] == "reconfigure_successful"
+        slow.set()
+        assert (await found)["reason"] == "already_configured"
+    await hass.async_block_till_done()
 
 
 async def test_zeroconf_leaves_an_ignored_server_ignored(

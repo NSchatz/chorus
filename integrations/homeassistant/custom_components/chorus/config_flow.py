@@ -19,6 +19,7 @@ import probatio
 from yarl import URL
 
 from ._aiochorus import (
+    ChorusBusyError,
     ChorusClient,
     ChorusConnectionError,
     ChorusError,
@@ -44,20 +45,21 @@ def read_host(typed: str, port: int) -> tuple[str, int]:
     """
     text = typed.strip()
     try:
-        # Before a port is looked for: an IPv6 address is full of colons.
-        return str(ip_address(text)), port
+        # Before a port is looked for: an IPv6 address is full of colons. A phone's
+        # keyboard ends a line with a full stop.
+        host = str(ip_address(text.removesuffix(".")))
     except ValueError:
-        pass
-    url = URL(text if "://" in text else f"http://{text}")
-    if url.scheme == "https":
-        raise HttpsHostError(text)
-    if url.scheme != "http" or url.host is None or url.user is not None:
-        raise ValueError(text)
-    if url.explicit_port is not None:
-        port = url.explicit_port
+        url = URL(text if "://" in text else f"http://{text}")
+        if url.scheme == "https":
+            raise HttpsHostError(text) from None
+        if url.scheme != "http" or url.host is None or url.user is not None:
+            raise
+        host = url.host
+        if url.explicit_port is not None:
+            port = url.explicit_port
     # What the client will build, so that a host it cannot use is refused here.
-    URL.build(scheme="http", host=url.host, port=port)
-    return url.host, port
+    URL.build(scheme="http", host=host, port=port)
+    return host, port
 
 
 def _schema(host: str | None, port: int) -> probatio.Schema:
@@ -122,11 +124,19 @@ class ChorusConfigFlow(ConfigFlow, domain=DOMAIN):
             return None
         return server, {CONF_HOST: host, CONF_PORT: port}
 
-    async def _async_is_at(self, server_id: str | None, host: str, port: int) -> bool:
-        """Say whether the server with this id answers at an address."""
+    async def _async_is_at(
+        self, server_id: str | None, host: str, port: int
+    ) -> bool | None:
+        """Say whether the server with this id answers at an address.
+
+        None when a chorus server is there and does not say which one it is: it
+        is busy, or does not answer to the name it was asked by.
+        """
         client = ChorusClient(async_get_clientsession(self.hass), host, port)
         try:
             return (await client.server()).id == server_id
+        except ChorusBusyError, ChorusNameError:
+            return None
         except ChorusError:
             return False
 
@@ -137,12 +147,15 @@ class ChorusConfigFlow(ConfigFlow, domain=DOMAIN):
 
         The server itself is asked, by its id: it has moved when it no longer
         answers at the address the entry has and does answer at the new one. A
-        server with two addresses, or an entry set up with a name, stays as it is.
+        server with two addresses, or an entry set up with a name, stays as it is,
+        and a busy server is still at its address.
         """
         if entry is None or entry.source == SOURCE_IGNORE:
             return None
         known = entry.data[CONF_HOST], entry.data[CONF_PORT]
-        if known == (host, port) or await self._async_is_at(entry.unique_id, *known):
+        if known == (host, port):
+            return None
+        if await self._async_is_at(entry.unique_id, *known) is not False:
             return None
         if not await self._async_is_at(entry.unique_id, host, port):
             return None
@@ -157,7 +170,8 @@ class ChorusConfigFlow(ConfigFlow, domain=DOMAIN):
             answer = await self._async_ask(user_input, errors)
             if answer is not None:
                 server, address = answer
-                await self.async_set_unique_id(server.id)
+                # What a person typed does not wait for a discovery of the same server.
+                await self.async_set_unique_id(server.id, raise_on_progress=False)
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(title=_TITLE, data=address)
         return self.async_show_form(
@@ -217,7 +231,7 @@ class ChorusConfigFlow(ConfigFlow, domain=DOMAIN):
             answer = await self._async_ask(user_input, errors)
             if answer is not None:
                 server, address = answer
-                await self.async_set_unique_id(server.id)
+                await self.async_set_unique_id(server.id, raise_on_progress=False)
                 self._abort_if_unique_id_mismatch(reason="wrong_server")
                 return self.async_update_reload_and_abort(entry, data_updates=address)
         return self.async_show_form(
