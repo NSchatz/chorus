@@ -20,6 +20,7 @@
 use std::fmt;
 
 use crate::catalog::{is_identifier, Volume};
+use crate::persist;
 
 /// What is known about how an endpoint reaches the server.
 ///
@@ -581,10 +582,12 @@ impl StoredSource {
     /// Why `value` is not a value of `kind`, or `None` when it is one.
     ///
     /// A `url` is `http://` or `https://` followed by a host, holds no
-    /// control character, space, quote or backslash, and is at most
-    /// [`MAX_STORED_VALUE_LEN`] bytes. Whether the server may fetch it is the
-    /// fetch policy's to say when it is played, not here. A `spotify` value
-    /// is `spotify:<track|album|playlist|episode>:<id>`, the id 1 to 64
+    /// control character, space, quote or backslash, has no white space of
+    /// any kind around it (an address copied from a page can bring a no-break
+    /// space along), and is at most [`MAX_STORED_VALUE_LEN`] bytes. Whether
+    /// the server may fetch it is the fetch policy's to say when it is
+    /// played, not here. A `spotify` value is
+    /// `spotify:<track|album|playlist|episode>:<id>`, the id 1 to 64
     /// ASCII letters and digits (ASSUMED: the shape is the goal-17 design
     /// envelope's and the bound is this crate's; no Spotify document was read).
     pub fn value_problem(kind: StoredKind, value: &str) -> Option<String> {
@@ -618,6 +621,11 @@ impl StoredSource {
                         "the URL holds a control character, a space, a quote or a backslash"
                             .to_string(),
                     );
+                }
+                // The state file is what this has to come back from. Inside a
+                // URL other white space does, and one saved with it loads.
+                if !persist::keeps(value) {
+                    return Some("the URL begins or ends with white space".to_string());
                 }
                 None
             }

@@ -41,6 +41,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use crate::json::{self, Value};
+use crate::persist;
 use crate::rooms::{
     validate_layout, Alarm, Autoplay, BondMember, ClockTime, Days, InputId, InputKind, InputLabel,
     InputRole, Link, PlaybackAction, QuietWindow, Role, SoloistState, Source, StoredKind,
@@ -2695,13 +2696,13 @@ fn identifier(value: &Value, field: &str) -> Result<String, Refusal> {
 /// A human-set name.
 ///
 /// Anything printable up to [`MAX_NAME_LEN`] characters, with no control
-/// character in it: the persisted state format holds a name on one line, and a
-/// name carrying a newline would be a name that does not come back.
+/// character in it and no white space around it: the persisted state format
+/// has to give the name back as it was set ([`persist::keeps`]).
 pub fn is_display_name(text: &str) -> bool {
     !text.is_empty()
         && text.chars().count() <= MAX_NAME_LEN
         && !text.chars().any(|c| c.is_control())
-        && text.trim() == text
+        && persist::keeps(text)
 }
 
 /// `text` on one line, for a log line or a table that a person reads: each

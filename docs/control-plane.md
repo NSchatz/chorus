@@ -900,7 +900,8 @@ catalog (goal 18's `announce`, below, plays a URL from a configured origin
 and keeps nothing), and only an alarm plays it (`"source":"stored:<id>"` in `alarm_set`;
 `docs/inputs.md` says how it is played and what happens when it cannot be).
 `kind` `url`: `value` is `http://` or `https://` followed by a host, holds no
-control character, space, quote or backslash, and is at most 2048 bytes
+control character, space, quote or backslash, has no white space of any kind
+(a no-break space included) around it, and is at most 2048 bytes
 (ASSUMED bound, the art URL's). The scheme and the shape are checked when it
 is stored, field `value`; whether the server may fetch it is the fetch
 policy's to say when the alarm rings (`docs/streams.md`), not when it is
@@ -2270,4 +2271,5 @@ format 8 file (before `voice_wake_words`) with every room listening for every
 wake word, and a format 9 file (before `room_eq_undo`) with nothing to undo in
 any room; the next write is format 10. A write goes to a temporary that is `fsync`ed, renamed over the file, and the
 directory is `fsync`ed, and a render that would not read back as the same state
-is never installed (`crates/control/src/persist.rs`).
+is never installed (`crates/control/src/persist.rs`). A command that would leave
+the house in such a state is refused, field `t`, and changes nothing.
