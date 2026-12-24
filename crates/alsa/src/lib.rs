@@ -23,6 +23,19 @@
 //! The reasoning is written up in
 //! `docs/decisions/0008-alsa-binding-and-the-audio-sink.md`.
 //!
+//! # Who starts the card
+//!
+//! This crate does. `snd_pcm_set_params` leaves the start threshold at the
+//! whole ring, so a card starts by itself only when a write fills the ring or a
+//! read asks for all of it ("Start threshold",
+//! <https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html>, read 2026-12-24).
+//! The client does neither: it writes its start fill, about a third of the ring,
+//! and after that only what the card has played, so a card nobody started was
+//! never written to again and stayed silent for ever. So [`Pcm::write`] starts a
+//! stream it leaves prepared, and a capture is started by whoever first asks it
+//! for frames ([`Pcm::read`], [`Pcm::avail_frames`]). The rule is not tied to
+//! opening, because an underrun or an overrun leaves the stream prepared again.
+//!
 //! # What is on the audio path
 //!
 //! Everything here. No function in this crate reads a settable wall clock; the
@@ -59,6 +72,10 @@ const STREAM_CAPTURE: c_int = 1;
 /// `SND_PCM_ACCESS_RW_INTERLEAVED`.
 const ACCESS_RW_INTERLEAVED: c_int = 3;
 
+/// `SND_PCM_STATE_PREPARED`: set up and holding what it was handed, and not
+/// running until something starts it.
+const STATE_PREPARED: c_int = 2;
+
 /// `SND_PCM_STATE_XRUN`.
 const STATE_XRUN: c_int = 4;
 
@@ -90,6 +107,7 @@ type SndPcmReadi = unsafe extern "C" fn(*mut c_void, *mut c_void, c_ulong) -> c_
 type SndPcmDelay = unsafe extern "C" fn(*mut c_void, *mut c_long) -> c_int;
 type SndPcmAvail = unsafe extern "C" fn(*mut c_void) -> c_long;
 type SndPcmPrepare = unsafe extern "C" fn(*mut c_void) -> c_int;
+type SndPcmStart = unsafe extern "C" fn(*mut c_void) -> c_int;
 type SndPcmRecover = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int;
 type SndPcmDrain = unsafe extern "C" fn(*mut c_void) -> c_int;
 type SndPcmState = unsafe extern "C" fn(*mut c_void) -> c_int;
@@ -110,6 +128,7 @@ struct Lib {
     delay: SndPcmDelay,
     avail: SndPcmAvail,
     prepare: SndPcmPrepare,
+    start: SndPcmStart,
     recover: SndPcmRecover,
     drain: SndPcmDrain,
     state: SndPcmState,
@@ -333,6 +352,10 @@ fn load_lib() -> Result<Lib, AlsaError> {
                 handle,
                 "snd_pcm_prepare",
             )?),
+            start: std::mem::transmute::<*mut c_void, SndPcmStart>(load_symbol(
+                handle,
+                "snd_pcm_start",
+            )?),
             recover: std::mem::transmute::<*mut c_void, SndPcmRecover>(load_symbol(
                 handle,
                 "snd_pcm_recover",
@@ -401,6 +424,9 @@ pub struct ReadReport {
 
 /// An open playback or capture device.
 pub struct Pcm {
+    /// The library `handle` belongs to: the one this process loaded, or in this
+    /// crate's own tests a modelled card behind the same entry points.
+    lib: &'static Lib,
     handle: *mut c_void,
     device: String,
     format: Format,
@@ -428,6 +454,7 @@ impl Pcm {
         buffer_us: u32,
     ) -> Result<Pcm, AlsaError> {
         Pcm::open_stream(
+            lib()?,
             device,
             STREAM_PLAYBACK,
             format,
@@ -451,10 +478,19 @@ impl Pcm {
         rate_hz: u32,
         buffer_us: u32,
     ) -> Result<Pcm, AlsaError> {
-        Pcm::open_stream(device, STREAM_CAPTURE, format, channels, rate_hz, buffer_us)
+        Pcm::open_stream(
+            lib()?,
+            device,
+            STREAM_CAPTURE,
+            format,
+            channels,
+            rate_hz,
+            buffer_us,
+        )
     }
 
     fn open_stream(
+        lib: &'static Lib,
         device: &str,
         stream: c_int,
         format: Format,
@@ -462,7 +498,6 @@ impl Pcm {
         rate_hz: u32,
         buffer_us: u32,
     ) -> Result<Pcm, AlsaError> {
-        let lib = lib()?;
         let c_device = CString::new(device).map_err(|_| AlsaError::DeviceNameNotRepresentable {
             device: device.to_string(),
         })?;
@@ -476,6 +511,7 @@ impl Pcm {
         }
 
         let mut pcm = Pcm {
+            lib,
             handle,
             device: device.to_string(),
             format,
@@ -533,6 +569,30 @@ impl Pcm {
         }
     }
 
+    /// Start the stream if it is prepared and nothing has started it.
+    fn start_if_prepared(&mut self) -> Result<(), AlsaError> {
+        let lib = self.lib;
+        // SAFETY: handle is the non-null snd_pcm_t from a successful
+        // snd_pcm_open (the only way a Pcm is built) and is closed only by
+        // close_inner, after which no method runs;
+        // &mut self makes these the only calls on it.
+        let rc = unsafe {
+            if (lib.state)(self.handle) != STATE_PREPARED {
+                return Ok(());
+            }
+            (lib.start)(self.handle)
+        };
+        if rc == NEG_ENODEV {
+            return Err(AlsaError::Disconnected {
+                device: self.device.clone(),
+            });
+        }
+        if rc < 0 {
+            return Err(Pcm::error(lib, "snd_pcm_start", &self.device, rc));
+        }
+        Ok(())
+    }
+
     /// The device name this stream was opened on.
     pub fn device(&self) -> &str {
         &self.device
@@ -548,13 +608,15 @@ impl Pcm {
         self.rate_hz
     }
 
-    /// Hand `pcm` to the device, blocking until every frame is accepted.
+    /// Hand `pcm` to the device, blocking until every frame is accepted, and
+    /// start the device if it is not running then: with all of `pcm` in its
+    /// ring, rather than with the first piece of it.
     ///
     /// Recovers from an underrun and keeps going rather than failing the run:
     /// the count is what the client reports, and dropping the stream on the
     /// first underrun would make the counter unobservable.
     pub fn write(&mut self, pcm: &[u8]) -> Result<WriteReport, AlsaError> {
-        let lib = lib()?;
+        let lib = self.lib;
         let frame_len = self.frame_len();
         debug_assert!(frame_len > 0);
         if !pcm.len().is_multiple_of(frame_len) {
@@ -620,6 +682,10 @@ impl Pcm {
             }
         }
 
+        // An empty ring has nothing to start with.
+        if frames_written > 0 {
+            self.start_if_prepared()?;
+        }
         Ok(WriteReport {
             frames_written,
             underran,
@@ -632,6 +698,7 @@ impl Pcm {
     }
 
     /// Fill `pcm` from a capture device, blocking until every frame arrives.
+    /// A device that is not running yet is started first.
     ///
     /// Recovers from an overrun the same way the playback path recovers from
     /// an underrun, and reports whether it happened rather than swallowing it:
@@ -639,7 +706,7 @@ impl Pcm {
     /// correlation window and read as a lag, and a line-in with a hole in it
     /// is a click every room playing it hears.
     pub fn read(&mut self, pcm: &mut [u8]) -> Result<ReadReport, AlsaError> {
-        let lib = lib()?;
+        let lib = self.lib;
         let frame_len = self.frame_len();
         debug_assert!(frame_len > 0);
 
@@ -652,6 +719,9 @@ impl Pcm {
             if frames_left == 0 {
                 break;
             }
+            // Here and not once before the loop: recovering from an overrun,
+            // below, leaves the stream prepared again.
+            self.start_if_prepared()?;
             // SAFETY: handle is the non-null snd_pcm_t from a successful
             // snd_pcm_open (the only way a Pcm is built) and is closed only by
             // close_inner, after which no method runs;
@@ -709,8 +779,12 @@ impl Pcm {
     /// (<https://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html>,
     /// read 2026-09-30). `None` while the device is in its overrun state
     /// (`-EPIPE`): the next read reports and recovers it.
-    pub fn avail_frames(&self) -> Result<Option<i64>, AlsaError> {
-        let lib = lib()?;
+    ///
+    /// A device that is not running yet is started first: one that is waited
+    /// on like this before it is read would otherwise hold no frames for ever.
+    pub fn avail_frames(&mut self) -> Result<Option<i64>, AlsaError> {
+        self.start_if_prepared()?;
+        let lib = self.lib;
         // SAFETY: handle is the non-null snd_pcm_t from a successful
         // snd_pcm_open (the only way a Pcm is built) and is closed only by
         // close_inner, after which no method runs; only the handle is passed.
@@ -744,7 +818,7 @@ impl Pcm {
     /// overrun state (`-EPIPE`): no distance is reported then, and the next
     /// read reports the overrun and recovers it.
     pub fn capture_delay_frames(&self) -> Result<Option<i64>, AlsaError> {
-        let lib = lib()?;
+        let lib = self.lib;
         let mut frames: c_long = 0;
         // SAFETY: handle is the non-null snd_pcm_t from a successful
         // snd_pcm_open (the only way a Pcm is built) and is closed only by
@@ -774,7 +848,7 @@ impl Pcm {
     /// takes to return, and it is never used to infer whether an underrun
     /// happened.
     pub fn delay_frames(&self) -> Result<i64, AlsaError> {
-        let lib = lib()?;
+        let lib = self.lib;
         let mut frames: c_long = 0;
         // SAFETY: handle is the non-null snd_pcm_t from a successful
         // snd_pcm_open (the only way a Pcm is built) and is closed only by
@@ -802,7 +876,7 @@ impl Pcm {
     ///
     /// The device's own signal, read straight from `snd_pcm_state`.
     pub fn in_xrun(&self) -> Result<bool, AlsaError> {
-        let lib = lib()?;
+        let lib = self.lib;
         // SAFETY: handle is the non-null snd_pcm_t from a successful
         // snd_pcm_open (the only way a Pcm is built) and is closed only by
         // close_inner, after which no method runs;
@@ -818,7 +892,7 @@ impl Pcm {
 
     /// Play out everything the device already holds, then stop.
     pub fn drain(&mut self) -> Result<(), AlsaError> {
-        let lib = lib()?;
+        let lib = self.lib;
         // SAFETY: handle is the non-null snd_pcm_t from a successful
         // snd_pcm_open (the only way a Pcm is built) and is closed only by
         // close_inner, after which no method runs;
@@ -835,14 +909,12 @@ impl Pcm {
             return;
         }
         self.closed = true;
-        if let Ok(lib) = lib() {
-            // SAFETY: the closed flag above makes this run at most once, on
-            // the handle snd_pcm_open returned; nothing uses it afterwards
-            // (close_inner runs from Drop, or on an open path that then
-            // drops the Pcm).
-            unsafe {
-                (lib.close)(self.handle);
-            }
+        // SAFETY: the closed flag above makes this run at most once, on
+        // the handle snd_pcm_open returned; nothing uses it afterwards
+        // (close_inner runs from Drop, or on an open path that then
+        // drops the Pcm).
+        unsafe {
+            (self.lib.close)(self.handle);
         }
     }
 }
@@ -919,5 +991,357 @@ mod tests {
             AlsaError::RuntimeMissing { .. } => {}
             other => panic!("unexpected error {:?}", other),
         }
+    }
+
+    // The start of a stream. `snd_pcm_set_params` leaves the start threshold at
+    // the whole ring, which no write or read of the client's ever reaches, so a
+    // card opened and never started plays nothing and records nothing, for ever.
+
+    /// `SND_PCM_STATE_RUNNING`.
+    const STATE_RUNNING: c_int = 3;
+
+    /// `-EIO`, a refusal this crate knows nothing special about.
+    const NEG_EIO: c_int = -5;
+
+    /// The client's start fill (120 ms) and one chunk (20 ms), at 48 kHz.
+    const FILL: u64 = 5_760;
+    const CHUNK: u64 = 960;
+
+    /// A modelled sound card behind the entry points of the real library, so that
+    /// what this crate does between the calls is tested where there is no card.
+    ///
+    /// It starts by itself only as `snd_pcm_set_params` leaves a real one: when a
+    /// write fills the ring, or a read asks for all of it. Time passes only in
+    /// [`Card::pass`]. It is evidence about the calls this crate makes, and none
+    /// about a real card or about timing.
+    struct Card {
+        capture: bool,
+        ring: u64,
+        state: c_int,
+        /// Frames in the ring, waiting for the DAC or for a read.
+        held: u64,
+        /// What the ring held at each `snd_pcm_start` that was granted.
+        started_with: Vec<u64>,
+        /// What `snd_pcm_start` answers while it refuses; 0 grants it.
+        refusal: c_int,
+    }
+
+    impl Card {
+        /// As much time as the card takes to play, or to record, `frames`.
+        fn pass(&mut self, frames: u64) {
+            if self.state != STATE_RUNNING {
+                return;
+            }
+            if self.capture {
+                self.held += frames;
+            } else {
+                self.held = self.held.saturating_sub(frames);
+            }
+            if self.held == 0 || self.held > self.ring {
+                self.state = STATE_XRUN;
+            }
+        }
+    }
+
+    /// The card behind a handle that [`CARD`]'s `open` gave out and that is not
+    /// closed yet.
+    unsafe fn card<'a>(handle: *mut c_void) -> &'a mut Card {
+        &mut *handle.cast::<Card>()
+    }
+
+    unsafe extern "C" fn card_open(
+        handle: *mut *mut c_void,
+        _device: *const c_char,
+        stream: c_int,
+        _mode: c_int,
+    ) -> c_int {
+        let card = Card {
+            capture: stream == STREAM_CAPTURE,
+            ring: 0,
+            state: 0,
+            held: 0,
+            started_with: Vec::new(),
+            refusal: 0,
+        };
+        *handle = Box::into_raw(Box::new(card)).cast();
+        0
+    }
+
+    unsafe extern "C" fn card_close(handle: *mut c_void) -> c_int {
+        drop(Box::from_raw(handle.cast::<Card>()));
+        0
+    }
+
+    unsafe extern "C" fn card_set_params(
+        handle: *mut c_void,
+        _format: c_int,
+        _access: c_int,
+        _channels: c_uint,
+        rate_hz: c_uint,
+        _resample: c_int,
+        latency_us: c_uint,
+    ) -> c_int {
+        card(handle).ring = u64::from(rate_hz) * u64::from(latency_us) / 1_000_000;
+        0
+    }
+
+    unsafe extern "C" fn card_prepare(handle: *mut c_void) -> c_int {
+        let card = card(handle);
+        card.state = STATE_PREPARED;
+        card.held = 0;
+        0
+    }
+
+    unsafe extern "C" fn card_writei(
+        handle: *mut c_void,
+        _pcm: *const c_void,
+        frames: c_ulong,
+    ) -> c_long {
+        let card = card(handle);
+        if card.state == STATE_XRUN {
+            return c_long::from(NEG_EPIPE);
+        }
+        card.held = (card.held + frames).min(card.ring);
+        if card.held == card.ring {
+            card.state = STATE_RUNNING;
+        }
+        frames as c_long
+    }
+
+    unsafe extern "C" fn card_readi(
+        handle: *mut c_void,
+        _pcm: *mut c_void,
+        frames: c_ulong,
+    ) -> c_long {
+        let card = card(handle);
+        if card.state == STATE_XRUN {
+            return c_long::from(NEG_EPIPE);
+        }
+        if card.state == STATE_PREPARED && frames < card.ring {
+            // A real card is waited for here, and never comes: a test has to end.
+            return c_long::from(NEG_EIO);
+        }
+        card.state = STATE_RUNNING;
+        card.held = card.held.saturating_sub(frames);
+        frames as c_long
+    }
+
+    unsafe extern "C" fn card_delay(handle: *mut c_void, frames: *mut c_long) -> c_int {
+        *frames = card(handle).held as c_long;
+        0
+    }
+
+    unsafe extern "C" fn card_avail(handle: *mut c_void) -> c_long {
+        match card(handle) {
+            card if card.state == STATE_XRUN => c_long::from(NEG_EPIPE),
+            card => card.held as c_long,
+        }
+    }
+
+    unsafe extern "C" fn card_start(handle: *mut c_void) -> c_int {
+        let card = card(handle);
+        if card.refusal != 0 {
+            return card.refusal;
+        }
+        card.started_with.push(card.held);
+        card.state = STATE_RUNNING;
+        0
+    }
+
+    unsafe extern "C" fn card_recover(handle: *mut c_void, code: c_int, _silent: c_int) -> c_int {
+        if code == NEG_EPIPE {
+            card_prepare(handle)
+        } else {
+            code
+        }
+    }
+
+    unsafe extern "C" fn card_drain(_handle: *mut c_void) -> c_int {
+        0
+    }
+
+    unsafe extern "C" fn card_state(handle: *mut c_void) -> c_int {
+        card(handle).state
+    }
+
+    unsafe extern "C" fn card_strerror(_code: c_int) -> *const c_char {
+        c"modelled".as_ptr()
+    }
+
+    static CARD: Lib = Lib {
+        open: card_open,
+        close: card_close,
+        set_params: card_set_params,
+        writei: card_writei,
+        readi: card_readi,
+        delay: card_delay,
+        avail: card_avail,
+        prepare: card_prepare,
+        start: card_start,
+        recover: card_recover,
+        drain: card_drain,
+        state: card_state,
+        strerror: card_strerror,
+    };
+
+    fn open_card(stream: c_int, buffer_us: u32) -> Pcm {
+        Pcm::open_stream(
+            &CARD,
+            "modelled",
+            stream,
+            Format::S16Le,
+            2,
+            48_000,
+            buffer_us,
+        )
+        .expect("the modelled card opens")
+    }
+
+    /// The modelled card of a stream [`open_card`] opened.
+    fn behind(pcm: &mut Pcm) -> &mut Card {
+        // SAFETY: open_card is the one place that opens through CARD, and only
+        // its streams are handed here; the exclusive borrow of the Pcm is the
+        // only way to its handle while the card is borrowed.
+        unsafe { card(pcm.handle) }
+    }
+
+    fn play(pcm: &mut Pcm, frames: u64) -> Result<WriteReport, AlsaError> {
+        pcm.write(&vec![0u8; frames as usize * pcm.frame_len()])
+    }
+
+    fn record(pcm: &mut Pcm, frames: u64) -> Result<ReadReport, AlsaError> {
+        pcm.read(&mut vec![0u8; frames as usize * pcm.frame_len()])
+    }
+
+    #[test]
+    fn the_first_write_starts_the_card_with_all_of_it_in_the_ring() {
+        let mut pcm = open_card(STREAM_PLAYBACK, 357_500);
+        assert!(
+            behind(&mut pcm).ring > FILL,
+            "the fill does not fill the ring"
+        );
+
+        // A write of nothing has nothing to start with.
+        assert_eq!(pcm.write(&[]).unwrap().frames_written, 0);
+        assert_eq!(behind(&mut pcm).state, STATE_PREPARED);
+
+        assert!(!play(&mut pcm, FILL).unwrap().underran);
+        assert_eq!(behind(&mut pcm).state, STATE_RUNNING);
+
+        // What the client does from here on: a chunk whenever the delay has room
+        // for it. On a card that never started the delay stands still, so nothing
+        // more is ever written.
+        let mut written = 0;
+        for _ in 0..50 {
+            behind(&mut pcm).pass(CHUNK);
+            while pcm.delay_frames().unwrap() as u64 + CHUNK <= FILL {
+                written += play(&mut pcm, CHUNK).unwrap().frames_written;
+            }
+        }
+        assert_eq!(written, 50 * CHUNK);
+        assert_eq!(behind(&mut pcm).started_with, [FILL], "started once");
+    }
+
+    #[test]
+    fn the_write_that_recovers_an_underrun_starts_the_card_again() {
+        let mut pcm = open_card(STREAM_PLAYBACK, 357_500);
+        play(&mut pcm, FILL).unwrap();
+        behind(&mut pcm).pass(FILL);
+        assert!(pcm.in_xrun().unwrap());
+
+        assert!(play(&mut pcm, CHUNK).unwrap().underran);
+        assert!(!play(&mut pcm, CHUNK).unwrap().underran);
+        let card = behind(&mut pcm);
+        assert_eq!(card.state, STATE_RUNNING);
+        assert_eq!(card.started_with, [FILL, CHUNK]);
+    }
+
+    #[test]
+    fn a_capture_starts_when_it_is_read_and_again_after_an_overrun() {
+        // A line-in: a ring of 200 ms, read 20 ms at a time.
+        let mut pcm = open_card(STREAM_CAPTURE, 200_000);
+        assert!(!record(&mut pcm, CHUNK).unwrap().overran);
+        assert_eq!(behind(&mut pcm).state, STATE_RUNNING);
+
+        behind(&mut pcm).pass(10_000);
+        assert!(record(&mut pcm, CHUNK).unwrap().overran);
+        assert_eq!(behind(&mut pcm).state, STATE_RUNNING);
+        assert_eq!(behind(&mut pcm).started_with.len(), 2);
+    }
+
+    #[test]
+    fn a_capture_starts_when_it_is_asked_what_it_holds() {
+        // A TV input: a ring of 20 ms, read only once a period of 5 ms is there.
+        let mut pcm = open_card(STREAM_CAPTURE, 20_000);
+        assert_eq!(pcm.avail_frames().unwrap(), Some(0));
+        behind(&mut pcm).pass(240);
+        assert_eq!(pcm.avail_frames().unwrap(), Some(240));
+
+        // Overrun: the next read says so and recovers, as ever.
+        behind(&mut pcm).pass(10_000);
+        assert_eq!(pcm.avail_frames().unwrap(), None);
+        assert!(record(&mut pcm, 240).unwrap().overran);
+        behind(&mut pcm).pass(240);
+        assert_eq!(pcm.avail_frames().unwrap(), Some(240));
+    }
+
+    #[test]
+    fn a_card_that_will_not_start_is_an_error_by_name_and_is_asked_again() {
+        let mut pcm = open_card(STREAM_PLAYBACK, 357_500);
+        behind(&mut pcm).refusal = NEG_EIO;
+        let refused = play(&mut pcm, FILL).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                AlsaError::Call {
+                    call: "snd_pcm_start",
+                    code: NEG_EIO,
+                    ..
+                }
+            ),
+            "{:?}",
+            refused
+        );
+        behind(&mut pcm).refusal = NEG_ENODEV;
+        let gone = play(&mut pcm, CHUNK).unwrap_err();
+        assert!(matches!(gone, AlsaError::Disconnected { .. }), "{:?}", gone);
+
+        // A TV input goes on asking, so a receiver that starts late is heard.
+        let mut pcm = open_card(STREAM_CAPTURE, 20_000);
+        behind(&mut pcm).refusal = NEG_EIO;
+        pcm.avail_frames().unwrap_err();
+        behind(&mut pcm).refusal = 0;
+        pcm.avail_frames().unwrap();
+        assert_eq!(behind(&mut pcm).state, STATE_RUNNING);
+    }
+
+    #[test]
+    fn the_installed_library_runs_after_a_write_after_a_recovery_and_for_a_capture() {
+        // The library itself, on its `null` device, which needs no card. Where
+        // none is installed the modelled card above stands alone.
+        let mut pcm = match Pcm::open("null", Format::S16Le, 2, 48_000, 357_500) {
+            Ok(pcm) => pcm,
+            Err(AlsaError::RuntimeMissing { .. }) => return,
+            Err(e) => panic!("{}", e),
+        };
+        let state = |pcm: &Pcm| {
+            // SAFETY: the handle is open for as long as the Pcm it is read from.
+            unsafe { (pcm.lib.state)(pcm.handle) }
+        };
+        play(&mut pcm, FILL).unwrap();
+        assert_eq!(state(&pcm), STATE_RUNNING);
+
+        // SAFETY: the handle is open; this is what `write` calls on an underrun.
+        let recovered = unsafe { (pcm.lib.recover)(pcm.handle, NEG_EPIPE, 1) };
+        assert_eq!((recovered, state(&pcm)), (0, STATE_PREPARED));
+        play(&mut pcm, CHUNK).unwrap();
+        assert_eq!(state(&pcm), STATE_RUNNING);
+
+        let mut line_in = Pcm::open_capture("null", Format::S16Le, 2, 48_000, 200_000).unwrap();
+        record(&mut line_in, CHUNK).unwrap();
+        assert_eq!(state(&line_in), STATE_RUNNING);
+        let mut tv = Pcm::open_capture("null", Format::S16Le, 2, 48_000, 20_000).unwrap();
+        tv.avail_frames().unwrap();
+        assert_eq!(state(&tv), STATE_RUNNING);
     }
 }

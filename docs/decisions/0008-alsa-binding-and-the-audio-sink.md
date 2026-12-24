@@ -92,3 +92,24 @@ records it is the entry that flips 0002's lockfile decision.
 The client needs an ALSA call that passes a struct by value or by layout, or
 the first external dependency lands for some other reason and the cost of route
 1 has already been paid.
+
+## Note, 2026-12-24: the thirteenth function starts the card
+
+Ten functions became twelve with capture (`snd_pcm_readi`, `snd_pcm_avail`), and `snd_pcm_start` is
+the thirteenth. `snd_pcm_set_params` leaves the start threshold at the whole ring, so a card starts
+by itself only when its ring is full, and the client never fills it: it writes its start fill, about
+a third of the ring, and after that only what the card has played. A Linux speaker therefore stood
+silent for ever with 120 ms of audio in its card. `snd_pcm_recover` leaves the stream prepared as
+well, so starting it once, where it is opened, would have lasted until the first underrun.
+
+- `Pcm::write` starts a stream it leaves prepared, when all of the write is in the ring. The other
+  way, a start threshold of one frame through the software parameters, needs five more functions,
+  and starts on the first piece of a write that a plugin takes in pieces.
+- A capture is started by whoever first asks it for frames (`Pcm::read`, `Pcm::avail_frames`), and
+  not when it is opened. Nothing is overrun between the two, and an input that will not start while
+  nothing is connected is asked again at the next read, instead of being given up at the start.
+- Read for this on 2026-12-24, and no source of alsa-lib: the states and the start threshold
+  (<https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html>) and `snd_pcm_start`, `snd_pcm_state`
+  and `snd_pcm_recover` (<https://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html>).
+- `crates/alsa` tests it against a modelled card behind the same entry points, and against the
+  library's own `null` device where the library is installed. Neither is evidence about timing.
