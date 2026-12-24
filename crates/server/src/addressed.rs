@@ -137,7 +137,7 @@ pub(crate) fn listed_name(value: &str) -> Result<String, String> {
 /// or the one a container maps to it. A proxy's client dialled the proxy: on
 /// port 80 or 443, which leaves no port, or on any port over `https`, which
 /// this listener does not speak and a browser's request shows (`over_https`).
-/// `X-Forwarded-*` is not looked at: a page's script can set it.
+/// `X-Forwarded-*` is not looked at: any client can set it.
 fn through_a_proxy(port: Option<u16>, over_https: bool, own_port: u16) -> bool {
     let dialled = port.unwrap_or(if over_https { 443 } else { 80 });
     dialled != own_port && (over_https || dialled == 80)
