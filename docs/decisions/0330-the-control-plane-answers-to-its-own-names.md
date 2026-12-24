@@ -30,7 +30,8 @@ anything new to be set.
    and a path that names none) is answered only when the request is addressed to one of:
    - **an IP address**, IPv4, or IPv6 in brackets;
    - **a name only this network can answer for**: any name of one label (`localhost`, `chorus`, a
-     container's), and any name under the suffixes below;
+     container's; in public DNS only a registry can have an address on one, and a few country
+     registries do, `ws` for one), and any name under the suffixes below;
    - **a listed name**, `--control-host NAME`, repeatable, on any port;
    - **a public name, when the request came through a reverse proxy**. A client leaves the port it
      dialled out of `Host` only when it is its scheme's own. So one that dialled this listener
@@ -51,7 +52,8 @@ anything new to be set.
    | `.lan`, `.localdomain` | not reserved, and what many routers and resolvers hand out; not in the root zone (IANA's list of 2026-12-23) |
 
    The last three rest on what the root zone holds today. Were one ever delegated, it leaves the
-   list in `addressed.rs`.
+   list in `addressed.rs`. `.lan` is the one to watch: ICANN's 2026 round has an application for it
+   (CD2694T-T26351), in evaluation on 2026-12-24. It stays until then, because routers hand it out.
 3. **No `Host`, or an empty one, is answered**, in HTTP/1.1 too, where RFC 9112 section 3.2 asks
    for a `400`: scripts and old clients leave it out and have always been served, and a browser
    never does. **Two `Host` headers, or a value that is no name or address with an optional port,
@@ -107,6 +109,8 @@ deployment publishes it under the same number; `deploy/README.md` says so.
   RFC 6762 section 3 and appendix G, RFC 8375 sections 3 to 7, RFC 1035 section 2.3.4
   (https://www.rfc-editor.org/), read 2026-12-24.
 - https://data.iana.org/TLD/tlds-alpha-by-domain.txt, version 2026122300, read 2026-12-24.
+- ICANN's list of the applications in its 2026 round (https://newgtldprogram-aps.icann.org/), and
+  the address records of the names of one label in public DNS, read 2026-12-24.
 - ICANN Board resolutions 2024.07.29.06 (`.INTERNAL`) and of 2018-02-04 (`.CORP`, `.HOME`,
   `.MAIL`), https://www.icann.org/en/board-activities-and-meetings/, read 2026-12-24.
 - Fetch (https://fetch.spec.whatwg.org/), "forbidden request-header", and W3C Fetch Metadata
@@ -115,7 +119,8 @@ deployment publishes it under the same number; `deploy/README.md` says so.
   Safari 27.3, read 2026-12-24: no `Sec-Fetch-Site` reaches a plain-HTTP address of another host,
   after a redirect from `https` either. The same was seen in Chromium 156 on the development host.
 - The Host each proxy passes on, read 2026-12-24: nginx
-  (https://nginx.org/en/docs/http/ngx_http_proxy_module.html, the upstream's by default), Traefik
+  (https://nginx.org/en/docs/http/ngx_http_proxy_module.html, the upstream's by default; which
+  block takes a name none has: https://nginx.org/en/docs/http/request_processing.html), Traefik
   (https://doc.traefik.io/traefik/, `passHostHeader`, the client's), Caddy
   (https://caddyserver.com/docs/caddyfile/directives/reverse_proxy, the client's), Apache
   (https://httpd.apache.org/docs/2.4/mod/mod_proxy.html, `ProxyPreserveHost`, the upstream's).

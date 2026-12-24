@@ -101,8 +101,8 @@ fn is_name(name: &str) -> bool {
 }
 
 /// Whether only this network can have answered for `name`: it is one label (a
-/// container, a machine, `localhost`), which public DNS has no hosts under, or
-/// it ends in one of [`LOCAL_SUFFIXES`].
+/// container, a machine, `localhost`), where public DNS has a host only for a
+/// few registries themselves, or it ends in one of [`LOCAL_SUFFIXES`].
 fn is_local(name: &str) -> bool {
     !name.contains('.')
         || LOCAL_SUFFIXES.iter().any(|suffix| {

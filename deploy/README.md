@@ -82,14 +82,17 @@ addressed to"). Nothing has to be set for:
   one of those.
 
 A public DNS name that leads straight to the control port, such as
-`http://nas.example.net:4020/app/` or a router's `chorus.fritz.box:4020`, has to
-be given: the browser shows a sentence that says so (`421`), and the log has
+`http://nas.example.net:4020/app/`, has to be given: the browser shows a
+sentence that says so (`421`), and the log has
 `control request refused name=nas.example.net`. Start the server with
 `--control-host nas.example.net`, once for each such name, and only for names
-whose DNS records are yours. The same goes for a container's name with its
-network or namespace after a dot (`chorus.media`), for the public name of a
-proxy that speaks plain HTTP on another port than 80, and for a program that is
-not a browser behind an `https` proxy on another port than 443.
+whose DNS records are yours. A name a router makes up under a public ending, such
+as `chorus.fritz.box:4020`, is refused too, and its records are not yours: use
+the IP address or the `.local` name instead. `--control-host` is also for a
+container's name with its network or namespace after a dot (`chorus.media`), for
+the public name of a proxy that speaks plain HTTP on another port than 80, and
+for a program that is not a browser behind an `https` proxy on another port than
+443.
 
 Two things to get right in front of it:
 
@@ -100,7 +103,10 @@ Two things to get right in front of it:
   the same.
 - **A reverse proxy** gets a rule for the one name it serves chorus under (a
   `Host` rule in Traefik, a site address in Caddy, `server_name` in nginx) and
-  not a rule for every name.
+  not a rule for every name. In nginx `server_name` alone is not such a rule: a
+  name that no block has goes to the first `server` block of the port. So give
+  the port a default server that answers nothing as well:
+  `server { listen 80 default_server; return 444; }`.
 
 ## The healthcheck
 
