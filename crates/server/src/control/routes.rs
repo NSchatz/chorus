@@ -149,7 +149,10 @@ pub(super) fn serve_connection(connection: TcpStream, state: &Arc<ControlState>)
         ("GET", "/api/artwork") => serve_artwork(&mut connection, state, &request),
         ("POST", "/api/command") => {
             match state.apply(request.body.trim()) {
-                Ok(applied) => respond(&mut connection, "200 OK", "application/json", &applied),
+                Ok(applied) => {
+                    state.settle();
+                    respond(&mut connection, "200 OK", "application/json", &applied);
+                }
                 Err(refusal) => {
                     state.refused.fetch_add(1, Ordering::Relaxed);
                     let status = if refusal.ends_the_session() {
@@ -171,6 +174,7 @@ pub(super) fn serve_connection(connection: TcpStream, state: &Arc<ControlState>)
         ("POST", "/api/leaving") => {
             let endpoint = request.body.trim().to_string();
             state.endpoint_left(&endpoint);
+            state.settle();
             respond(&mut connection, "200 OK", "application/json", "{}");
         }
         // The app (`crate::app`): every file of its build output, from the

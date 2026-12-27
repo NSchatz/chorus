@@ -733,10 +733,10 @@ fn answer_past_the_ceiling(address: &str) -> String {
 /// The population with the control plane on: 1 supervisor + 1 audio + 1
 /// acceptor + 2 per client slot + 1 control acceptor + 1 per control worker +
 /// the event writer + the conductor. Not a function of `--slots`, nor of how
-/// many endpoints or subscribers there are. The TV relay (with `--slots`) and
-/// the MQTT publisher (with `--mqtt-broker`) are one more each, and the
-/// players (`--players P`, goal 16) are P more, added where a test turns them
-/// on.
+/// many endpoints or subscribers there are. The TV relay (with `--slots`),
+/// the MQTT publisher (with `--mqtt-broker`) and the state file's writer
+/// (with `--state-file`) are one more each, and the players (`--players P`,
+/// goal 16) are P more, added where a test turns them on.
 fn population(max_clients: usize, workers: usize) -> usize {
     1 + 1 + 1 + 2 * max_clients + 1 + workers + 1 + 1
 }
@@ -982,6 +982,74 @@ fn the_mqtt_publisher_is_one_declared_thread_with_its_flag_and_none_without() {
     assert_eq!(on, off + 1);
     println!(
         "population without --mqtt-broker: {} threads (6 + 2N + M, N={}, M=2); with it: {}",
+        off, MAX_CLIENTS, on
+    );
+}
+
+/// The state file's writer is one more declared, ordinary thread with
+/// `--state-file`, and does not exist without it: `6 + 2N + M + 1` against
+/// `6 + 2N + M`. It is the one thread that waits for that file's disk, and a
+/// change makes no other.
+#[test]
+fn the_state_files_writer_is_one_declared_thread_with_its_flag_and_none_without() {
+    let path =
+        std::env::temp_dir().join(format!("chorus-state-writer-{}.state", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let shape = |kept: bool| {
+        let mut extra = vec![
+            "--max-clients".to_string(),
+            MAX_CLIENTS.to_string(),
+            "--control-workers".to_string(),
+            "2".to_string(),
+            "--zone".to_string(),
+            "kitchen".to_string(),
+        ];
+        if kept {
+            extra.extend(["--state-file".to_string(), path.display().to_string()]);
+        }
+        let (server, pid, _rest, startup) = start(&extra);
+        let rows = reported(&startup);
+        assert_roles(&rows, 2, &startup);
+        let threads = kernel_threads(pid);
+        let declared: BTreeSet<u32> = rows.iter().map(|r| r.tid).collect();
+        assert_eq!(declared, threads, "state file={}: {:?}", kept, rows);
+        let writers = rows.iter().filter(|r| r.role == "state-writer").count();
+        assert_eq!(
+            writers,
+            usize::from(kept),
+            "state file={}: {:?}",
+            kept,
+            rows
+        );
+        assert_eq!(
+            threads.len(),
+            population(MAX_CLIENTS, 2) + usize::from(kept),
+            "state file={} runs {} threads: {:?}",
+            kept,
+            threads.len(),
+            rows
+        );
+        // Changes to write, and the population again.
+        let plane = Plane::new(control_address(&startup), 2, None, "kitchen");
+        for volume in ["0.500", "0.250"] {
+            let response = plane.command(&volume_body("kitchen", volume));
+            assert!(response.contains("200 OK"), "{}", response);
+        }
+        thread::sleep(SETTLE);
+        assert_eq!(
+            kernel_threads(pid),
+            threads,
+            "state file={}: a change made a thread",
+            kept
+        );
+        drop(server);
+        threads.len()
+    };
+    let (off, on) = (shape(false), shape(true));
+    assert_eq!(on, off + 1);
+    let _ = std::fs::remove_file(&path);
+    println!(
+        "population without --state-file: {} threads (6 + 2N + M, N={}, M=2); with it: {}",
         off, MAX_CLIENTS, on
     );
 }

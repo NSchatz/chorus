@@ -84,6 +84,7 @@ fn request(address: &str, head: &str, body: &str) -> String {
     common::read_answer(&mut socket, &format!("{}{}", head, body))
 }
 
+#[track_caller]
 fn post(address: &str, body: &str) -> String {
     let head = format!(
         "POST /api/command HTTP/1.1\r\nHost: chorus\r\nContent-Type: application/json\r\n\
@@ -93,6 +94,7 @@ fn post(address: &str, body: &str) -> String {
     request(address, &head, body)
 }
 
+#[track_caller]
 fn state_of(address: &str) -> String {
     let response = request(
         address,

@@ -100,6 +100,7 @@ pub mod soloistport;
 pub mod soloistreader;
 pub mod source;
 pub mod startup;
+pub mod statefile;
 pub mod status;
 pub mod stream;
 pub mod supervise;

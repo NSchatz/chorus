@@ -1,0 +1,1 @@
+- A tap in the app no longer waits for the server's disk. When the disk was busy, a command could stay without an answer for seconds, and everything tapped after it waited too. A change now takes effect at once and is saved beside it.

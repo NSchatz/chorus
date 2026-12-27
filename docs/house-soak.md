@@ -65,7 +65,8 @@ with `python3 tools/house-soak/report.py --run-dir <dir> [--out <report>]`.
 ## What is graded
 
 Each criterion with its bound is in the report: the thread population unchanged (the server's
-also equal to the documented `6 + 2N + M`), RSS growth bounded (8 MiB per process after a 30 s
+also equal to the documented `6 + 2N + M`, and one each for the TV relay that `--slots` brings and
+the state file's writer that `--state-file` brings), RSS growth bounded (8 MiB per process after a 30 s
 warm-up, ASSUMED), control fanout drops zero, every state's volume and every `room_volume` an
 endpoint took at or below its effective limit, underruns and hard resyncs either within 5 s
 (ASSUMED) of a logged source switch of the endpoint's own room or counted as unexplained (none

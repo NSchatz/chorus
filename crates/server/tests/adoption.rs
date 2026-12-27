@@ -427,6 +427,7 @@ fn a_new_speaker_is_adopted_named_and_assigned_a_room() {
 
     // --- 4. a restart keeps names and rooms (format 5) -----------------------
     drop(linux_player);
+    server.saved();
     drop(server);
     let saved = std::fs::read_to_string(&state_file).unwrap();
     assert!(saved.contains("format = 10\n"), "{}", saved);

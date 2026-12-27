@@ -24,7 +24,8 @@
 //! on, against `3 + 2N` with it off, plus the TV relay's one with any
 //! `--slots` (goal 13, `crate::tvrelay`) whatever their number, plus the MQTT
 //! publisher's one with `--mqtt-broker` and none without (goal 15,
-//! `crate::mqtt`), and
+//! `crate::mqtt`), plus the state file's writer with `--state-file` and none
+//! without (`crate::statefile`), and
 //! `crates/server/tests/control_thread_population.rs` grades that against
 //! `/proc`.
 //!
@@ -85,6 +86,7 @@ use crate::firmware::Firmware;
 use crate::router::SessionStart;
 use crate::session::Adoptions;
 use crate::slot_table::SlotTable;
+use crate::statefile::StateFile;
 
 mod http;
 mod plane;
@@ -179,7 +181,9 @@ pub struct ControlState {
     /// The visualizer stream's tap (`crate::lights`), which the router owns:
     /// what a `GET /api/visualizer` stream subscribes to. Set once, at start.
     lights: OnceLock<Arc<crate::lights::LightTap>>,
-    state_file: Option<PathBuf>,
+    /// The state file (`--state-file`), which a thread of its own writes: no
+    /// change to the room model waits for the disk (`crate::statefile`).
+    state_file: Option<Arc<StateFile>>,
     /// Commands applied since the process started.
     applied: AtomicU64,
     /// Commands refused since the process started.
@@ -280,7 +284,7 @@ impl ControlState {
             voice: OnceLock::new(),
             voice_integration: OnceLock::new(),
             lights: OnceLock::new(),
-            state_file,
+            state_file: state_file.map(|path| Arc::new(StateFile::new(path))),
             applied: AtomicU64::new(0),
             refused: AtomicU64::new(0),
             fitting: AtomicBool::new(false),
@@ -955,16 +959,28 @@ impl ControlState {
         self.snapshot().start(endpoint, roles, idle)
     }
 
+    /// Hand `zones` to the state file's writer. Called with the room model
+    /// held, so it never waits for the disk; a state that could not be
+    /// written is said on standard error and refuses nobody.
     fn persist(&self, zones: &Zones) {
-        if let Some(path) = &self.state_file {
-            if let Err(e) = persist::write_file(path, zones) {
-                eprintln!(
-                    "chorus-server: the zone state could not be persisted: {}. The change is in \
-                     force in this process and will NOT survive a restart",
-                    e
-                );
-            }
+        if let Some(file) = &self.state_file {
+            file.hand_over(zones);
         }
+    }
+
+    /// Wait a moment for the disk to have every change made so far
+    /// ([`StateFile::settle`]): what a control worker does before it answers
+    /// the person who made one, with nothing held.
+    fn settle(&self) {
+        if let Some(file) = &self.state_file {
+            file.settle();
+        }
+    }
+
+    /// The state file, for the thread that writes it; `None` without
+    /// `--state-file`.
+    pub fn state_file(&self) -> Option<Arc<StateFile>> {
+        self.state_file.clone()
     }
 
     /// The state message as it stands, at catalog version `version`: the v1
@@ -988,7 +1004,7 @@ impl ControlState {
         format!(
             "control applied={} refused={} turned_away={} {} {} controller-events \
              press_subscribers={} press_dropped_subscribers={} press_dropped_events={} \
-             visualizer light_subscribers={} light_frames={} light_superseded={}",
+             visualizer light_subscribers={} light_frames={} light_superseded={}{}",
             self.applied.load(Ordering::Relaxed),
             self.refused.load(Ordering::Relaxed),
             self.turned_away.load(Ordering::Relaxed),
@@ -1003,7 +1019,12 @@ impl ControlState {
             // sent was superseded by a later one.
             self.lights.get().map_or(0, |l| l.subscribers()),
             self.lights.get().map_or(0, |l| l.sent()),
-            self.lights.get().map_or(0, |l| l.superseded())
+            self.lights.get().map_or(0, |l| l.superseded()),
+            // 0 when a server killed now comes back as it stands.
+            self.state_file.as_ref().map_or(String::new(), |f| format!(
+                " state-file unsaved={}",
+                f.unsaved()
+            ))
         )
     }
 
@@ -1028,11 +1049,13 @@ impl ControlState {
         Ok(())
     }
 
-    /// Apply one control message, persist the result and fan it out.
+    /// Apply one control message, hand the result to the state file's writer
+    /// and fan it out.
     ///
-    /// The state is persisted BEFORE it is fanned out, so that a subscriber
-    /// which has been told a change happened cannot be told something the disk
-    /// would contradict after a restart.
+    /// Nobody waits for the disk here, with the room model held: a disk that
+    /// does not answer used to hold the person who made the change and
+    /// everybody else with them (`crate::statefile`). Whoever answers a
+    /// person waits a moment for it afterwards ([`ControlState::settle`]).
     ///
     /// A refusal is answered at the catalog version the message was written
     /// at (a v1 peer's refusal says `"v":1`); a change is answered with the
@@ -1146,7 +1169,7 @@ impl ControlState {
             // A failure to persist is reported and not swallowed, and not a
             // reason to refuse the command either: the change IS in force in
             // this process, and saying it was refused would be a lie in the
-            // other direction.
+            // other direction (`crate::statefile`).
             self.persist(&held.zones);
             self.applied.fetch_add(1, Ordering::Relaxed);
             self.publish(&held)
@@ -1375,9 +1398,7 @@ impl ControlState {
         if !held.zones.endpoint_left(endpoint) {
             return;
         }
-        if let Some(path) = &self.state_file {
-            let _ = persist::write_file(path, &held.zones);
-        }
+        self.persist(&held.zones);
         self.publish(&held);
     }
 }

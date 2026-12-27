@@ -598,6 +598,7 @@ fn mic_audio_is_kept_only_with_voice_on_and_a_live_gate_and_never_leaves_the_voi
             }
         }
     }
+    server.saved();
     let files = files_under(&dir);
     assert!(
         files.iter().any(|(p, _)| p.ends_with("zones.state")),
@@ -703,6 +704,7 @@ fn voice_is_off_in_every_room_by_default_and_survives_a_restart() {
         wait_for("voice on and the gate live", Duration::from_secs(5), || {
             voice(&server.state(), "kitchen") == (true, false)
         });
+        server.saved();
         let saved = std::fs::read_to_string(dir.join("zones.state")).unwrap();
         assert!(saved.contains("format = 10\n"), "{saved}");
         assert_eq!(saved.matches("voice_enabled = 1\n").count(), 1, "{saved}");

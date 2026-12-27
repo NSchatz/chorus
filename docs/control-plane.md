@@ -1529,7 +1529,7 @@ The catalog above is the contract. The transport is HTTP on the address
 | `GET /api/voice-events` | (voice) a `text/event-stream`, one `data: <voice_wake message>` per wake word a voice room's microphone hears, from the moment the stream is opened. It starts with one comment line (`: voice events`) and no message. Catalog version 2's message alone ("Voice: the wake word, the run and its audio") |
 | `GET /api/voice-audio?run=<identifier>` | (voice) the microphone audio of one open voice run, raw 16 kHz mono PCM, to its one reader at the address the server was started with (`--voice-integration`), until the run ends. Refused `403`, `400`, `404` or `409` otherwise (the same section) |
 | `GET /api/artwork?group=<id>` | the artwork of that group's now-playing record, as an image from this origin: fetched by the server from the record's artwork URL and from nowhere a request names ("Now-playing artwork" below) |
-| `GET /api/report` | one line of plain text: commands applied, commands refused, connections and streams turned away, the fanout's ceiling and drops, the event writer's streams, the controller-event subscribers and their drops, and the visualizer subscribers, the frames they were sent and the frames superseded |
+| `GET /api/report` | one line of plain text: commands applied, commands refused, connections and streams turned away, the fanout's ceiling and drops, the event writer's streams, the controller-event subscribers and their drops, and the visualizer subscribers, the frames they were sent and the frames superseded; with `--state-file`, last, the changes its file does not have yet (`state-file unsaved=<n>`) |
 | `GET /metrics` | the Prometheus exporter (goal 15): per-speaker telemetry in text exposition format 0.0.4. Read-only, served by a control worker like any other request; `docs/telemetry.md` lists every series |
 | `POST /api/command` | the body is one control message, sent as `Content-Type: application/json`. `200` with the resulting state (v2, the bytes every subscriber is sent; a `voice_start` is answered with a `voice_run` message instead), `400` with an `error` (at the message's version), or `426` with a `refused`; `415` or `403` under the rules below |
 | `POST /api/leaving` | the body is an endpoint identifier, which stops being `present`. The same two rules as a command |
@@ -1846,6 +1846,10 @@ by that session's own reader (the chunks). With `--mqtt-broker` (goal 15,
 the rest before the scheduling report: `6 + 2N + M + 1`. Without the flag it
 does not exist. Everything that touches the broker happens on it, so a broker
 that is down or silent holds no worker, no reader and not the conductor.
+With `--state-file` there is one thread more, the `state-writer`, created
+with the rest: `6 + 2N + M + 1`. Without the flag it does not exist. It is
+the only thread that waits for that file's disk ("What survives a restart"),
+so a disk that is busy or does not answer holds nobody else.
 With `--players P` (goal 16; it needs `--slots` of at least 1, and P is at
 most 16) there are P threads more, `player-0` to `player-<P-1>`, created with
 the rest before the scheduling report whether or not anything ever plays:
@@ -2212,3 +2216,17 @@ wake word, and a format 9 file (before `room_eq_undo`) with nothing to undo in
 any room; the next write is format 10. A write goes to a temporary that is `fsync`ed, renamed over the file, and the
 directory is `fsync`ed, and a render that would not read back as the same state
 is never installed (`crates/control/src/persist.rs`).
+
+A change is in force, and fanned out, before the disk has it: the
+`state-writer` thread is handed the whole state after each change and writes
+the newest one, so several changes made during one write become one more write
+after it. The answer to `POST /api/command` still waits for the disk, for at
+most 100 ms counted from the oldest change it does not have. With a disk that
+keeps up, a change that was answered is therefore one that a server killed the
+next instant comes back with. With one that does not, the answer comes anyway
+and the change is lost only if the server is killed, or the power goes, before
+the disk took it; `state-file unsaved=<n>` at `GET /api/report` counts the
+changes in force that the file does not have, and is 0 again once it has them
+all. A write that took a second or more is said on standard error
+(`state-file slow write_ms=<n>`), and so is one that failed. The end of a run
+gives the disk 2 s. (`docs/decisions/0000-the-state-file-has-a-writer-of-its-own.md`.)

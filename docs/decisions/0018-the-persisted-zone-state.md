@@ -1,6 +1,7 @@
 # 0018: the persisted zone state, its format, and what is deliberately not in it
 
-- Status: decided
+- Status: decided; its order (persisted before fanned out) amended by
+  [0000](0000-the-state-file-has-a-writer-of-its-own.md)
 - Recorded by: PRODUCT-6 (spec S0043-chorus-product-6)
 - Implemented in: `crates/control/src/persist.rs`; exercised end to end by
   `tools/restart-storm-run.sh`, which kills a server with SIGKILL and compares
@@ -133,7 +134,10 @@ half of either.
 
 The state is persisted BEFORE it is fanned out, so a subscriber that has been
 told a change happened cannot be told something the disk would contradict after
-a restart. A persist that fails is reported on stderr and does NOT refuse the
+a restart. (Amended by 0000: whoever made the change wrote the file, and a disk
+that did not answer held everybody. The change is now fanned out at once, a
+thread of its own writes the file, and an answer waits for it only a moment.)
+A persist that fails is reported on stderr and does NOT refuse the
 command: the change IS in force in this process, and saying it was refused would
 be a lie in the other direction.
 

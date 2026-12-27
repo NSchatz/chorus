@@ -25,7 +25,7 @@ the number of the pull request that added it.
 | 0015 | [the ESP32-S3 endpoint, and every constant it fixed](0015-the-esp32-s3-endpoint.md) |
 | 0016 | [the control catalog, its version, and the volume range and curve](0016-the-control-catalog.md) |
 | 0017 | [the control subscriber queue ceiling, and dropping the subscriber](0017-the-control-fanout.md) |
-| 0018 | [the persisted zone state, its format, and what is deliberately not in it](0018-the-persisted-zone-state.md) |
+| 0018 | [the persisted zone state, its format, and what is deliberately not in it](0018-the-persisted-zone-state.md) (its order of persisting and fanning out amended by 0000) |
 | 0019 | [a persisted endpoint that never reconnects](0019-a-persisted-endpoint-that-never-comes-back.md) |
 | 0020 | [checks that take a worker from the pool they grade](0020-checks-that-take-a-worker-from-the-pool-they-grade.md) |
 | 0021 | [the comment density baseline](0021-the-comment-density-baseline.md) |
@@ -161,3 +161,4 @@ the number of the pull request that added it.
 | 0281 | [a ringing alarm can be snoozed: `alarm_snooze`, 9 minutes by default, kept by the schedule runtime only, from a button in the app](0281-alarm-snooze.md) |
 | 0282 | [a line-in start with no `stream_format` within 3 s (ASSUMED), or one whose format is refused, counts as the input gone, so an alarm on it rings the chime](0282-an-unanswered-or-refused-line-in-start-is-the-input-gone.md) |
 | 0283 | [a pull request merges when an independent reviewer passes it and its CI run is green, through the merge queue](0283-a-merge-waits-for-its-pull-requests-ci.md) |
+| 0000 | [the state file is written by a thread of its own, which is the only one that waits for its disk; a change is in force and fanned out at once, and an answer waits for the disk for at most 100 ms](0000-the-state-file-has-a-writer-of-its-own.md) (amends 0018) |

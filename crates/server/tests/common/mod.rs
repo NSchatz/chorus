@@ -299,6 +299,35 @@ impl RunningServer {
         )
         .1
     }
+
+    /// Wait until the state file holds every change made so far, by the
+    /// server's own count: for a test that reads the file, or ends the server
+    /// and starts another on it. An answer waits for the disk only a moment
+    /// (`chorus_server::statefile`), and a session or a control point that
+    /// changed something not at all.
+    #[track_caller]
+    pub fn saved(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let (_, report) = http(
+                &self.control,
+                "GET /api/report HTTP/1.1\r\nHost: chorus\r\nConnection: close\r\n\r\n",
+            );
+            let unsaved = report
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix("unsaved="))
+                .unwrap_or_else(|| panic!("this server has no state file: {}", report));
+            if unsaved == "0" {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the disk never took the state: {}",
+                report
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// One HTTP request on a fresh connection: the status line and the body.

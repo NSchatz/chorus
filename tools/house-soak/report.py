@@ -125,11 +125,14 @@ def main():
     # --- 2. the thread population against /proc ---------------------------------
     pop0 = population(os.path.join(run, "population-start"))
     pop1 = population(os.path.join(run, "population-end"))
-    shape = 6 + 2 * int(P["max_clients"]) + int(P["control_workers"])
+    # 6 + 2N + M, and one each for what this run's flags bring: the TV relay
+    # (--slots) and the state file's writer (--state-file).
+    shape = 6 + 2 * int(P["max_clients"]) + int(P["control_workers"]) + 2
     s0, s1 = pop0["server"]["threads"], pop1["server"]["threads"]
     g.add("server thread population", s0 == s1 == shape,
           f"{s0} at the start, {s1} at the end",
-          f"unchanged and equal to the documented 6 + 2N + M = {shape} "
+          f"unchanged and equal to the documented 6 + 2N + M, and one each for the TV relay "
+          f"and the state file's writer = {shape} "
           f"(N = --max-clients {P['max_clients']}, M = --control-workers {P['control_workers']})")
     moved = [f"{e} {pop0[e]['threads']}->{pop1.get(e, {}).get('threads')}"
              for e in endpoints if pop0.get(e, {}).get("threads") != pop1.get(e, {}).get("threads")]

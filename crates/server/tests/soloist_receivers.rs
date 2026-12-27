@@ -1429,6 +1429,7 @@ fn a_restarted_server_assigns_its_receivers_again_without_restarting_soloist() {
         );
         running(&server, &["r0", "r1", "r2"]);
         bench.app(2, "login");
+        server.saved();
     }
     for index in 0..3 {
         assert_eq!(bench.starts(index).len(), 1);

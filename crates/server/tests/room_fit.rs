@@ -89,6 +89,7 @@ fn exchange(address: &str, head: &str, body: &[u8]) -> (String, String) {
 
 /// `POST /api/room-fit?<query>` with `recording` as its body, as the app
 /// sends it: `audio/wav`, a `Content-Length`, no `Origin`.
+#[track_caller]
 fn upload(server: &RunningServer, query: &str, recording: &[u8]) -> (String, String) {
     exchange(
         &server.control,
@@ -402,7 +403,7 @@ fn a_recording_over_the_maximum_is_refused_before_it_is_read() {
     let mut big = fixture("01-two-modes-one-null.wav");
     big.resize(MAX_RECORDING_BYTES + 1, 0);
     let (status, _) = upload(&server, "zone=living&sweep_ms=1000", &big);
-    assert!(status.contains("413") || status.is_empty(), "{}", status);
+    assert!(status.contains("413"), "{}", status);
     // A recording with no declared length is not read either.
     let (status, answer) = exchange(
         &server.control,
@@ -631,6 +632,7 @@ fn a_recording_is_not_written_to_disk_and_not_logged() {
     // A command first, so the state file is there and the directory is what
     // a running server's is.
     switch(&server, "living", false);
+    server.saved();
     let before = files_under(&dir);
     assert!(
         before.iter().any(|(path, _)| path == &state_file),

@@ -1078,6 +1078,7 @@ fn identities_are_uuid_v5_and_survive_a_restart() {
     // second, so the restart is held until the second has turned.
     let dir = home.dir.clone();
     let notify = home.notify.try_clone().unwrap();
+    home.server.saved();
     drop(home);
     thread::sleep(Duration::from_millis(1100));
     let again = Home::start_in(dir, notify, &rooms, &["--media-allow-loopback"]);

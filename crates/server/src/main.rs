@@ -75,6 +75,9 @@
 //!   stream (`chorus_server::events`) and the **conductor** that carries
 //!   every change to the audio sessions (`chorus_server::conductor`), and
 //!   with `--advertise` one **advertiser**;
+//! - with `--state-file` and the control plane, the **state-writer**
+//!   (`chorus_server::statefile`), the only thread that waits for that
+//!   file's disk. Without the flag it does not exist;
 //! - with `--slots` (the line-ins) and the control plane, the **tv-relay**
 //!   (goal 13, `chorus_server::tvrelay`), which receives, restamps and sends
 //!   on the TV path's datagrams;
@@ -105,7 +108,8 @@
 //!   any receiver container is running. Without the flag there is none.
 //!
 //! So the population is `3 + 2N` without the control plane and
-//! `6 + 2N + M` with it, plus one for the advertiser, one for the TV
+//! `6 + 2N + M` with it, plus one for the advertiser, one for the state
+//! file's writer with `--state-file`, one for the TV
 //! relay with `--slots`, one for the MQTT publisher with
 //! `--mqtt-broker`, P for `--players P`, `4 + W` for `--upnp` and `R + 1` for
 //! `--soloist-receivers R`, and NOT ONE of those
@@ -870,11 +874,30 @@ fn main() -> ExitCode {
     // already exist, and turns one away by name when they are all busy.
     let mut control_threads = 0usize;
     let control_state = control.as_ref().map(|(_, state)| Arc::clone(state));
+    // Dropped when this function returns, however it returns, and after the
+    // farewells below, which may still change something: that gives the disk a
+    // bounded moment to take the last changes.
+    let mut _state_farewell = None;
     if let Some((mut plane, state)) = control.take() {
         plane.spawn_workers(config.control_workers, Arc::clone(&registry), ready.clone());
         // The acceptor, the workers, and the two threads that serve every
         // subscriber and every session: the event writer and the conductor.
         control_threads = plane.threads() + 3;
+        // With `--state-file`, the one thread that waits for its disk.
+        if let Some(file) = state.state_file() {
+            control_threads += 1;
+            _state_farewell = Some(chorus_server::statefile::Farewell(Arc::clone(&file)));
+            let registry = Arc::clone(&registry);
+            let ready = ready.clone();
+            thread::spawn(move || {
+                register_ordinary_thread("state-writer", &registry);
+                if ready.send(()).is_err() {
+                    return;
+                }
+                drop(ready);
+                file.run();
+            });
+        }
         {
             let state = Arc::clone(&state);
             let keep = Arc::clone(&keep);

@@ -259,6 +259,26 @@ fn a_restart_gives_the_name_back(name: &str) {
         before
     );
 
+    // The file is written by a thread of its own, and the server says when it
+    // holds everything: at once, unless this machine's disk is busy.
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let report = request(
+            &first.control,
+            "GET /api/report HTTP/1.1\r\nHost: chorus\r\nConnection: close\r\n\r\n",
+            "",
+        );
+        if report.contains("state-file unsaved=0") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the name never reached the state file: {}",
+            report
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
     // SIGKILL, exactly as tools/restart-storm-run.sh does (the drop waits for
     // the process to be gone), then a NEW process on the same state file. It
     // binds ports of its own, so nothing waits for the old ones to be released.
