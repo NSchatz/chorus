@@ -44,15 +44,26 @@
 //! `max_clients` is a ceiling on connections, and it is the same argument the
 //! bounded outbound queue in [`crate::stream`] makes: a server that grows a
 //! resource per client has no bound on that resource at all. A connection
-//! arriving with every slot busy is closed and named in the log, which an
-//! operator can see, rather than served by a thread nothing declared.
+//! arriving with every slot busy is closed, rather than served by a thread
+//! nothing declared. Whoever runs the server is told, in the log with the
+//! option that makes room ([`Refusals`]) and in `GET /metrics`
+//! ([`BusySlots::metrics`]).
+//!
+//! # What a slot costs
+//!
+//! Its two stacks, all the time: a server that locks its memory holds every
+//! page of them from the start, whether or not a client ever comes. So they
+//! are small, [`CLIENT_STACK_BYTES`], and a house of slots costs less than
+//! four did at Rust's default (docs/decisions/0000-client-slots.md). A parked
+//! thread costs no CPU.
 
-use std::net::{SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chorus_protocol::v2::session::SecureWriter;
 
@@ -68,6 +79,26 @@ use crate::stream::{read_requests_and_upstream, write_outbound, Outbound, SUBSCR
 /// How often a writer waiting for its session looks up to see whether it is
 /// still wanted: the same interval the request reader's socket timeout uses.
 const GREETING_WAKE: Duration = Duration::from_millis(200);
+
+/// The stack of each of the pool's threads, bytes.
+///
+/// What bounds their use is the code and never a peer: buffers whose size a
+/// peer or a room decides are on the heap, the largest local one is the 16 KiB
+/// a session reads into, and the one function here that calls itself writes
+/// the state message, as deep as that is nested. The end-to-end tests hold
+/// every client thread of every server they start to half of this
+/// (`tests/common`), in a debug build, whose frames are the larger ones.
+/// Past it the process would end (the guard page), not write elsewhere.
+pub const CLIENT_STACK_BYTES: usize = 192 * 1024;
+
+/// How long the log keeps quiet about an address it has refused by name. A
+/// refused speaker asks again every few seconds for as long as it is switched
+/// on.
+const SAID_FOR: Duration = Duration::from_secs(600);
+
+/// How many addresses are named in that time, so that a crowd of them cannot
+/// fill the log or this process: as many as a house has speakers.
+const SAID_AT_MOST: usize = 32;
 
 /// One connection's shared state: whether it is still live, and how many of
 /// its two halves have finished with it.
@@ -121,19 +152,59 @@ struct Slot {
 pub struct ClientPool {
     slots: Vec<Slot>,
     free: Receiver<usize>,
-    max_clients: usize,
-    busy: Arc<AtomicUsize>,
+    counts: BusySlots,
 }
 
-/// How many slots are serving a connection right now, readable from any
-/// thread (the pool itself belongs to the acceptor).
+/// How many slots there are, how many are serving a connection right now and
+/// how many connections found none free, readable from any thread (the pool
+/// itself belongs to the acceptor).
 #[derive(Debug, Clone)]
-pub struct BusySlots(Arc<AtomicUsize>);
+pub struct BusySlots {
+    slots: usize,
+    busy: Arc<AtomicUsize>,
+    refused: Arc<AtomicU64>,
+}
 
 impl BusySlots {
     /// Slots whose two halves have not both finished with their connection.
     pub fn count(&self) -> usize {
-        self.0.load(Ordering::SeqCst)
+        self.busy.load(Ordering::SeqCst)
+    }
+
+    /// Connections closed since the start because no slot was free.
+    pub fn refused(&self) -> u64 {
+        self.refused.load(Ordering::SeqCst)
+    }
+
+    /// The Prometheus text of the three (`GET /metrics`,
+    /// `docs/telemetry.md`).
+    pub fn metrics(&self) -> String {
+        let mut out = String::new();
+        for (name, kind, help, value) in [
+            (
+                "chorus_client_slots",
+                "gauge",
+                "Speakers and other endpoints this server can hold at once (--max-clients).",
+                self.slots as u64,
+            ),
+            (
+                "chorus_client_slots_in_use",
+                "gauge",
+                "How many of them are taken now.",
+                self.count() as u64,
+            ),
+            (
+                "chorus_clients_refused_total",
+                "counter",
+                "Connections closed because every slot was taken, since the server started. A refused speaker asks again every few seconds.",
+                self.refused(),
+            ),
+        ] {
+            out.push_str(&format!(
+                "# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}\n"
+            ));
+        }
+        out
     }
 
     /// Wait until every slot has finished, or until `limit` has passed.
