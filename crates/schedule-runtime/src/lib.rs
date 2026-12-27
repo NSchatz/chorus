@@ -161,6 +161,14 @@ pub const LATE_FIRE_S: i64 = 60;
 /// seconds, so a record being turned over does not hand the room back.
 pub const AUTOPLAY_HOLD_MS: u64 = 30_000;
 
+/// How long an input's signal may be away while the input still counts as
+/// on, ms: what tells a TV that went quiet for a moment from one that was
+/// switched off, in a room whose sleep timer ran out while it was on (a TV
+/// that says it went to standby is off at once). ASSUMED: ten minutes; longer
+/// than a silence in a programme, between two records or while a streamer's
+/// network is away, shorter than until somebody switches it on again.
+pub const STILL_ON_MS: u64 = 600_000;
+
 /// How long a room's gain is ramped down before a lowered limit (a quiet
 /// window starting, a lower `limit`) is sent, ms: ADR 0074 asks the server to
 /// ramp the gain first and lower the limit after, because the endpoint applies
@@ -315,6 +323,8 @@ struct Ringing {
     id: String,
     /// The group it plays in: its target's id.
     group: String,
+    /// When it began to ring, monotonic ns.
+    since_ns: u64,
     /// What it actually plays (after any fallback).
     source: Source,
     /// When it stops by itself (`duration_min`), monotonic ns.
@@ -348,12 +358,24 @@ struct Playing {
     off_since: Option<u64>,
 }
 
+/// An input with an autoplay target that is on: it has a signal, or had one
+/// less than [`STILL_ON_MS`] ago.
+#[derive(Debug, Clone)]
+struct On {
+    input: InputId,
+    /// When it came on, monotonic ns.
+    since: u64,
+    /// When its signal went, monotonic ns; `None` while it is there.
+    quiet_since: Option<u64>,
+}
+
 /// A sleep timer counting down.
 #[derive(Debug, Clone)]
 struct Sleeping {
     target: String,
     timer: SleepTimer,
-    /// Captured when the fade begins: each room and its volume then.
+    /// Captured when the fade begins: each room and the volume it goes back
+    /// to.
     fade: Option<Vec<(String, Volume)>>,
 }
 
@@ -382,6 +404,12 @@ pub struct Runtime {
     ringing: Vec<Ringing>,
     playing: Vec<Playing>,
     sleeping: Vec<Sleeping>,
+    /// The rooms a sleep timer silenced, and when (monotonic ns), until
+    /// somebody plays something there. An input that was on by then does not
+    /// autoplay into them.
+    asleep: BTreeMap<String, u64>,
+    /// The inputs with an autoplay target that are on.
+    on: Vec<On>,
     /// Inputs whose endpoint is connected (it has sent a `source_offer`).
     connected: Vec<InputId>,
     /// Inputs this runtime has started.
@@ -442,6 +470,8 @@ impl Runtime {
             ringing: Vec::new(),
             playing: Vec::new(),
             sleeping: Vec::new(),
+            asleep: BTreeMap::new(),
+            on: Vec::new(),
             connected: Vec::new(),
             started: Vec::new(),
             sources: BTreeMap::new(),
@@ -707,6 +737,7 @@ impl Runtime {
             {
                 let input = label.input.clone();
                 if let Some(target) = self.autoplay_target(&input, zones) {
+                    self.came_on(&input, now_mono_ns);
                     self.start_autoplay(&input, &target, zones);
                 }
             }
@@ -737,6 +768,17 @@ impl Runtime {
                 zones,
             );
         }
+        if !is_level_change(command) {
+            // Somebody plays something in a room that was put to sleep.
+            for room in &touched {
+                if zones
+                    .zone(room)
+                    .is_some_and(|z| zones.source(&z.group) != Source::None)
+                {
+                    self.asleep.remove(room);
+                }
+            }
+        }
         self.finish(now_mono_ns, zones)
     }
 
@@ -763,11 +805,14 @@ impl Runtime {
                     );
                     self.log(line);
                 }
+                self.came_on(input, now_mono_ns);
             } else if let Some(target) = self.autoplay_target(input, zones) {
+                self.came_on(input, now_mono_ns);
                 self.start_autoplay(input, &target, zones);
             }
         } else {
             zones.withdraw_input(input);
+            self.went_quiet(input, now_mono_ns);
             let mut held = false;
             if let Some(p) = self.playing.iter_mut().find(|p| p.input == *input) {
                 if p.off_since.is_none() {
@@ -803,6 +848,8 @@ impl Runtime {
             .iter()
             .find(|r| r.input == *input)
             .is_none_or(|r| r.stop_on_standby);
+        // The TV is off, so its next signal is somebody switching it on.
+        self.on.retain(|o| o.input != *input);
         if !stop || !self.playing.iter().any(|p| p.input == *input) {
             return self.on_input_signal(input, false, now_mono_ns, zones);
         }
@@ -845,6 +892,8 @@ impl Runtime {
         self.connected.retain(|i| i != input);
         self.started.retain(|i| i != input);
         zones.withdraw_input(input);
+        // Its endpoint is away, which says nothing about the TV behind it.
+        self.went_quiet(input, now_mono_ns);
         if self.playing.iter().any(|p| p.input == *input) {
             self.end_autoplay(input, reason, zones);
         }
@@ -1037,16 +1086,24 @@ impl Runtime {
     }
 
     /// Hold `rooms` for `owner`, snapshotting each (or inheriting the
-    /// snapshot of whoever held it before).
+    /// snapshot of whoever held it before). A room a sleep timer is fading
+    /// goes back to its volume from before the fade.
     fn hold(&mut self, owner: &Owner, rooms: &[String], zones: &mut Zones) {
         for room in rooms {
             let snapshot = match self.holds.remove(room) {
                 Some(h) => h.snapshot,
                 None => match Runtime::snapshot_of(room, zones) {
-                    Some(s) => s,
+                    Some(mut s) => {
+                        let fades = self.sleeping.iter().filter_map(|s| s.fade.as_ref());
+                        if let Some((_, from)) = fades.flatten().find(|(r, _)| r == room) {
+                            s.volume = *from;
+                        }
+                        s
+                    }
                     None => continue,
                 },
             };
+            self.asleep.remove(room);
             self.drop_ramp(room, zones);
             self.holds.insert(
                 room.clone(),
@@ -1434,6 +1491,7 @@ impl Runtime {
         self.ringing.push(Ringing {
             id: config.id.clone(),
             group: config.target.clone(),
+            since_ns: now,
             source: source.clone(),
             end_ns: (config.duration_min > 0)
                 .then(|| now + u64::from(config.duration_min) * 60 * NS_PER_S),
@@ -1606,13 +1664,21 @@ impl Runtime {
         for i in 0..self.sleeping.len() {
             let s = self.sleeping[i].clone();
             if s.fade.is_none() && now >= s.timer.fade_start_ns() {
-                let rooms: Vec<(String, Volume)> = Runtime::target_rooms(&s.target, zones)
-                    .into_iter()
-                    .filter_map(|r| zones.zone(&r).map(|z| (r.clone(), z.volume)))
-                    .collect();
+                let mut rooms: Vec<(String, Volume)> = Vec::new();
                 let duration = s.timer.expiry_ns() - s.timer.fade_start_ns();
-                for (room, from) in &rooms {
-                    self.start_fade(room, *from, s.timer.fade_start_ns(), duration, now, zones);
+                for room in Runtime::target_rooms(&s.target, zones) {
+                    let Some(from) = zones.zone(&room).map(|z| z.volume) else {
+                        continue;
+                    };
+                    let from = match self.holds.get(&room) {
+                        Some(h) if self.rang_after(&room, &s.timer) => h.snapshot.volume,
+                        _ => {
+                            let start = s.timer.fade_start_ns();
+                            self.start_fade(&room, from, start, duration, now, zones);
+                            from
+                        }
+                    };
+                    rooms.push((room, from));
                 }
                 self.log(format!(
                     "schedule sleep target={} fading rooms={}",
@@ -1637,29 +1703,62 @@ impl Runtime {
             .map(|s| s.target.clone())
             .collect();
         for target in expired {
-            self.stop_sleep(&target, zones);
+            self.stop_sleep(&target, now, zones);
         }
+    }
+
+    /// Whether an alarm rings in `room` that began to ring after `timer` was
+    /// set. Such a timer was about what the room played before the alarm: it
+    /// leaves the alarm alone, and silences what the room goes back to.
+    fn rang_after(&self, room: &str, timer: &SleepTimer) -> bool {
+        let Some(Owner::Alarm(id)) = self.holds.get(room).map(|h| &h.owner) else {
+            return false;
+        };
+        self.ringing
+            .iter()
+            .any(|r| r.id == *id && r.since_ns >= timer.start_ns)
     }
 
     /// The timer ran out: silence the target's groups and put each room's
     /// volume back to where the fade began, so the next thing played starts
-    /// where the person left it.
-    fn stop_sleep(&mut self, target: &str, zones: &mut Zones) {
+    /// where the person left it. A room an alarm rings in goes back to
+    /// silence when the alarm ends; a timer that was set while the alarm rang
+    /// ends it now.
+    fn stop_sleep(&mut self, target: &str, now: u64, zones: &mut Zones) {
         let Some(at) = self.sleeping.iter().position(|s| s.target == target) else {
             return;
         };
         let s = self.sleeping.remove(at);
         let rooms = s.fade.unwrap_or_default();
-        for (room, _) in &rooms {
+        let mut silenced: Vec<(&String, Volume)> = Vec::new();
+        let mut alarms: Vec<String> = Vec::new();
+        for (room, volume) in &rooms {
+            let rang_after = self.rang_after(room, &s.timer);
+            if let Some(hold) = self.holds.get_mut(room) {
+                if let Owner::Alarm(id) = &hold.owner {
+                    hold.snapshot.source = Source::None;
+                    if !rang_after {
+                        alarms.push(id.clone());
+                    }
+                    continue;
+                }
+            }
             self.drop_ramp(room, zones);
             if let Some(group) = zones.zone(room).map(|z| z.group.clone()) {
                 if zones.source(&group) != Source::None {
                     let _ = zones.set_group_source(&group, Source::None);
                 }
+                for member in members(&group, zones) {
+                    self.asleep.insert(member, now);
+                }
             }
+            silenced.push((room, *volume));
         }
-        for (room, volume) in &rooms {
-            let _ = zones.runtime_volume(room, *volume);
+        for (room, volume) in silenced {
+            let _ = zones.runtime_volume(room, volume);
+        }
+        for alarm in alarms {
+            self.end_alarm(&alarm, &[], now, "sleep", zones);
         }
         zones.sleep_expired(target);
         self.persist = true;
@@ -1671,13 +1770,17 @@ impl Runtime {
     }
 
     /// Cancel a sleep timer: a fade under way is undone for every room but
-    /// those in `touched` (a person just set them), over one segment.
+    /// those in `touched` (a person just set them) and those an alarm took
+    /// from it, over one segment.
     fn cancel_sleep(&mut self, target: &str, touched: &[String], reason: &str, zones: &mut Zones) {
         let Some(at) = self.sleeping.iter().position(|s| s.target == target) else {
             return;
         };
         let s = self.sleeping.remove(at);
         for (room, volume) in s.fade.unwrap_or_default() {
+            if self.rang_after(&room, &s.timer) {
+                continue;
+            }
             self.drop_ramp(&room, zones);
             if !touched.contains(&room) {
                 let _ = zones.runtime_volume(&room, volume);
@@ -1695,6 +1798,34 @@ impl Runtime {
 
     // --- autoplay --------------------------------------------------------
 
+    /// An input with an autoplay target has a signal: it is on since now,
+    /// unless it was on already.
+    fn came_on(&mut self, input: &InputId, now: u64) {
+        self.forget_off(now);
+        match self.on.iter_mut().find(|o| o.input == *input) {
+            Some(o) => o.quiet_since = None,
+            None => self.on.push(On {
+                input: input.clone(),
+                since: now,
+                quiet_since: None,
+            }),
+        }
+    }
+
+    fn went_quiet(&mut self, input: &InputId, now: u64) {
+        if let Some(o) = self.on.iter_mut().find(|o| o.input == *input) {
+            o.quiet_since.get_or_insert(now);
+        }
+    }
+
+    /// Forget the inputs whose signal has been away for [`STILL_ON_MS`].
+    fn forget_off(&mut self, now: u64) {
+        self.on.retain(|o| {
+            o.quiet_since
+                .is_none_or(|t| now < t + STILL_ON_MS * NS_PER_MS)
+        });
+    }
+
     fn start_autoplay(&mut self, input: &InputId, target: &str, zones: &mut Zones) {
         let line_in = Source::LineIn(input.clone());
         let rooms = Runtime::target_rooms(target, zones);
@@ -1711,6 +1842,25 @@ impl Runtime {
                 "schedule autoplay input={} already plays in its target={}; not taken",
                 input.literal(),
                 target
+            ));
+            return;
+        }
+        // A sleep timer silenced one of its rooms while the input was on,
+        // and it has been on since: this is a pause that ended, not somebody
+        // switching it on.
+        let since = self.on.iter().find(|o| o.input == *input).map(|o| o.since);
+        let asleep = rooms.iter().find(|room| {
+            self.asleep
+                .get(*room)
+                .is_some_and(|at| since.is_some_and(|since| since <= *at))
+        });
+        if let Some(room) = asleep {
+            self.log(format!(
+                "schedule autoplay input={} not taken target={}: a sleep timer silenced zone={} \
+                 while it was on",
+                input.literal(),
+                target,
+                room
             ));
             return;
         }
@@ -1739,6 +1889,7 @@ impl Runtime {
     }
 
     fn step_autoplay(&mut self, now: u64, zones: &mut Zones) {
+        self.forget_off(now);
         let over: Vec<InputId> = self
             .playing
             .iter()
