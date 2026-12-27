@@ -93,6 +93,7 @@ LIB_SRC := \
 	$(FW)/src/store.c \
 	$(FW)/src/provision.c \
 	$(FW)/src/identity.c \
+	$(FW)/src/dial.c \
 	$(FW)/src/discovery.c
 
 # The four units the configuration checker itself needs. It is built without
@@ -182,7 +183,7 @@ SESSION_SUPPORT_OBJ := $(call fwobj,$(SESSION_SUPPORT))
 
 .PHONY: all check config-check golden-vectors sync-scenarios safety-scans amplifier clocking \
         telemetry wireless link console provisioning session-outage noise-vectors psa-tree codec codec-fixtures playout volume controls dsp lowlat \
-        identity discovery ota clean
+        identity dial discovery ota clean
 
 # Every binary this makefile builds, enumerated. There is no wildcard over
 # firmware/tests on purpose, and the cost of that is a test has to be named in
@@ -193,7 +194,7 @@ all: $(BUILD)/chorus-endpoint-config-check $(BUILD)/chorus-endpoint-scan \
      $(BUILD)/chorus-endpoint-session $(BUILD)/test_protocol $(BUILD)/test_protocol_v2 \
      $(BUILD)/test_noise $(BUILD)/test_lowlat $(BUILD)/test_sync $(BUILD)/test_amp $(BUILD)/test_i2s $(BUILD)/test_scan $(BUILD)/test_telemetry \
      $(BUILD)/test_wifi $(BUILD)/test_link $(BUILD)/test_console $(BUILD)/test_codec $(BUILD)/test_playout $(BUILD)/test_volume $(BUILD)/test_controls $(BUILD)/test_dsp $(BUILD)/test_endpoint_dsp \
-     $(BUILD)/test_identity $(BUILD)/test_discovery $(BUILD)/test_provision $(BUILD)/test_ota \
+     $(BUILD)/test_identity $(BUILD)/test_dial $(BUILD)/test_discovery $(BUILD)/test_provision $(BUILD)/test_ota \
      $(BUILD)/chorus-endpoint-dsp-session $(BUILD)/opus_compare
 
 $(BUILD):
@@ -298,7 +299,7 @@ $(BUILD)/test_sync $(BUILD)/test_amp $(BUILD)/test_i2s $(BUILD)/test_telemetry \
 $(BUILD)/test_wifi $(BUILD)/test_link $(BUILD)/test_console $(BUILD)/test_playout \
 $(BUILD)/test_volume $(BUILD)/test_controls $(BUILD)/test_dsp \
 $(BUILD)/test_endpoint_dsp $(BUILD)/test_identity $(BUILD)/test_provision $(BUILD)/test_ota \
-$(BUILD)/test_discovery: $(BUILD)/test_%: $(LIB_OBJ) $(TEST_SUPPORT_OBJ) \
+$(BUILD)/test_dial $(BUILD)/test_discovery: $(BUILD)/test_%: $(LIB_OBJ) $(TEST_SUPPORT_OBJ) \
                          $(OBJ)/tests/test_%.o $(STAMP) $(PSA_LIB) $(VENDOR_OBJ) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $(LIB_OBJ) $(TEST_SUPPORT_OBJ) $(OBJ)/tests/test_$*.o \
 		$(PSA_LIB) $(VENDOR_OBJ) $(LDLIBS)
@@ -450,6 +451,13 @@ identity: $(BUILD)/test_identity $(BUILD)/chorus-endpoint-session
 	$(BUILD)/test_identity
 	bash $(FW)/tests/identity-session.sh
 
+# Where the endpoint dials next, and what it does when no session opens
+# (chorus/dial.h): the steps in fixtures/dial, which
+# crates/discovery/tests/dial_steps.rs holds the Linux client's rule to, and
+# the session over an address where nothing answers.
+dial: $(BUILD)/test_dial
+	$(BUILD)/test_dial
+
 # Goal 14: the endpoint's DNS-SD browse (chorus/discovery.h) against the
 # packets in fixtures/discovery, the ones crates/discovery/tests/dnssd_vectors.rs
 # holds the Rust resolver to, then the browse and the fallback order over a
@@ -486,7 +494,7 @@ codec-fixtures:
 		--vectors "$(OPUS_VECTORS)" --out $(REPO_ROOT)/fixtures/codec
 
 check: config-check golden-vectors lowlat sync-scenarios safety-scans clocking amplifier telemetry \
-       wireless link console playout volume controls dsp endpoint-dsp identity discovery ota \
+       wireless link console playout volume controls dsp endpoint-dsp identity dial discovery ota \
        session-outage dsp-session codec provisioning
 
 clean:

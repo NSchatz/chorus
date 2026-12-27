@@ -1,0 +1,17 @@
+# The server is where it always was and shows another key: its identity
+# directory was lost, or something else took its address. The speaker refuses it
+# for as long as that lasts, never stops asking, and looks around every third
+# time. When the key is back, so is the speaker.
+#
+# event        argument          dials             looks  avoids
+begin          192.0.2.10:4010   192.0.2.10:4010   no     -
+opened         -                 192.0.2.10:4010   no     -
+key-changed    -                 192.0.2.10:4010   no     192.0.2.10:4010
+key-changed    -                 192.0.2.10:4010   no     192.0.2.10:4010
+key-changed    -                 192.0.2.10:4010   yes    192.0.2.10:4010
+offered        192.0.2.10:4010   192.0.2.10:4010   no     192.0.2.10:4010
+key-changed    -                 192.0.2.10:4010   no     192.0.2.10:4010
+key-changed    -                 192.0.2.10:4010   no     192.0.2.10:4010
+key-changed    -                 192.0.2.10:4010   yes    192.0.2.10:4010
+nothing        -                 192.0.2.10:4010   no     192.0.2.10:4010
+opened         -                 192.0.2.10:4010   no     -

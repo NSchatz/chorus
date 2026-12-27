@@ -743,7 +743,7 @@ static long fake_receive(void *context, uint8_t *out, size_t capacity, uint32_t 
 
 static chorus_discovery_link_t fake_link(fake_link_t *fake)
 {
-    chorus_discovery_link_t link = {fake, fake_send, fake_receive};
+    chorus_discovery_link_t link = {fake, fake_send, fake_receive, 0};
     return link;
 }
 
@@ -771,7 +771,7 @@ static void the_browse_over_a_link(void)
     memset(&fake, 0, sizeof(fake));
     say(&fake, advert, advert_len);
     chorus_browse_status_t status =
-        chorus_discovery_browse(&link, AUDIO, 1000, scratch, sizeof(scratch), &found);
+        chorus_discovery_browse(&link, AUDIO, 1000, NULL, scratch, sizeof(scratch), &found);
     chorus_check(status == CHORUS_BROWSE_FOUND &&
                      chorus_discovery_socket_address(&found, address, sizeof(address)) == 1 &&
                      strcmp(address, "192.0.2.40:4010") == 0,
@@ -791,7 +791,7 @@ static void the_browse_over_a_link(void)
         want_len);
 
     memset(&fake, 0, sizeof(fake));
-    status = chorus_discovery_browse(&link, AUDIO, 1000, scratch, sizeof(scratch), &found);
+    status = chorus_discovery_browse(&link, AUDIO, 1000, NULL, scratch, sizeof(scratch), &found);
     chorus_check(status == CHORUS_BROWSE_NOTHING && fake.waited_ms == 1000,
                  "a silent link is `nothing found` after the whole window: %" PRIu64 " ms of waits",
                  fake.waited_ms);
@@ -800,7 +800,7 @@ static void the_browse_over_a_link(void)
 
     memset(&fake, 0, sizeof(fake));
     fake.sends_before_failing = 1;
-    status = chorus_discovery_browse(&link, AUDIO, 1000, scratch, sizeof(scratch), &found);
+    status = chorus_discovery_browse(&link, AUDIO, 1000, NULL, scratch, sizeof(scratch), &found);
     chorus_check(status == CHORUS_BROWSE_NOTHING && fake.waited_ms == 1000,
                  "a second query that could not be sent does not fail the browse the first began");
 
@@ -809,7 +809,7 @@ static void the_browse_over_a_link(void)
         say(&fake, NULL, 0);
     }
     say(&fake, advert, advert_len);
-    status = chorus_discovery_browse(&link, AUDIO, 1000, scratch, sizeof(scratch), &found);
+    status = chorus_discovery_browse(&link, AUDIO, 1000, NULL, scratch, sizeof(scratch), &found);
     chorus_check(status == CHORUS_BROWSE_FOUND && fake.waited_ms == 450,
                  "an answer that comes late in the window is taken when it comes (after %" PRIu64
                  " ms)",
@@ -817,12 +817,12 @@ static void the_browse_over_a_link(void)
 
     memset(&fake, 0, sizeof(fake));
     fake.send_fails = 1;
-    status = chorus_discovery_browse(&link, AUDIO, 1000, scratch, sizeof(scratch), &found);
+    status = chorus_discovery_browse(&link, AUDIO, 1000, NULL, scratch, sizeof(scratch), &found);
     chorus_check(status == CHORUS_BROWSE_LINK_FAILED && fake.receives == 0,
                  "a query that could not be sent is `could not run`, not `nothing found`");
     memset(&fake, 0, sizeof(fake));
     say(&fake, NULL, -1);
-    status = chorus_discovery_browse(&link, AUDIO, 1000, scratch, sizeof(scratch), &found);
+    status = chorus_discovery_browse(&link, AUDIO, 1000, NULL, scratch, sizeof(scratch), &found);
     chorus_check(status == CHORUS_BROWSE_LINK_FAILED, "and so is a socket that failed");
 
     /* Port 5353 is a shared channel: other responders' traffic, queries and
@@ -844,7 +844,7 @@ static void the_browse_over_a_link(void)
     say(&fake, partial.bytes, (long)partial.length);
     say(&fake, spare, spare_len);
     say(&fake, advert, advert_len);
-    status = chorus_discovery_browse(&link, AUDIO, 1000, scratch, sizeof(scratch), &found);
+    status = chorus_discovery_browse(&link, AUDIO, 1000, NULL, scratch, sizeof(scratch), &found);
     chorus_check(status == CHORUS_BROWSE_FOUND && strcmp(found.label, "spare") == 0 &&
                      chorus_discovery_socket_address(&found, address, sizeof(address)) == 1 &&
                      strcmp(address, "192.0.2.41:4110") == 0 && fake.receives == 5,
@@ -857,16 +857,103 @@ static void the_browse_over_a_link(void)
         say(&fake, printer.bytes, (long)printer.length);
     }
     say(&fake, advert, advert_len);
-    status = chorus_discovery_browse(&link, AUDIO, 1000, scratch, sizeof(scratch), &found);
+    status = chorus_discovery_browse(&link, AUDIO, 1000, NULL, scratch, sizeof(scratch), &found);
     chorus_check(status == CHORUS_BROWSE_NOTHING && fake.receives == CHORUS_DISCOVERY_MAX_PACKETS,
                  "a link that never falls silent does not hold the browse open: it ends after %u "
                  "datagrams",
                  (unsigned)CHORUS_DISCOVERY_MAX_PACKETS);
 }
 
+/* An advertisement of `label` whose host has the one address given. */
+static void advertise_at(builder_t *b, const char *label, const uint8_t address[4])
+{
+    char instance[96];
+    snprintf(instance, sizeof(instance), "%.20s.%s", label, AUDIO);
+    start(b);
+    put_ptr(b, AUDIO, instance);
+    put_srv(b, instance, 4010, "host.local.");
+    put_raw(b, "host.local.", 1, address, 4);
+}
+
+static void what_the_browse_passes_over(void)
+{
+    chorus_section("a browse takes no address that means the endpoint itself, and a server that "
+                   "was refused does not hide another");
+    static fake_link_t fake;
+    static chorus_discovery_service_t found;
+    chorus_discovery_link_t link = fake_link(&fake);
+    char address[CHORUS_DISCOVERY_ADDRESS_MAX];
+
+    /* What a server that listens on every address and names none of them has
+     * said, and two addresses no server is at. The whole rule is
+     * fixtures/dial/addresses.table (firmware/tests/test_dial.c). */
+    static const struct {
+        const char *label;
+        uint8_t address[4];
+    } own[] = {{"loopback", {127, 0, 0, 1}},
+               {"unspecified", {0, 0, 0, 0}},
+               {"multicast", {224, 0, 0, 251}}};
+    static builder_t packets[3];
+    for (size_t i = 0; i < 3; i++) {
+        advertise_at(&packets[i], own[i].label, own[i].address);
+        memset(&fake, 0, sizeof(fake));
+        say(&fake, packets[i].bytes, (long)packets[i].length);
+        chorus_browse_status_t alone =
+            chorus_discovery_browse(&link, AUDIO, 1000, NULL, scratch, sizeof(scratch), &found);
+        memset(&fake, 0, sizeof(fake));
+        say(&fake, packets[i].bytes, (long)packets[i].length);
+        say(&fake, advert, advert_len);
+        chorus_browse_status_t beside =
+            chorus_discovery_browse(&link, AUDIO, 1000, NULL, scratch, sizeof(scratch), &found);
+        chorus_check(alone == CHORUS_BROWSE_NOTHING && beside == CHORUS_BROWSE_FOUND &&
+                         chorus_discovery_socket_address(&found, address, sizeof(address)) == 1 &&
+                         strcmp(address, "192.0.2.40:4010") == 0,
+                     "a %s address is not one to dial: alone it is nothing found, and the server "
+                     "that answers after it is taken",
+                     own[i].label);
+    }
+    link.same_machine = 1;
+    memset(&fake, 0, sizeof(fake));
+    say(&fake, packets[1].bytes, (long)packets[1].length);
+    say(&fake, packets[0].bytes, (long)packets[0].length);
+    chorus_browse_status_t status =
+        chorus_discovery_browse(&link, AUDIO, 1000, NULL, scratch, sizeof(scratch), &found);
+    chorus_check(status == CHORUS_BROWSE_FOUND &&
+                     chorus_discovery_socket_address(&found, address, sizeof(address)) == 1 &&
+                     strcmp(address, "127.0.0.1:4010") == 0,
+                 "where the server shares this machine loopback is followed, and 0.0.0.0 still is "
+                 "not");
+    link.same_machine = 0;
+
+    memset(&fake, 0, sizeof(fake));
+    say(&fake, advert, advert_len);
+    say(&fake, advert, advert_len);
+    say(&fake, spare, spare_len);
+    status = chorus_discovery_browse(&link, AUDIO, 1000, "192.0.2.40:4010", scratch,
+                                     sizeof(scratch), &found);
+    chorus_check(status == CHORUS_BROWSE_FOUND &&
+                     chorus_discovery_socket_address(&found, address, sizeof(address)) == 1 &&
+                     strcmp(address, "192.0.2.41:4110") == 0,
+                 "asked to pass 192.0.2.40:4010 over, a browse takes the server that answers after "
+                 "it: %s",
+                 address);
+    memset(&fake, 0, sizeof(fake));
+    say(&fake, advert, advert_len);
+    status = chorus_discovery_browse(&link, AUDIO, 1000, "192.0.2.40:4010", scratch,
+                                     sizeof(scratch), &found);
+    chorus_check(status == CHORUS_BROWSE_AVOIDED && fake.waited_ms == 1000,
+                 "and when nobody else answers in the whole window it says that");
+    memset(&fake, 0, sizeof(fake));
+    say(&fake, advert, advert_len);
+    status = chorus_discovery_browse(&link, AUDIO, 1000, "192.0.2.40:4011", scratch,
+                                     sizeof(scratch), &found);
+    chorus_check(status == CHORUS_BROWSE_FOUND && fake.receives == 1,
+                 "another port on the same machine is another server");
+}
+
 static void where_the_server_is_in_order(void)
 {
-    chorus_section("where to connect: discovery, then the last good server, then the static "
+    chorus_section("where to connect: the last good server, then discovery, then the static "
                    "address");
     static fake_link_t fake;
     static fake_store_t medium;
@@ -889,24 +976,25 @@ static void where_the_server_is_in_order(void)
     say(&fake, advert, advert_len);
     int status = chorus_discovery_locate(&request, scratch, sizeof(scratch), &located);
     chorus_located_line(&located, line, sizeof(line));
+    chorus_check(status == 0 && located.how == CHORUS_LOCATED_LAST_GOOD &&
+                     strcmp(located.address, "192.0.2.77:4010") == 0 && fake.sends == 0 &&
+                     strcmp(line, "server-located how=last-good address=192.0.2.77:4010 "
+                                  "because=discovery was not attempted") == 0,
+                 "the last server a session opened at comes first, and nobody else on the link is "
+                 "even asked: %s",
+                 line);
+
+    fake_store_init(&medium);
+    status = chorus_discovery_locate(&request, scratch, sizeof(scratch), &located);
+    chorus_located_line(&located, line, sizeof(line));
     chorus_check(status == 0 && located.how == CHORUS_LOCATED_MDNS &&
                      strcmp(located.address, "192.0.2.40:4010") == 0 &&
                      strcmp(line, "server-located how=mdns address=192.0.2.40:4010 "
                                   "instance=chorus._chorus-audio._tcp.local.") == 0,
-                 "a server that answers wins over everything kept or configured: %s", line);
-
-    memset(&fake, 0, sizeof(fake));
-    status = chorus_discovery_locate(&request, scratch, sizeof(scratch), &located);
-    chorus_located_line(&located, line, sizeof(line));
-    chorus_check(status == 0 && located.how == CHORUS_LOCATED_LAST_GOOD &&
-                     strcmp(located.address, "192.0.2.77:4010") == 0 &&
-                     strstr(line, "how=last-good address=192.0.2.77:4010 because=discovery "
-                                  "returned nothing in 300 ms") != NULL,
-                 "a silent link falls back to the last server a session shook hands with, and "
-                 "says why: %s",
+                 "an endpoint that has met no server takes the one that answers, before a "
+                 "configured address: %s",
                  line);
 
-    fake_store_init(&medium);
     memset(&fake, 0, sizeof(fake));
     status = chorus_discovery_locate(&request, scratch, sizeof(scratch), &located);
     chorus_located_line(&located, line, sizeof(line));
@@ -934,7 +1022,7 @@ static void where_the_server_is_in_order(void)
                      located.address[0] == '\0' && strstr(line, "how=nowhere") != NULL &&
                      strstr(line, "discovery returned nothing in 300 ms") != NULL &&
                      strstr(line, "no last server is kept") != NULL &&
-                     strstr(line, "the configured address is loopback") != NULL,
+                     strstr(line, "the configured address names this endpoint itself") != NULL,
                  "a loopback static address is not a fallback on a board; with nothing else it "
                  "has nowhere to connect and names all three: %s",
                  line);
@@ -959,22 +1047,28 @@ static void where_the_server_is_in_order(void)
     chorus_relocator_t relocator = {&link, AUDIO, 300, scratch, sizeof(scratch)};
     char moved[CHORUS_DISCOVERY_ADDRESS_MAX] = "";
     memset(&fake, 0, sizeof(fake));
-    int silent = chorus_discovery_relocate(&relocator, moved, sizeof(moved));
+    int silent = chorus_discovery_relocate(&relocator, NULL, moved, sizeof(moved));
     memset(&fake, 0, sizeof(fake));
     say(&fake, spare, spare_len);
-    int answered = chorus_discovery_relocate(&relocator, moved, sizeof(moved));
+    int answered = chorus_discovery_relocate(&relocator, NULL, moved, sizeof(moved));
     chorus_check(silent == 0 && answered == 1 && strcmp(moved, "192.0.2.41:4110") == 0,
                  "asked where the server went, discovery answers with one it found (%s) and with "
                  "nothing on a silent link, never with a fallback",
                  moved);
 
-    chorus_check(chorus_discovery_is_loopback("127.0.0.1:4010") &&
-                     chorus_discovery_is_loopback("127.8.9.10:1") &&
-                     chorus_discovery_is_loopback("LocalHost:4010") &&
-                     !chorus_discovery_is_loopback("192.0.2.40:4010") &&
-                     !chorus_discovery_is_loopback("1270.example:1") &&
-                     !chorus_discovery_is_loopback("chorus.local:4010"),
-                 "loopback is 127.0.0.0/8 and `localhost`, and nothing else");
+    char again[CHORUS_DISCOVERY_ADDRESS_MAX] = "";
+    memset(&fake, 0, sizeof(fake));
+    say(&fake, spare, spare_len);
+    say(&fake, advert, advert_len);
+    int another = chorus_discovery_relocate(&relocator, "192.0.2.41:4110", moved, sizeof(moved));
+    memset(&fake, 0, sizeof(fake));
+    say(&fake, spare, spare_len);
+    int only_that = chorus_discovery_relocate(&relocator, "192.0.2.41:4110", again, sizeof(again));
+    chorus_check(another == 1 && strcmp(moved, "192.0.2.40:4010") == 0 && only_that == 1 &&
+                     strcmp(again, "192.0.2.41:4110") == 0,
+                 "a server that was refused is named only when nobody else answers (%s, then %s): "
+                 "it may have its key back",
+                 moved, again);
 }
 
 int main(void)
@@ -991,6 +1085,7 @@ int main(void)
     what_a_resolver_leaves_out_and_keeps();
     hostile_names_and_records_are_refused();
     the_browse_over_a_link();
+    what_the_browse_passes_over();
     where_the_server_is_in_order();
     return chorus_test_report("test_discovery");
 }

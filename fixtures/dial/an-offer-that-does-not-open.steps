@@ -1,0 +1,17 @@
+# Discovery named an address and no session opened there: nothing answered, or
+# the server turned the speaker away. One attempt is all it gets before the
+# speaker is back at the address it knows; the count of three starts again
+# there, and an address that only failed is not avoided.
+#
+# event        argument          dials             looks  avoids
+begin          192.0.2.10:4010   192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   yes    -
+offered        192.0.2.20:4010   192.0.2.20:4010   no     -
+missed         -                 192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   yes    -
+offered        192.0.2.20:4010   192.0.2.20:4010   no     -
+opened         -                 192.0.2.20:4010   no     -

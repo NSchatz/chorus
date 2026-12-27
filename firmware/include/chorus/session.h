@@ -10,7 +10,8 @@
  * It never gives up and it never spins: the backoff starts short because most
  * outages are a server restart, and it is capped so that a link down for an
  * hour is not a busy loop. There is no retry budget to exhaust, which is the
- * property the outage-of-minutes run exists to grade.
+ * property the outage-of-minutes run exists to grade. Which address each
+ * attempt goes to is chorus/dial.h's.
  *
  * Every connection is a chorus protocol v2 session (docs/protocol.md, "The
  * session, in order"): the endpoint opens the Noise XX handshake as the
@@ -19,8 +20,9 @@
  * changed), and from then on everything on the connection is a
  * secure_record: its hello and capabilities, the time-sync exchange, and the
  * server's stream_format, output_delay and audio. A server whose key changed
- * is not an outage: the endpoint sends session_refused key_changed and the
- * run ends, because only the owner changes a pin. */
+ * is refused every time (session_refused key_changed; only the owner changes
+ * a pin), and the endpoint goes on looking for the one it knows
+ * (docs/decisions/0000-a-speaker-keeps-looking-for-its-server.md). */
 
 #ifndef CHORUS_SESSION_H
 #define CHORUS_SESSION_H
@@ -171,8 +173,8 @@ typedef struct {
      * pinned servers and, when `endpoint_id` is empty, the id itself are the
      * store's (`key_path` and `server_pins_path` are then not read), a key or
      * pin the store did not keep is refused rather than used, and the address
-     * of each server a handshake completes with is kept for discovery's
-     * fallback. NULL is the run as it was: the file paths below. */
+     * a session opened at is kept, to be dialled first at the next boot. NULL
+     * is the run as it was: the file paths below. */
     const chorus_store_t *store;
 
     /* Who this endpoint is: its id (1 to 255 bytes; empty uses the store's
@@ -187,6 +189,8 @@ typedef struct {
     const char *server_pins_path;
     /* How long the server has to answer handshake_init. Zero uses 2000 ms. */
     uint32_t handshake_timeout_ms;
+    /* How long an address has to accept a connection. Zero uses 4000 ms. */
+    uint32_t connect_timeout_ms;
     /* The random source for keys. NULL uses chorus_noise_system_random; a
      * test hands in fixed keys. */
     chorus_noise_random_fn random;
@@ -212,15 +216,25 @@ typedef struct {
     void (*on_telemetry)(void *ctx, const chorus_telemetry_t *telemetry);
     void *telemetry_ctx;
 
-    /* Discovery's seam (goal 14, chorus/discovery.h), optional. Asked after
-     * every third connection attempt in a row that reached no server: it
-     * returns 1 and writes a `host:port` into `address` when it FOUND the
-     * server somewhere, 0 otherwise. A different address applies from the
-     * next attempt and is published as `server-relocated`; the same one, or
-     * one that does not split, changes nothing. Runs on the session's own
-     * task and may take as long as a browse does: nothing is connected while
-     * it is asked. NULL never asks. */
-    int (*relocate)(void *ctx, char *address, size_t address_len);
+    /* Handed what a person has to read, as it happens: which server was pinned
+     * or refused and why, and which address is dialled now. The board prints it
+     * on its console, which has no event log to read. `detail` is printable
+     * ASCII; one that stays true is handed over again only every ten minutes.
+     * Runs on the session's own task. NULL says nothing. */
+    void (*say)(void *ctx, const char *event, const char *detail);
+    void *say_ctx;
+
+    /* Discovery's seam (goal 14, chorus/discovery.h), optional. Asked when
+     * chorus/dial.h says to look, after every third attempt in a row that
+     * opened no session: it returns 1 and writes a `host:port` into `address`
+     * when it FOUND a server somewhere, 0 otherwise. `avoid` (or NULL) is the
+     * address of the server this endpoint refused last: anybody else's answer
+     * comes first. A different address applies from the next attempt and is
+     * published as `server-relocated`; the same one, or one that does not
+     * split, changes nothing. Runs on the session's own task and may take as
+     * long as a browse does: nothing is connected while it is asked. NULL never
+     * asks. */
+    int (*relocate)(void *ctx, const char *avoid, char *address, size_t address_len);
     void *relocate_ctx;
 
     /* Handed every `sound` (0x39) the server sends, after the decoder has
@@ -267,8 +281,8 @@ typedef struct {
     void *mic_capture_ctx;
 } chorus_session_config_t;
 
-/* Why a run ended. Never "the server went away": that is not an end, it is a
- * reconnect. */
+/* Why a run ended. Never "the server went away", nor "it was refused", by
+ * either side: those are not an end, they are another attempt. */
 typedef enum {
     CHORUS_SESSION_RAN_ITS_TIME = 0,
     CHORUS_SESSION_ADDRESS_UNUSABLE,
@@ -276,10 +290,6 @@ typedef enum {
     CHORUS_SESSION_LOG_UNWRITABLE,
     /* The endpoint's key or its pin store could not be read or made. */
     CHORUS_SESSION_IDENTITY_UNUSABLE,
-    /* A server presented a key other than the one pinned to its id. Refused
-     * with session_refused key_changed, and the run ends: only the owner
-     * changes a pin. */
-    CHORUS_SESSION_SERVER_KEY_CHANGED,
     /* The update unit rebooted (a new image selected, or one on trial that
      * did not confirm). Only a host build sees this end: on the board the
      * reboot does not return. Not a failure. */

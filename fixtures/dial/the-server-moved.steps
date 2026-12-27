@@ -1,0 +1,15 @@
+# The server got another address. The old one answers nothing; discovery names
+# the new one, a session opens there, and from then on that is home.
+#
+# event        argument          dials             looks  avoids
+begin          192.0.2.10:4010   192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   yes    -
+offered        198.51.100.7:4010 198.51.100.7:4010 no     -
+opened         -                 198.51.100.7:4010 no     -
+missed         -                 198.51.100.7:4010 no     -
+missed         -                 198.51.100.7:4010 no     -
+missed         -                 198.51.100.7:4010 yes    -
+nothing        -                 198.51.100.7:4010 no     -
+missed         -                 198.51.100.7:4010 no     -

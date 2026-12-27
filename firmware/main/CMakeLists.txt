@@ -119,6 +119,7 @@ idf_component_register(
         "../src/store.c"
         "../src/provision.c"
         "../src/identity.c"
+        "../src/dial.c"
         "../src/discovery.c"
         "${CHORUS_THIRD_PARTY}/dr_flac/dr_flac.c"
         ${chorus_opus_srcs}

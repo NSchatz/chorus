@@ -1,6 +1,7 @@
 #include "chorus/session.h"
 
 #include "chorus/codec.h"
+#include "chorus/dial.h"
 #include "chorus/identity.h"
 #include "chorus/monotonic.h"
 #include "chorus/noise.h"
@@ -14,6 +15,7 @@
 #include <netinet/tcp.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -37,12 +39,17 @@
  * only 64 KiB buffer is the one the receive side needs. */
 #define CHORUS_SESSION_SEND_BUFFER 1280u
 
-/* After this many connection attempts in a row that reached nothing, the
- * `relocate` seam is asked whether the server has moved, and again after each
- * further run of the same length. ASSUMED: three attempts is past a server
- * that is only restarting (the first backoffs are short) and well inside the
- * time a person waits before walking to the speaker. */
-#define CHORUS_SESSION_RELOCATE_AFTER_FAILURES 3u
+/* How long one address has to accept a connection. Where nothing is, nothing
+ * answers, and a connect left to the stack waits about 19 s at lwIP's defaults
+ * and over two minutes on Linux before the next address gets its turn. ASSUMED:
+ * four seconds leaves room for a lost SYN and its repeat. */
+#define CHORUS_SESSION_CONNECT_MS 4000u
+
+/* A sentence that stays true is said on the console again only after this
+ * long: a speaker that is refused goes on trying every few seconds, and the
+ * person typing there should not have to type through it. */
+#define CHORUS_SESSION_SAY_AGAIN_NS (600ull * 1000000000ull)
+#define CHORUS_SESSION_SAID 8u
 
 /* What this endpoint says it is and what it can play. PCM only: the FLAC and
  * Opus decoders are a sibling track's, and advertising a codec with no
@@ -71,8 +78,6 @@ const char *chorus_session_end_name(chorus_session_end_t end)
         return "log-unwritable";
     case CHORUS_SESSION_IDENTITY_UNUSABLE:
         return "identity-unusable";
-    case CHORUS_SESSION_SERVER_KEY_CHANGED:
-        return "server-key-changed";
     case CHORUS_SESSION_REBOOTING:
         return "rebooting";
     }
@@ -80,8 +85,18 @@ const char *chorus_session_end_name(chorus_session_end_t end)
 }
 
 typedef struct {
+    uint32_t what;
+    uint64_t at_ns;
+} said_t;
+
+typedef struct {
     FILE *log;
     chorus_telemetry_t telemetry;
+    /* Where the next attempt goes (chorus/dial.h). */
+    chorus_dial_t dial;
+    /* What the console was told lately, as a number each. */
+    said_t said[CHORUS_SESSION_SAID];
+    uint32_t said_next;
     const chorus_session_config_t *config;
     chorus_session_result_t *out;
     const char *endpoint_id;
@@ -150,6 +165,56 @@ static void publish_detail(session_state_t *state, const char *event, const char
         fprintf(state->log, "%s event=%s detail=\"%s\"\n", line, event, detail);
         fflush(state->log);
     }
+}
+
+/* `text` as a console can show it. Part of it may be a peer's own words, so
+ * nothing but printable ASCII gets through, and no quote to end the field. */
+static void printable(const char *text, char *out, size_t out_len)
+{
+    size_t i = 0;
+    for (; text[i] != '\0' && i + 1 < out_len; i++) {
+        out[i] = (text[i] >= ' ' && text[i] <= '~' && text[i] != '"') ? text[i] : '?';
+    }
+    out[i] = '\0';
+}
+
+/* publish_detail, for what a person at the endpoint's console has to read:
+ * which server this is, which one was refused and why. */
+static void tell(session_state_t *state, const char *event, const char *detail)
+{
+    publish_detail(state, event, detail);
+    if (state->config->say == NULL) {
+        return;
+    }
+    char shown[CHORUS_TELEMETRY_REFUSAL_MAX];
+    printable(detail, shown, sizeof(shown));
+    uint32_t what = 2166136261u;
+    for (const char *c = event; *c != '\0'; c++) {
+        what = (what ^ (uint8_t)*c) * 16777619u;
+    }
+    for (const char *c = shown; *c != '\0'; c++) {
+        what = (what ^ (uint8_t)*c) * 16777619u;
+    }
+    uint64_t now_ns = chorus_monotonic_now_ns();
+    for (uint32_t i = 0; i < CHORUS_SESSION_SAID; i++) {
+        if (state->said[i].what == what && state->said[i].at_ns != 0 &&
+            now_ns - state->said[i].at_ns < CHORUS_SESSION_SAY_AGAIN_NS) {
+            return;
+        }
+    }
+    state->said[state->said_next].what = what;
+    state->said[state->said_next].at_ns = now_ns;
+    state->said_next = (state->said_next + 1u) % CHORUS_SESSION_SAID;
+    state->config->say(state->config->say_ctx, event, shown);
+}
+
+/* tell, for a reason no session is open: `status` repeats it until one is. */
+static void tell_refusal(session_state_t *state, const char *event, const char *detail)
+{
+    char shown[CHORUS_TELEMETRY_REFUSAL_MAX - 32];
+    printable(detail, shown, sizeof(shown));
+    snprintf(state->telemetry.refusal, sizeof(state->telemetry.refusal), "%.30s: %s", event, shown);
+    tell(state, event, detail);
 }
 
 /* --- identity: the endpoint's key and its server pins ---------------------- */
@@ -419,7 +484,34 @@ static int split_address(const char *address, char *host, size_t host_len, char 
     return 0;
 }
 
-static int connect_once(const char *host, const char *port)
+/* connect(), for at most `limit_ms`. 0 when connected, and `fd` blocks again. */
+static int connect_within(int fd, const struct sockaddr *to, socklen_t to_len, uint32_t limit_ms)
+{
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+        return -1;
+    }
+    if (connect(fd, to, to_len) != 0) {
+        if (errno != EINPROGRESS) {
+            return -1;
+        }
+        fd_set answered;
+        FD_ZERO(&answered);
+        FD_SET(fd, &answered);
+        struct timeval limit;
+        limit.tv_sec = (long)(limit_ms / 1000u);
+        limit.tv_usec = (long)(limit_ms % 1000u) * 1000;
+        int error = 0;
+        socklen_t error_len = sizeof(error);
+        if (select(fd + 1, NULL, &answered, NULL, &limit) != 1 ||
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_len) != 0 || error != 0) {
+            return -1;
+        }
+    }
+    return (fcntl(fd, F_SETFL, flags) == 0) ? 0 : -1;
+}
+
+static int connect_once(const char *host, const char *port, uint32_t limit_ms)
 {
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
@@ -436,7 +528,7 @@ static int connect_once(const char *host, const char *port)
         if (fd < 0) {
             continue;
         }
-        if (connect(fd, entry->ai_addr, entry->ai_addrlen) == 0) {
+        if (connect_within(fd, entry->ai_addr, entry->ai_addrlen, limit_ms) == 0) {
             break;
         }
         close(fd);
@@ -522,7 +614,8 @@ typedef enum {
     /* The server refused this session, or spoke out of turn: logged by name,
      * and a reconnect. */
     HANDSHAKE_REFUSED,
-    /* The server's key is not its pin: the run ends. */
+    /* The server's key is not its pin: refused here, the pin untouched, and
+     * the next attempt goes to the server this endpoint knows. */
     HANDSHAKE_KEY_CHANGED
 } handshake_result_t;
 
@@ -583,7 +676,7 @@ static void surface_refusal(session_state_t *state, const chorus_v2_session_refu
     snprintf(detail, sizeof(detail), "the server refused the session (%s): %.*s",
              (reason == NULL) ? "?" : reason, (int)r->detail.len, (const char *)r->detail.data);
     state->out->refusals_received++;
-    publish_detail(state, "refused-by-server", detail);
+    tell_refusal(state, "refused-by-server", detail);
 }
 
 static handshake_result_t handshake(session_state_t *state, int fd, receive_t *rx,
@@ -599,7 +692,7 @@ static handshake_result_t handshake(session_state_t *state, int fd, receive_t *r
     if (random_bytes(config, ephemeral_secret, sizeof(ephemeral_secret)) != 0 ||
         chorus_noise_keypair_from_secret(ephemeral_secret, &ephemeral) != CHORUS_NOISE_OK) {
         memset(ephemeral_secret, 0, sizeof(ephemeral_secret));
-        publish_detail(state, "handshake-failed", "no ephemeral key from the random source");
+        tell_refusal(state, "handshake-failed", "no ephemeral key from the random source");
         return HANDSHAKE_REFUSED;
     }
     memset(ephemeral_secret, 0, sizeof(ephemeral_secret));
@@ -616,7 +709,7 @@ static handshake_result_t handshake(session_state_t *state, int fd, receive_t *r
     if (chorus_noise_write_message(&hs, NULL, 0, noise, sizeof(noise), &noise_len) !=
         CHORUS_NOISE_OK) {
         chorus_noise_handshake_clear(&hs);
-        publish_detail(state, "handshake-failed", "message 1 could not be written");
+        tell_refusal(state, "handshake-failed", "message 1 could not be written");
         return HANDSHAKE_REFUSED;
     }
     m.type = CHORUS_V2_HANDSHAKE_INIT;
@@ -634,9 +727,9 @@ static handshake_result_t handshake(session_state_t *state, int fd, receive_t *r
     if (len <= 0) {
         chorus_noise_handshake_clear(&hs);
         if (len == 0) {
-            publish_detail(state, "no-v2-answer",
-                           "the server did not answer the v2 handshake; it may speak chorus "
-                           "protocol v1");
+            tell_refusal(state, "no-v2-answer",
+                         "the server did not answer the v2 handshake; it may speak chorus "
+                         "protocol v1");
         }
         return HANDSHAKE_OUTAGE;
     }
@@ -653,7 +746,7 @@ static handshake_result_t handshake(session_state_t *state, int fd, receive_t *r
         snprintf(detail, sizeof(detail), "expected handshake_response, got message type 0x%02x",
                  frame.message_type);
         refuse(fd, CHORUS_V2_REFUSED_HANDSHAKE_FAILED, detail);
-        publish_detail(state, "handshake-failed", detail);
+        tell_refusal(state, "handshake-failed", detail);
         chorus_noise_handshake_clear(&hs);
         return HANDSHAKE_REFUSED;
     }
@@ -669,7 +762,7 @@ static handshake_result_t handshake(session_state_t *state, int fd, receive_t *r
         snprintf(detail, sizeof(detail), "message 2 is not a server id sealed to this key (%s)",
                  chorus_noise_status_name(status));
         refuse(fd, CHORUS_V2_REFUSED_HANDSHAKE_FAILED, detail);
-        publish_detail(state, "handshake-failed", detail);
+        tell_refusal(state, "handshake-failed", detail);
         chorus_noise_handshake_clear(&hs);
         return HANDSHAKE_REFUSED;
     }
@@ -693,8 +786,9 @@ static handshake_result_t handshake(session_state_t *state, int fd, receive_t *r
                      "%s presented key %s but key %s has been pinned since its adoption; refused",
                      server_id, offered_fp, pinned_fp);
             refuse(fd, CHORUS_V2_REFUSED_KEY_CHANGED, detail);
-            publish_detail(state, "server-key-changed", detail);
-            snprintf(state->out->detail, sizeof(state->out->detail), "%s", detail);
+            char where[sizeof(detail) + CHORUS_DIAL_ADDRESS_MAX + 8];
+            snprintf(where, sizeof(where), "at %s: %s", state->dial.at, detail);
+            tell_refusal(state, "server-key-changed", where);
         } else {
             snprintf(detail, sizeof(detail),
                      "the pin of %s (key %s) could not be written to %s; refused", server_id,
@@ -703,7 +797,7 @@ static handshake_result_t handshake(session_state_t *state, int fd, receive_t *r
                      : (config->server_pins_path != NULL) ? config->server_pins_path
                                                           : "the pins of this run");
             refuse(fd, CHORUS_V2_REFUSED_HANDSHAKE_FAILED, detail);
-            publish_detail(state, "pin-not-persisted", detail);
+            tell_refusal(state, "pin-not-persisted", detail);
         }
         chorus_noise_handshake_clear(&hs);
         return (verdict == CHORUS_PIN_CHANGED) ? HANDSHAKE_KEY_CHANGED : HANDSHAKE_REFUSED;
@@ -712,7 +806,7 @@ static handshake_result_t handshake(session_state_t *state, int fd, receive_t *r
         char detail[CHORUS_SESSION_ID_MAX + 64];
         snprintf(detail, sizeof(detail), "server pinned id=%s key=%s", server_id, offered_fp);
         state->out->servers_pinned++;
-        publish_detail(state, "server-pinned", detail);
+        tell(state, "server-pinned", detail);
     }
 
     /* -> s, se with this endpoint's id. */
@@ -726,7 +820,7 @@ static handshake_result_t handshake(session_state_t *state, int fd, receive_t *r
     }
     if (status != CHORUS_NOISE_OK) {
         chorus_noise_handshake_clear(&hs);
-        publish_detail(state, "handshake-failed", chorus_noise_status_name(status));
+        tell_refusal(state, "handshake-failed", chorus_noise_status_name(status));
         return HANDSHAKE_REFUSED;
     }
     memset(&m, 0, sizeof(m));
@@ -1511,6 +1605,60 @@ int chorus_session_last_sound(const chorus_session_result_t *result, chorus_v2_s
     return 1;
 }
 
+/* One more attempt that opened no session, for whatever reason: decide where
+ * the next one goes (chorus/dial.h), asking discovery when that says to.
+ * Returns 1 when discovery named another address, which is dialled at once:
+ * looking for it was the pause. */
+static int missed(session_state_t *state, int key_changed)
+{
+    const chorus_session_config_t *config = state->config;
+    chorus_dial_t *dial = &state->dial;
+    char before[CHORUS_DIAL_ADDRESS_MAX];
+    memcpy(before, dial->at, sizeof(before));
+    int look = chorus_dial_missed(dial, key_changed);
+    if (look && config->relocate != NULL) {
+        char offered[CHORUS_SESSION_ADDRESS_MAX];
+        char host[CHORUS_SESSION_ADDRESS_MAX];
+        char port[16];
+        const char *avoid = (dial->avoid[0] == '\0') ? NULL : dial->avoid;
+        if (config->relocate(config->relocate_ctx, avoid, offered, sizeof(offered)) == 1 &&
+            split_address(offered, host, sizeof(host), port, sizeof(port)) == 0) {
+            chorus_dial_offered(dial, offered);
+        }
+    }
+    if (strcmp(before, dial->at) == 0) {
+        return 0;
+    }
+    char detail[CHORUS_DIAL_ADDRESS_MAX + 16];
+    snprintf(detail, sizeof(detail), "server=%s", dial->at);
+    tell(state, "server-relocated", detail);
+    return look;
+}
+
+/* A session opened: the server sent its first record, which it does only for
+ * an endpoint it has accepted. Its address is home from now on, in this run
+ * and after the next boot. Written only when it differs from the one held; a
+ * store that refuses is said, and is no reason to drop a session that is up. */
+static void opened(session_state_t *state)
+{
+    chorus_dial_opened(&state->dial);
+    state->telemetry.refusal[0] = '\0';
+    if (state->config->store != NULL &&
+        chorus_identity_server_save(state->config->store, state->dial.at) != 0) {
+        tell(state, "server-address-not-kept", state->dial.at);
+    }
+}
+
+/* The pause after every attempt and every session that ended. Doubling,
+ * capped: never zero, never unbounded, and there is no attempt counter that
+ * can run out. */
+static void pause_and_double(const chorus_session_config_t *config, uint32_t *backoff_ms)
+{
+    chorus_monotonic_sleep_ms(*backoff_ms);
+    *backoff_ms =
+        (*backoff_ms * 2 > config->max_backoff_ms) ? config->max_backoff_ms : *backoff_ms * 2;
+}
+
 int chorus_session_run(const chorus_session_config_t *config, chorus_session_result_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -1531,6 +1679,7 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
     chorus_telemetry_init(&state.telemetry);
     state.config = config;
     state.out = out;
+    chorus_dial_begin(&state.dial, config->server);
     /* The crypto library first: the id may be made from its random source. */
     if (chorus_noise_setup() != CHORUS_NOISE_OK) {
         out->end = CHORUS_SESSION_IDENTITY_UNUSABLE;
@@ -1574,10 +1723,7 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
     uint32_t backoff_ms = config->first_backoff_ms;
     uint64_t went_down_ns = 0;
     int have_been_up = 0;
-    int key_changed = 0;
     chorus_ota_t *ota = config->ota;
-    /* Connection attempts in a row that reached no server at all. */
-    uint32_t unreached = 0;
 
     {
         char detail[CHORUS_SESSION_ID_MAX + 96];
@@ -1600,13 +1746,9 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
         char next[CHORUS_SESSION_ADDRESS_MAX];
         if (config->server_update != NULL &&
             config->server_update(config->server_update_ctx, next, sizeof(next)) == 1) {
-            char next_host[CHORUS_SESSION_ADDRESS_MAX];
-            char next_port[16];
             char detail[CHORUS_SESSION_ADDRESS_MAX + 64];
-            if (split_address(next, next_host, sizeof(next_host), next_port, sizeof(next_port)) ==
-                0) {
-                memcpy(host, next_host, sizeof(host));
-                memcpy(port, next_port, sizeof(port));
+            if (split_address(next, host, sizeof(host), port, sizeof(port)) == 0) {
+                chorus_dial_begin(&state.dial, next);
                 backoff_ms = config->first_backoff_ms;
                 snprintf(detail, sizeof(detail), "server=%s", next);
                 publish_detail(&state, "server-changed", detail);
@@ -1617,7 +1759,14 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
         }
         state.telemetry.link = CHORUS_LINK_CONNECTING;
         state.telemetry.connect_attempts++;
-        int fd = connect_once(host, port);
+        /* Every address `dial` holds splits: the first was checked above, one
+         * from the console just now, one from discovery in missed(). */
+        int fd = -1;
+        if (split_address(state.dial.at, host, sizeof(host), port, sizeof(port)) == 0) {
+            fd = connect_once(host, port,
+                              (config->connect_timeout_ms == 0) ? CHORUS_SESSION_CONNECT_MS
+                                                                : config->connect_timeout_ms);
+        }
         if (fd < 0) {
             state.telemetry.link = CHORUS_LINK_DOWN;
             state.telemetry.audio = (state.telemetry.audio == CHORUS_AUDIO_STOPPED_ON_AMP_FAULT)
@@ -1625,37 +1774,14 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
                                         : CHORUS_AUDIO_IDLE;
             publish(&state, "connect-failed");
             /* The server may not be down but MOVED (a new address lease, a
-             * new host): after a run of attempts that reached nothing, ask
-             * whoever can look for it (discovery, chorus/discovery.h). An
-             * answer applies from the next attempt, exactly as an address set
-             * on the console does; no answer changes nothing. */
-            unreached++;
-            if (config->relocate != NULL &&
-                unreached % CHORUS_SESSION_RELOCATE_AFTER_FAILURES == 0 &&
-                config->relocate(config->relocate_ctx, next, sizeof(next)) == 1) {
-                char next_host[CHORUS_SESSION_ADDRESS_MAX];
-                char next_port[16];
-                if (split_address(next, next_host, sizeof(next_host), next_port,
-                                  sizeof(next_port)) == 0 &&
-                    (strcmp(next_host, host) != 0 || strcmp(next_port, port) != 0)) {
-                    char detail[CHORUS_SESSION_ADDRESS_MAX + 64];
-                    memcpy(host, next_host, sizeof(host));
-                    memcpy(port, next_port, sizeof(port));
-                    backoff_ms = config->first_backoff_ms;
-                    snprintf(detail, sizeof(detail), "server=%s", next);
-                    publish_detail(&state, "server-relocated", detail);
-                    continue;
-                }
+             * new host), which is what discovery is asked after a few of
+             * these. */
+            if (!missed(&state, 0)) {
+                pause_and_double(config, &backoff_ms);
             }
-            chorus_monotonic_sleep_ms(backoff_ms);
-            /* Doubling, capped. Never zero, never unbounded, and there is no
-             * attempt counter that can run out. */
-            backoff_ms =
-                (backoff_ms * 2 > config->max_backoff_ms) ? config->max_backoff_ms : backoff_ms * 2;
             continue;
         }
 
-        unreached = 0;
         rx.held = 0;
         static chorus_noise_transport_t transport;
         handshake_result_t shaken = handshake(&state, fd, &rx, &transport);
@@ -1663,20 +1789,15 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
             close(fd);
             state.telemetry.link = CHORUS_LINK_DOWN;
             publish(&state, "link-down");
-            if (shaken == HANDSHAKE_KEY_CHANGED) {
-                key_changed = 1;
-                break;
-            }
             if (have_been_up && went_down_ns == 0) {
                 went_down_ns = chorus_monotonic_now_ns();
             }
-            chorus_monotonic_sleep_ms(backoff_ms);
-            backoff_ms =
-                (backoff_ms * 2 > config->max_backoff_ms) ? config->max_backoff_ms : backoff_ms * 2;
+            if (!missed(&state, shaken == HANDSHAKE_KEY_CHANGED)) {
+                pause_and_double(config, &backoff_ms);
+            }
             continue;
         }
 
-        backoff_ms = config->first_backoff_ms;
         state.telemetry.link = CHORUS_LINK_UP;
         if (have_been_up) {
             state.telemetry.rejoins++;
@@ -1688,18 +1809,9 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
         have_been_up = 1;
         went_down_ns = 0;
         publish(&state, "link-up");
-        /* The server that just proved its pinned key is the one discovery
-         * falls back to next boot (chorus/identity.h). Written only when it
-         * differs from the one held; a store that refuses is said, and is no
-         * reason to drop a session that is up. */
-        if (config->store != NULL) {
-            char address[CHORUS_SESSION_ADDRESS_MAX + 16];
-            snprintf(address, sizeof(address), "%s:%s", host, port);
-            if (chorus_identity_server_save(config->store, address) != 0) {
-                publish_detail(&state, "server-address-not-kept", address);
-            }
-        }
-
+        /* The server has proved its pinned key and not yet said whether it
+         * takes this endpoint: that is its first record, or a refusal. */
+        int is_open = 0;
         const char *why = NULL;
         if (config->voice != NULL) {
             /* A new session: the uplink is off and the gate is not yet told. */
@@ -1768,9 +1880,14 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
             while (why == NULL && (len = whole_frame(&rx)) > 0) {
                 uint8_t type = rx.buf[0];
                 if (type == CHORUS_V2_SECURE_RECORD) {
-                    (void)take_record(&state, &stream, &transport.receive,
-                                      rx.buf + CHORUS_FRAME_HEADER_LEN,
-                                      len - CHORUS_FRAME_HEADER_LEN, &why);
+                    if (take_record(&state, &stream, &transport.receive,
+                                    rx.buf + CHORUS_FRAME_HEADER_LEN, len - CHORUS_FRAME_HEADER_LEN,
+                                    &why) == 0 &&
+                        !is_open) {
+                        is_open = 1;
+                        opened(&state);
+                        backoff_ms = config->first_backoff_ms;
+                    }
                 } else if (type == CHORUS_V2_SESSION_REFUSED) {
                     chorus_v2_frame_t frame = chorus_v2_decode_frame(rx.buf, len);
                     if (frame.outcome == CHORUS_FRAME_DECODED) {
@@ -1816,6 +1933,13 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
         if (why != NULL) {
             publish(&state, why);
         }
+        if (!is_open && why != NULL && strcmp(why, "peer-closed") == 0) {
+            /* What a server does whose stream this endpoint cannot play: only
+             * its own log has the reason (crates/server/src/session.rs). */
+            tell_refusal(&state, "not-greeted",
+                         "the server closed the session after this endpoint's capabilities "
+                         "without greeting it; its log says why");
+        }
         if (state.telemetry.chunks_received > chunks_at_connect) {
             out->connections_that_played++;
         }
@@ -1832,21 +1956,13 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
         if (ota != NULL && chorus_ota_rebooting(ota)) {
             break;
         }
-        chorus_monotonic_sleep_ms(backoff_ms);
-        backoff_ms =
-            (backoff_ms * 2 > config->max_backoff_ms) ? config->max_backoff_ms : backoff_ms * 2;
+        if (is_open || !missed(&state, 0)) {
+            pause_and_double(config, &backoff_ms);
+        }
     }
 
     refresh_playout(&state);
     out->telemetry = state.telemetry;
-    if (key_changed) {
-        out->end = CHORUS_SESSION_SERVER_KEY_CHANGED;
-        publish(&state, "stop");
-        if (state.log != NULL) {
-            fclose(state.log);
-        }
-        return -1;
-    }
     out->end = (ota != NULL && chorus_ota_rebooting(ota)) ? CHORUS_SESSION_REBOOTING
                                                           : CHORUS_SESSION_RAN_ITS_TIME;
     publish(&state, "stop");

@@ -1,9 +1,10 @@
 /* What the endpoint publishes about itself.
  *
  * Four things, because those are the four that go wrong: the link, the radio,
- * the sync health, and the amplifier. The line format is `key=value` separated
- * by spaces, the same shape the Linux client's delay log uses, so one grep works
- * across both endpoints.
+ * the sync health, and the amplifier. And, while no session is open, why the
+ * last server that answered did not open one. The line format is `key=value`
+ * separated by spaces, the same shape the Linux client's delay log uses, so one
+ * grep works across both endpoints.
  *
  * The radio joined the line for `chorus#WIFI-7`, whose first assertion ends
  * "and SHALL report the mode it set". This is where it is reported, on the line
@@ -26,6 +27,9 @@
 
 #include "chorus/amp.h"
 #include "chorus/wifi.h"
+
+/* A refusal's name and its sentence. A longer one is cut. */
+#define CHORUS_TELEMETRY_REFUSAL_MAX 288
 
 typedef enum {
     CHORUS_LINK_DOWN = 0,
@@ -104,6 +108,12 @@ typedef struct {
      * endpoint measures its own inter-device error, and the two criteria that
      * measure a wireless zone are operator graded and NOT passed here. */
     int wireless_bound_publishable;
+
+    /* Why the last server that answered opened no session, `<event>: <detail>`
+     * in the words the console was told (chorus/session.h, `say`): printable
+     * ASCII, no quote in it. Empty once a session opens, which the published
+     * line writes as `refusal=none`. */
+    char refusal[CHORUS_TELEMETRY_REFUSAL_MAX];
 } chorus_telemetry_t;
 
 void chorus_telemetry_init(chorus_telemetry_t *telemetry);

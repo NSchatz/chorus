@@ -79,6 +79,9 @@ static const chorus_discovery_link_t browse_link = {
     .context = NULL,
     .send = link_send,
     .receive = link_receive,
+    /* No server runs on this board: an answer that says loopback means the
+     * machine that sent it. */
+    .same_machine = 0,
 };
 
 static const chorus_relocator_t relocator = {
@@ -90,14 +93,15 @@ static const chorus_relocator_t relocator = {
 };
 
 /* The session's relocate seam: a browse of its own, on the session's task. */
-static int relocate(void *context, char *address, size_t address_len)
+static int relocate(void *context, const char *avoid, char *address, size_t address_len)
 {
     (void)context;
     if (open_socket() != 0) {
         return 0;
     }
     /* The cast drops const from a pointer the unit only reads through. */
-    int found = chorus_discovery_relocate((void *)(uintptr_t)&relocator, address, address_len);
+    int found =
+        chorus_discovery_relocate((void *)(uintptr_t)&relocator, avoid, address, address_len);
     close_socket();
     if (found) {
         ESP_LOGI(TAG, "server-located how=mdns address=%s (asked again by the session)", address);
@@ -133,7 +137,7 @@ void chorus_esp_discovery_locate(chorus_session_config_t *session)
         ESP_LOGE(TAG, "%s", line);
         ESP_LOGE(TAG,
                  "no server address yet: the session keeps trying %s and browses again after "
-                 "every few attempts that reach nothing",
+                 "every few attempts that open no session",
                  session->server);
     }
     session->relocate = relocate;

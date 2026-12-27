@@ -1,0 +1,27 @@
+# Which addresses out of an advertisement an endpoint may dial.
+#
+#   always        a server can be there.
+#   same-machine  loopback means whoever reads it. It is followed only when the
+#                 advertisement came from this very machine; a board's never does.
+#   never         no server is at such an address: "this host" (0.0.0.0/8),
+#                 multicast (224.0.0.0/4), reserved and broadcast (240.0.0.0/4).
+#
+# address          may be dialled
+192.0.2.10         always
+198.51.100.7       always
+203.0.113.9        always
+169.254.7.7        always
+1.0.0.1            always
+126.255.255.255    always
+128.0.0.1          always
+223.255.255.255    always
+127.0.0.1          same-machine
+127.8.9.10         same-machine
+127.255.255.255    same-machine
+0.0.0.0            never
+0.1.2.3            never
+224.0.0.1          never
+224.0.0.251        never
+239.255.255.250    never
+240.0.0.1          never
+255.255.255.255    never

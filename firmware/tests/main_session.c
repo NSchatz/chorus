@@ -26,10 +26,14 @@
  *                     directory is a reboot. --key and --server-pins are then
  *                     not read; --endpoint-id still names the id.
  *   --discover        browse for `_chorus-audio._tcp.local.` (chorus/discovery.h)
- *                     over a real UDP socket before connecting, and again when
- *                     a run of connection attempts reaches nothing. Falls back
- *                     to the store's last server, then to --server.
+ *                     over a real UDP socket before connecting, unless the
+ *                     store has a last server, and again when a run of attempts
+ *                     opens no session. Falls back to --server.
  *   --discover-ms <n> the browse window.
+ *   --discovered <a>  discovery without a network: whenever the session asks,
+ *                     the answer is <a>. Another server answering for the one
+ *                     the endpoint knows is a test's to arrange, multicast or
+ *                     not.
  *   --no-server       take the static address away, so a run that discovers
  *                     nothing has nowhere to go and exits 7 saying so.
  *
@@ -99,7 +103,16 @@ static void usage(void)
             "                               [--ota-confirm-seconds n]\n"
             "                               [--ota-make-image file [--ota-image-bytes n]]\n"
             "                               [--store dir] [--discover] [--discover-ms n]\n"
-            "                               [--no-server]\n");
+            "                               [--no-server] [--discovered host:port]\n");
+}
+
+/* --discovered: the one address there is, whatever was asked to be passed over
+ * (that is what a browse answers when nobody else does). */
+static int always_there(void *context, const char *avoid, char *address, size_t address_len)
+{
+    (void)avoid;
+    int wrote = snprintf(address, address_len, "%s", (const char *)context);
+    return wrote > 0 && (size_t)wrote < address_len;
 }
 
 /* One line per change of the update's state, flushed, for the test that
@@ -228,6 +241,10 @@ int main(int argc, char **argv)
             i++;
         } else if (strcmp(arg, "--no-server") == 0) {
             no_server = 1;
+        } else if (strcmp(arg, "--discovered") == 0 && value != NULL) {
+            config.relocate = always_there;
+            config.relocate_ctx = (void *)(uintptr_t)value;
+            i++;
         } else if (strcmp(arg, "--run-seconds") == 0 && value != NULL) {
             config.run_seconds = (uint32_t)strtoul(value, NULL, 10);
             i++;
@@ -404,7 +421,7 @@ int main(int argc, char **argv)
         printf("ota reboot\n");
         fflush(stdout);
     }
-    if (status != 0 && result.end != CHORUS_SESSION_SERVER_KEY_CHANGED) {
+    if (status != 0) {
         fprintf(stderr, "chorus-endpoint-session: %s: %s\n", chorus_session_end_name(result.end),
                 result.detail);
         return 3;
@@ -428,12 +445,5 @@ int main(int argc, char **argv)
            result.key_fingerprint, result.handshakes, result.servers_pinned,
            result.refusals_received, result.records_received, result.records_sent,
            result.rejected_frames);
-    if (status != 0) {
-        /* Not an outage: the server's key is not its pin, and only the owner
-         * changes a pin. */
-        fprintf(stderr, "chorus-endpoint-session: %s: %s\n", chorus_session_end_name(result.end),
-                result.detail);
-        return 4;
-    }
     return 0;
 }

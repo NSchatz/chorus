@@ -96,5 +96,7 @@ chorus_discovery_link_t posix_discovery_link(posix_discovery_t *socket_state)
     link.context = socket_state;
     link.send = posix_send;
     link.receive = posix_receive;
+    /* Every server a test starts is on this machine, at loopback. */
+    link.same_machine = 1;
     return link;
 }

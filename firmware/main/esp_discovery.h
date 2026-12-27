@@ -15,10 +15,10 @@
 
 #include "chorus/session.h"
 
-/* Decide where the server is and write it into `session->server`: a server
- * that answers a browse for `_chorus-audio._tcp.local.`; else the last server
- * this board shook hands with (`session->store`, so this runs after
- * chorus_esp_identity_load); else the address already in `session->server`
+/* Decide where the server is and write it into `session->server`: the last
+ * server a session of this board opened at (`session->store`, so this runs
+ * after chorus_esp_identity_load); else a server that answers a browse for
+ * `_chorus-audio._tcp.local.`; else the address already in `session->server`
  * when it is not loopback. With none of the three the address is left as it
  * is and that is logged by name. Either way the session's `relocate` seam is
  * bound to a browse, so a board that booted before its server, or whose

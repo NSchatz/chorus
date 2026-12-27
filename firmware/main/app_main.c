@@ -141,6 +141,15 @@ static void output_stage_off(chorus_audio_output_t output, const chorus_amp_conf
     }
 }
 
+/* What the session has for a person: which server it pinned or refused and why
+ * (chorus/session.h). This board has no event log; its console is where the
+ * owner looks when a speaker stays silent. */
+static void say(void *context, const char *event, const char *detail)
+{
+    (void)context;
+    ESP_LOGW(TAG, "%s: %s", event, detail);
+}
+
 /* The session runs in its own task, sized for the decoders, rather than on
  * app_main's (CONFIG_ESP_MAIN_TASK_STACK_SIZE). */
 static void session_task(void *argument)
@@ -149,15 +158,14 @@ static void session_task(void *argument)
     static chorus_session_result_t result;
     (void)chorus_session_run(&task->session, &result);
 
-    /* run_seconds is zero, so the line above does not return while the board
-     * has power. If it ever does, the output stage goes dead rather than being
-     * left live with nothing feeding it. */
+    /* run_seconds is zero and no server ends a run, so the line above does not
+     * return while the board has power, unless it could not start (an identity
+     * it cannot read). Then the output stage goes dead rather than being left
+     * live with nothing feeding it. */
+    ESP_LOGE(TAG, "the session ended (%s): %s", chorus_session_end_name(result.end), result.detail);
     if (task->output != CHORUS_AUDIO_OUTPUT_NONE) {
         output_stage_off(task->output, task->amp, task->bus, task->stage, task->controller);
-        ESP_LOGE(TAG, "the session ended; the output stage is in high impedance");
-    } else {
-        ESP_LOGE(TAG, "the session ended (%s): %s", chorus_session_end_name(result.end),
-                 result.detail);
+        ESP_LOGE(TAG, "the output stage is in high impedance");
     }
     vTaskDelete(NULL);
 }
@@ -438,6 +446,7 @@ void app_main(void)
     session->first_backoff_ms = config.reconnect_first_backoff_ms;
     session->max_backoff_ms = config.reconnect_max_backoff_ms;
     session->run_seconds = 0; /* until the power goes away */
+    session->say = say;
     session->sync_interval_ms = sync.sync_interval_ms;
     session->filter_window = sync.filter_window;
     session->smoothing_alpha = sync.smoothing_alpha;

@@ -1,0 +1,18 @@
+# The speaker's own server restarts, and while it is away another chorus server
+# on the network, with the same default name and a key of its own, answers
+# discovery. The speaker refuses that server, goes back to the address it knows,
+# asks for anybody but the one it refused, and plays when its server is back.
+#
+# event        argument          dials             looks  avoids
+begin          192.0.2.10:4010   192.0.2.10:4010   no     -
+opened         -                 192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   no     -
+missed         -                 192.0.2.10:4010   yes    -
+offered        192.0.2.66:4010   192.0.2.66:4010   no     -
+key-changed    -                 192.0.2.10:4010   no     192.0.2.66:4010
+missed         -                 192.0.2.10:4010   no     192.0.2.66:4010
+missed         -                 192.0.2.10:4010   no     192.0.2.66:4010
+missed         -                 192.0.2.10:4010   yes    192.0.2.66:4010
+nothing        -                 192.0.2.10:4010   no     192.0.2.66:4010
+opened         -                 192.0.2.10:4010   no     192.0.2.66:4010

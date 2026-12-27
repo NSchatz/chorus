@@ -489,8 +489,9 @@ typedef struct {
     int asked;
 } relocate_probe_t;
 
-static int relocate_to_nowhere_else(void *ctx, char *address, size_t address_len)
+static int relocate_to_nowhere_else(void *ctx, const char *avoid, char *address, size_t address_len)
 {
+    (void)avoid;
     relocate_probe_t *probe = (relocate_probe_t *)ctx;
     probe->asked++;
     /* Another port nothing listens on: the session must take it up. */

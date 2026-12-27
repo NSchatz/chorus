@@ -13,11 +13,12 @@
  *                record. Held to the SAME committed packets as the Rust crate
  *                (fixtures/discovery, firmware/tests/test_discovery.c), so the
  *                two resolvers cannot drift apart.
- *   the decision where to connect: the server discovery found; else the last
- *                server this endpoint shook hands with (the store's
- *                `server_addr`, chorus/identity.h); else the configured
- *                `server_address` when it is not loopback; else nothing, said
- *                by name. Graded over a fake link and the fake store.
+ *   the decision where to connect first: the last server a session opened
+ *                at (the store's `server_addr`, chorus/identity.h); else the
+ *                server discovery found; else the configured `server_address`
+ *                when it is not loopback; else nothing, said by name. Graded
+ *                over a fake link and the fake store. Where to go when that
+ *                one is not there is chorus/dial.h's.
  *   the link     two calls, send the query and wait for a datagram, bound to
  *                lwIP on the board (firmware/main/esp_discovery.c) and to
  *                POSIX sockets in the host session binary
@@ -124,11 +125,6 @@ int chorus_discovery_txt_value(const chorus_discovery_service_t *service, const 
 int chorus_discovery_socket_address(const chorus_discovery_service_t *service, char *out,
                                     size_t capacity);
 
-/* Whether a `host:port` names this machine itself (127.0.0.0/8 or
- * `localhost`): the committed endpoint.conf value, which no board can reach a
- * server at. */
-int chorus_discovery_is_loopback(const char *address);
-
 /* --- the link ---------------------------------------------------------------- */
 
 typedef struct chorus_discovery_link {
@@ -138,6 +134,10 @@ typedef struct chorus_discovery_link {
     /* Wait up to `wait_ms` for one datagram. Its length; 0 when none came in
      * that time; -1 when the socket failed. */
     long (*receive)(void *context, uint8_t *out, size_t capacity, uint32_t wait_ms);
+    /* Whether the servers on this link may be on this very machine, so that an
+     * answer naming loopback can be followed (chorus/dial.h). A board's never
+     * are: 0 there. The host session binary and its server share one: 1. */
+    int same_machine;
 } chorus_discovery_link_t;
 
 /* How long one wait is: the browse's unit of time. The unit has no clock; a
@@ -153,8 +153,11 @@ typedef struct chorus_discovery_link {
 
 typedef enum {
     CHORUS_BROWSE_FOUND = 0,
-    /* The link carried no answer with an address in the window. */
+    /* The link carried no answer with an address to dial in the window. */
     CHORUS_BROWSE_NOTHING,
+    /* It carried one, from the address the caller asked to pass over, and no
+     * other. */
+    CHORUS_BROWSE_AVOIDED,
     /* The query could not be sent or the socket failed: discovery could not
      * run, which is not the same as there being no server. */
     CHORUS_BROWSE_LINK_FAILED
@@ -163,17 +166,21 @@ typedef enum {
 /* Browse the link for `service`: send the query (with the unicast-response
  * bit), and again halfway through the window if nothing has answered (one
  * lost datagram is not an absent server), and take the FIRST instance that
- * resolves to an address. `scratch` holds one datagram
+ * resolves to an address this endpoint may dial (chorus_dial_may) other than
+ * `avoid`: a server that was refused does not hide one that was not. `avoid`
+ * is `host:port`; NULL or empty passes nothing over. `found` is filled when the
+ * answer is FOUND and is scratch otherwise; `scratch` holds one datagram
  * (CHORUS_DISCOVERY_MAX_DATAGRAM bytes). */
 chorus_browse_status_t chorus_discovery_browse(const chorus_discovery_link_t *link,
                                                const char *service, uint32_t window_ms,
-                                               uint8_t *scratch, size_t scratch_capacity,
+                                               const char *avoid, uint8_t *scratch,
+                                               size_t scratch_capacity,
                                                chorus_discovery_service_t *found);
 
 typedef enum {
-    /* Discovery answered. */
+    /* No last server, and discovery answered. */
     CHORUS_LOCATED_MDNS = 0,
-    /* Discovery did not; the last server this endpoint shook hands with. */
+    /* The last server a session opened at: discovery was not asked. */
     CHORUS_LOCATED_LAST_GOOD,
     /* Neither; the configured static address. */
     CHORUS_LOCATED_STATIC,
@@ -214,9 +221,9 @@ int chorus_discovery_locate(const chorus_locate_t *request, uint8_t *scratch,
                             size_t scratch_capacity, chorus_located_t *out);
 
 /* The session's `relocate` seam (chorus/session.h), bound to a browse: asked
- * when a run of connection attempts reached nothing, it looks for the server
- * again and answers only with one it FOUND. No fallback here: the session
- * already has an address, and the question is whether the server moved. */
+ * when a run of attempts opened no session, it looks for the server again and
+ * answers only with one it FOUND. No fallback here: the session already has an
+ * address, and the question is whether the server is anywhere else. */
 typedef struct {
     const chorus_discovery_link_t *link;
     const char *service;
@@ -225,8 +232,10 @@ typedef struct {
     size_t scratch_capacity;
 } chorus_relocator_t;
 
-/* `relocator` is a chorus_relocator_t. 1 with the address, else 0. */
-int chorus_discovery_relocate(void *relocator, char *address, size_t address_len);
+/* `relocator` is a chorus_relocator_t. 1 with the address, else 0. `avoid` is
+ * passed over while anybody else answers and is the answer when nobody does. */
+int chorus_discovery_relocate(void *relocator, const char *avoid, char *address,
+                              size_t address_len);
 
 /* One line for a log: `server-located how=<how> address=<a> ...`. */
 void chorus_located_line(const chorus_located_t *located, char *out, size_t capacity);

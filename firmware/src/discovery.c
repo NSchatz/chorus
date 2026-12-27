@@ -1,5 +1,6 @@
 #include "chorus/discovery.h"
 
+#include "chorus/dial.h"
 #include "chorus/identity.h"
 
 #include <stdio.h>
@@ -568,33 +569,21 @@ int chorus_discovery_socket_address(const chorus_discovery_service_t *service, c
     return (wrote > 0 && (size_t)wrote < capacity) ? 1 : 0;
 }
 
-int chorus_discovery_is_loopback(const char *address)
-{
-    if (address == NULL) {
-        return 0;
-    }
-    const char *colon = strrchr(address, ':');
-    size_t host_len = (colon == NULL) ? strlen(address) : (size_t)(colon - address);
-    if (host_len >= 4 && strncmp(address, "127.", 4) == 0) {
-        return 1;
-    }
-    static const char NAME[] = "localhost";
-    if (host_len == sizeof(NAME) - 1) {
-        for (size_t i = 0; i < host_len; i++) {
-            if (lower((uint8_t)address[i]) != (uint8_t)NAME[i]) {
-                return 0;
-            }
-        }
-        return 1;
-    }
-    return 0;
-}
-
 /* --- the browse and the decision --------------------------------------------- */
+
+/* Whether an instance names an address this endpoint may dial: the rule of
+ * chorus/dial.h, asked here, after the packet is read, so that the resolver
+ * still says what a packet says. */
+static int can_be_dialled(const chorus_discovery_link_t *link,
+                          const chorus_discovery_service_t *service)
+{
+    return service->have_address && chorus_dial_may(service->address, link->same_machine);
+}
 
 chorus_browse_status_t chorus_discovery_browse(const chorus_discovery_link_t *link,
                                                const char *service, uint32_t window_ms,
-                                               uint8_t *scratch, size_t scratch_capacity,
+                                               const char *avoid, uint8_t *scratch,
+                                               size_t scratch_capacity,
                                                chorus_discovery_service_t *found)
 {
     uint8_t query[HEADER_LEN + MAX_NAME_LEN + 1 + 4];
@@ -610,6 +599,8 @@ chorus_browse_status_t chorus_discovery_browse(const chorus_discovery_link_t *li
     uint32_t silent = 0;
     uint32_t packets = 0;
     int asked_again = 0;
+    /* The address to pass over answered. */
+    int avoided = 0;
     while (silent < slices && packets < CHORUS_DISCOVERY_MAX_PACKETS) {
         long got =
             link->receive(link->context, scratch, scratch_capacity, CHORUS_DISCOVERY_SLICE_MS);
@@ -631,12 +622,20 @@ chorus_browse_status_t chorus_discovery_browse(const chorus_discovery_link_t *li
         /* A datagram that is not an advertisement of this service (another
          * responder's traffic, a query, noise) is passed over, never an
          * error: port 5353 is a shared channel. */
-        if (resolve(scratch, (size_t)got, service, 1, found, 1, &count) == CHORUS_DISCOVERY_OK &&
-            count > 0) {
+        if (resolve(scratch, (size_t)got, service, 1, found, 1, &count) != CHORUS_DISCOVERY_OK ||
+            count == 0 || !can_be_dialled(link, found)) {
+            continue;
+        }
+        char address[CHORUS_DISCOVERY_ADDRESS_MAX];
+        if (avoid == NULL || !chorus_discovery_socket_address(found, address, sizeof(address)) ||
+            strcmp(address, avoid) != 0) {
             return CHORUS_BROWSE_FOUND;
         }
+        /* The window goes on: the server this endpoint knows may be about to
+         * answer too. */
+        avoided = 1;
     }
-    return CHORUS_BROWSE_NOTHING;
+    return avoided ? CHORUS_BROWSE_AVOIDED : CHORUS_BROWSE_NOTHING;
 }
 
 int chorus_discovery_locate(const chorus_locate_t *request, uint8_t *scratch,
@@ -645,10 +644,21 @@ int chorus_discovery_locate(const chorus_locate_t *request, uint8_t *scratch,
     memset(out, 0, sizeof(*out));
     char discovery[96];
     snprintf(discovery, sizeof(discovery), "discovery was not attempted");
+    /* The server this endpoint belongs to first, whoever else is on the link
+     * (docs/decisions/0000-a-speaker-keeps-looking-for-its-server.md). If it
+     * is not there any more the session finds out and asks discovery itself
+     * (chorus/dial.h). */
+    if (request->store != NULL &&
+        chorus_identity_server_load(request->store, out->address, sizeof(out->address)) == 1) {
+        out->how = CHORUS_LOCATED_LAST_GOOD;
+        snprintf(out->because, sizeof(out->because), "%s", discovery);
+        return 0;
+    }
     if (request->link != NULL) {
         chorus_discovery_service_t found;
-        chorus_browse_status_t browsed = chorus_discovery_browse(
-            request->link, request->service, request->window_ms, scratch, scratch_capacity, &found);
+        chorus_browse_status_t browsed =
+            chorus_discovery_browse(request->link, request->service, request->window_ms, NULL,
+                                    scratch, scratch_capacity, &found);
         if (browsed == CHORUS_BROWSE_FOUND &&
             chorus_discovery_socket_address(&found, out->address, sizeof(out->address))) {
             out->how = CHORUS_LOCATED_MDNS;
@@ -662,16 +672,10 @@ int chorus_discovery_locate(const chorus_locate_t *request, uint8_t *scratch,
                      (unsigned)request->window_ms);
         }
     }
-    if (request->store != NULL &&
-        chorus_identity_server_load(request->store, out->address, sizeof(out->address)) == 1) {
-        out->how = CHORUS_LOCATED_LAST_GOOD;
-        snprintf(out->because, sizeof(out->because), "%s", discovery);
-        return 0;
-    }
     int configured = request->configured != NULL && request->configured[0] != '\0';
-    int loopback = configured && chorus_discovery_is_loopback(request->configured);
-    if (configured && (!loopback || request->loopback_is_usable) &&
-        strlen(request->configured) < sizeof(out->address)) {
+    int itself =
+        configured && !chorus_dial_may_text(request->configured, request->loopback_is_usable);
+    if (configured && !itself && strlen(request->configured) < sizeof(out->address)) {
         out->how = CHORUS_LOCATED_STATIC;
         snprintf(out->address, sizeof(out->address), "%s", request->configured);
         snprintf(out->because, sizeof(out->because), "%s", discovery);
@@ -680,20 +684,28 @@ int chorus_discovery_locate(const chorus_locate_t *request, uint8_t *scratch,
     out->how = CHORUS_LOCATED_NOWHERE;
     out->address[0] = '\0';
     snprintf(out->because, sizeof(out->because), "%s, no last server is kept, and %s", discovery,
-             loopback ? "the configured address is loopback" : "no static address is configured");
+             itself ? "the configured address names this endpoint itself"
+                    : "no static address is configured");
     return -1;
 }
 
-int chorus_discovery_relocate(void *relocator, char *address, size_t address_len)
+int chorus_discovery_relocate(void *relocator, const char *avoid, char *address, size_t address_len)
 {
     const chorus_relocator_t *ask = (const chorus_relocator_t *)relocator;
     chorus_discovery_service_t found;
-    if (ask == NULL ||
-        chorus_discovery_browse(ask->link, ask->service, ask->window_ms, ask->scratch,
-                                ask->scratch_capacity, &found) != CHORUS_BROWSE_FOUND) {
+    if (ask == NULL) {
         return 0;
     }
-    return chorus_discovery_socket_address(&found, address, address_len);
+    chorus_browse_status_t browsed =
+        chorus_discovery_browse(ask->link, ask->service, ask->window_ms, avoid, ask->scratch,
+                                ask->scratch_capacity, &found);
+    if (browsed == CHORUS_BROWSE_AVOIDED) {
+        /* Nobody else is there. The server it names may have its key back. */
+        int wrote = snprintf(address, address_len, "%s", avoid);
+        return (wrote > 0 && (size_t)wrote < address_len) ? 1 : 0;
+    }
+    return browsed == CHORUS_BROWSE_FOUND &&
+           chorus_discovery_socket_address(&found, address, address_len);
 }
 
 void chorus_located_line(const chorus_located_t *located, char *out, size_t capacity)
