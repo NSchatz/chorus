@@ -18,7 +18,7 @@
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::dnssd::{browse_query_bytes, resolve, Advertisement, Service, MDNS_GROUP_V4, MDNS_PORT};
 use crate::wire::{class, rtype, Message};
@@ -26,6 +26,14 @@ use crate::wire::{class, rtype, Message};
 /// Largest datagram this module will read. RFC 6762 section 17 allows a
 /// message up to the interface MTU, and 9000 covers a jumbo frame.
 pub const MAX_DATAGRAM: usize = 9_000;
+
+/// How long a browse waits for one datagram: the unit its window is counted
+/// in, as in the C core (`CHORUS_DISCOVERY_SLICE_MS`).
+const BROWSE_SLICE: Duration = Duration::from_millis(50);
+
+/// The datagrams that end a browse on a link that never falls silent
+/// (`CHORUS_DISCOVERY_MAX_PACKETS`).
+const BROWSE_MAX_PACKETS: usize = 32;
 
 /// Why a socket operation could not be done.
 #[derive(Debug)]
@@ -168,12 +176,15 @@ impl Advertiser {
 /// The query carries the unicast-response bit, so a responder answers this
 /// socket directly. That is what lets an endpoint browse without binding port
 /// 5353, which it cannot do on a host already running a responder of its own.
+///
+/// The question is put a second time when half the window has brought no
+/// instance: one lost datagram is not an absent server.
 pub fn browse(service: &str, window: Duration) -> Result<Vec<Service>, DiscoveryError> {
     let socket = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0))
         .map_err(|e| failing("binding a UDP socket to browse from", e))?;
     let _ = socket.set_multicast_ttl_v4(255);
     socket
-        .set_read_timeout(Some(Duration::from_millis(50)))
+        .set_read_timeout(Some(BROWSE_SLICE))
         .map_err(|e| failing("setting a read timeout on the browse socket", e))?;
 
     let mut query = crate::wire::decode(&browse_query_bytes(service).map_err(|e| {
@@ -192,18 +203,50 @@ pub fn browse(service: &str, window: Duration) -> Result<Vec<Service>, Discovery
         question.qclass |= class::UNICAST_RESPONSE;
     }
     let bytes = encode_or(failing_bytes, &query)?;
-    socket
-        .send_to(&bytes, SocketAddr::from((MDNS_GROUP_V4, MDNS_PORT)))
-        .map_err(|e| failing("sending the browse query to the multicast group", e))?;
+    ask_and_hear(
+        service,
+        window,
+        || {
+            socket
+                .send_to(&bytes, SocketAddr::from((MDNS_GROUP_V4, MDNS_PORT)))
+                .map(|_| ())
+        },
+        |scratch| socket.recv_from(scratch).map(|(read, _)| read),
+    )
+    .map_err(|e| failing("sending the browse query to the multicast group", e))
+}
 
-    let deadline = Instant::now() + window;
+/// One browse over a link that can `ask` the question and `hear` one datagram,
+/// waiting [`BROWSE_SLICE`] for it at most.
+///
+/// The window is counted in the waits that brought nothing and not on a clock,
+/// as in the C core (`chorus_discovery_browse`): a machine too busy to look in
+/// time still hears the whole of it.
+fn ask_and_hear(
+    service: &str,
+    window: Duration,
+    mut ask: impl FnMut() -> io::Result<()>,
+    mut hear: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> io::Result<Vec<Service>> {
+    ask()?;
+    let slices = (window.as_millis() / BROWSE_SLICE.as_millis()).max(1);
+    let mut silent = 0;
+    let mut packets = 0;
+    let mut asked_again = false;
     let mut services: Vec<Service> = Vec::new();
     let mut scratch = vec![0u8; MAX_DATAGRAM];
-    while Instant::now() < deadline {
-        let read = match socket.recv_from(&mut scratch) {
-            Ok((read, _)) => read,
-            Err(_) => continue,
+    while silent < slices && packets < BROWSE_MAX_PACKETS {
+        let Ok(read) = hear(&mut scratch) else {
+            silent += 1;
+            if !asked_again && services.is_empty() && silent * 2 >= slices && silent < slices {
+                asked_again = true;
+                // A second question that cannot be sent is not a failure of
+                // the first.
+                let _ = ask();
+            }
+            continue;
         };
+        packets += 1;
         if let Ok(found) = resolve(&scratch[..read], service) {
             for one in found {
                 if !services.iter().any(|s| s.instance == one.instance) {
@@ -391,6 +434,73 @@ mod tests {
             "{}",
             located.line()
         );
+    }
+
+    /// A link that answers the `answered`th question and drops the others, and
+    /// what a browse of one second on it found and asked.
+    fn browse_answered_at(answered: usize) -> (Vec<Service>, usize) {
+        let answer = Advertisement {
+            instance: "house".to_string(),
+            service: crate::dnssd::AUDIO_SERVICE.to_string(),
+            host: "house.local.".to_string(),
+            port: 4010,
+            addresses: vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 40))],
+            txt: Vec::new(),
+        }
+        .response_bytes()
+        .unwrap();
+        let asked = std::cell::Cell::new(0);
+        let mut heard = false;
+        let found = ask_and_hear(
+            crate::dnssd::AUDIO_SERVICE,
+            Duration::from_secs(1),
+            || {
+                asked.set(asked.get() + 1);
+                Ok(())
+            },
+            |scratch| {
+                if heard || asked.get() < answered {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                heard = true;
+                scratch[..answer.len()].copy_from_slice(&answer);
+                Ok(answer.len())
+            },
+        );
+        (found.unwrap(), asked.get())
+    }
+
+    #[test]
+    fn a_question_or_an_answer_lost_on_the_link_does_not_hide_the_server() {
+        let (found, asked) = browse_answered_at(2);
+        assert_eq!(asked, 2, "asked again when nothing had answered");
+        assert_eq!(
+            found.first().and_then(|s| s.socket_address()).as_deref(),
+            Some("192.0.2.40:4010")
+        );
+    }
+
+    #[test]
+    fn a_server_that_answers_is_asked_once_and_a_silent_link_twice() {
+        let (found, asked) = browse_answered_at(1);
+        assert_eq!((found.len(), asked), (1, 1));
+        let (found, asked) = browse_answered_at(usize::MAX);
+        assert_eq!((found.len(), asked), (0, 2));
+    }
+
+    #[test]
+    fn a_link_that_never_falls_silent_does_not_hold_a_browse_open() {
+        let mut heard = 0;
+        let found = ask_and_hear(
+            crate::dnssd::AUDIO_SERVICE,
+            Duration::from_secs(1),
+            || Ok(()),
+            |_| {
+                heard += 1;
+                Ok(0)
+            },
+        );
+        assert_eq!((found.unwrap().len(), heard), (0, BROWSE_MAX_PACKETS));
     }
 
     #[test]

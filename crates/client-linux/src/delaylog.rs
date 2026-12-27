@@ -99,8 +99,31 @@ impl DelayLog {
     /// and this unit is excluded from the audio path precisely so that it can
     /// carry one.
     pub fn open<P: AsRef<Path>>(path: P, header: &LogHeader) -> io::Result<DelayLog> {
-        let file = File::create(path)?;
-        let mut out = BufWriter::new(Box::new(file) as Box<dyn Write + Send>);
+        DelayLog::begin(Box::new(File::create(path)?), header)
+    }
+
+    /// The same log for an endpoint that plays in a house: one that cannot be
+    /// created, or that stops taking lines (a full disk), is given up, `lost`
+    /// is told why, once, and the run goes on without its record. A room is
+    /// not silent for want of a file nobody there reads.
+    pub fn open_or_go_without<P: AsRef<Path>>(
+        path: P,
+        header: &LogHeader,
+        lost: impl Fn(&io::Error) + Send + 'static,
+    ) -> DelayLog {
+        let file = match File::create(path) {
+            Ok(file) => Some(file),
+            Err(e) => {
+                lost(&e);
+                None
+            }
+        };
+        DelayLog::begin(Box::new(UntilItFails { file, lost }), header)
+            .unwrap_or_else(|_| DelayLog::discard())
+    }
+
+    fn begin(out: Box<dyn Write + Send>, header: &LogHeader) -> io::Result<DelayLog> {
+        let mut out = BufWriter::new(out);
         writeln!(out, "# {}", FORMAT_VERSION)?;
         writeln!(
             out,
@@ -200,6 +223,39 @@ impl DelayLog {
     }
 }
 
+/// A file that is written until it fails, and then is not there any more.
+struct UntilItFails<F> {
+    file: Option<File>,
+    lost: F,
+}
+
+impl<F: Fn(&io::Error)> UntilItFails<F> {
+    fn keep(&mut self, what: io::Result<()>) {
+        if let Err(e) = what {
+            self.file = None;
+            (self.lost)(&e);
+        }
+    }
+}
+
+impl<F: Fn(&io::Error)> Write for UntilItFails<F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some(file) = &mut self.file {
+            let written = file.write_all(bytes);
+            self.keep(written);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if let Some(file) = &mut self.file {
+            let flushed = file.flush();
+            self.keep(flushed);
+        }
+        Ok(())
+    }
+}
+
 /// The end-of-run numbers, including the extremes and margins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LogSummary {
@@ -243,4 +299,64 @@ fn wall_clock_seconds() -> u64 {
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn header() -> LogHeader {
+        LogHeader {
+            min_us: 60_000,
+            max_us: 300_000,
+            start_fill_us: 120_000,
+            device_target_us: 120_000,
+            device: "null".to_string(),
+            rate_hz: 48_000,
+            channels: 2,
+            sample_format: "pcm_s16le".to_string(),
+            frames_per_chunk: 960,
+            overflow_skew_ppm: 2_000,
+        }
+    }
+
+    /// A run's worth of lines into the log at `path`, and what was said when
+    /// the log was lost.
+    fn a_run_without_its_log(path: &str) -> Vec<Option<i32>> {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&said);
+        let mut log = DelayLog::open_or_go_without(path, &header(), move |e| {
+            heard.lock().unwrap().push(e.raw_os_error())
+        });
+        for at in 0..1_000 {
+            log.sample(at, 120_000, 120_000, true)
+                .expect("the run goes on");
+        }
+        log.summary(&LogSummary::default()).expect("to its end");
+        drop(log);
+        let said = said.lock().unwrap();
+        said.clone()
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_created_is_said_once_and_the_run_goes_on() {
+        const ENOENT: i32 = 2;
+        let nowhere = "/dev/null/no-such-directory/delay.log";
+        assert_eq!(a_run_without_its_log(nowhere).len(), 1);
+        assert_eq!(
+            a_run_without_its_log("/no-such-directory/delay.log"),
+            [Some(ENOENT)]
+        );
+        assert!(
+            DelayLog::open(nowhere, &header()).is_err(),
+            "a graded run is still told"
+        );
+    }
+
+    #[test]
+    fn a_disk_that_fills_up_is_said_once_and_the_run_goes_on() {
+        const ENOSPC: i32 = 28;
+        assert_eq!(a_run_without_its_log("/dev/full"), [Some(ENOSPC)]);
+    }
 }

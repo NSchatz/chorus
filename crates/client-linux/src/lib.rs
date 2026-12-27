@@ -39,6 +39,8 @@
 //! - [`delaylog`]: the record a run leaves behind. Excluded from the audio
 //!   path, and the only place a settable clock is read.
 //! - [`logcheck`]: grading that record afterwards, from the file alone.
+//! - [`attempts`]: what is said about attempts that fail, once and not every
+//!   two seconds.
 //! - [`control`]: what this endpoint's zone says it should be doing, taken from
 //!   the server's control channel and reduced to one atomic the audio path
 //!   reads.
@@ -54,6 +56,7 @@
 
 #![warn(missing_docs)]
 
+pub mod attempts;
 pub mod buffer;
 pub mod cec;
 pub mod coded;
