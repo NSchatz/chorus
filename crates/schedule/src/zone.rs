@@ -36,7 +36,9 @@
 
 use std::fmt;
 
-use crate::civil::{clamp_instant, Civil, Days, TimeOfDay, Weekday, SECONDS_PER_DAY};
+use crate::civil::{
+    clamp_instant, Civil, Days, TimeOfDay, Weekday, INSTANT_LIMIT, SECONDS_PER_DAY,
+};
 use crate::posix::{OffsetAt, PosixTz, PosixTzError};
 use crate::tzif::{Tzif, TzifError, UTOFF_MAX, UTOFF_MIN};
 
@@ -80,6 +82,31 @@ pub enum Zone {
     Posix(PosixTz),
     /// A TZif zoneinfo file.
     Tzif(Tzif),
+}
+
+/// The zone by the times it keeps, which says which one it is when its file
+/// has no name (a mounted `/etc/localtime`): `CET(UTC+01:00)/CEST(UTC+02:00)`,
+/// standard time first, or one of them for a zone without daylight saving.
+impl fmt::Display for Zone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (standard, daylight) = self.standing();
+        for (i, (abbreviation, offset_s)) in
+            [Some(standard), daylight].into_iter().flatten().enumerate()
+        {
+            let sign = if offset_s < 0 { '-' } else { '+' };
+            let minutes = offset_s.unsigned_abs() / 60;
+            write!(
+                f,
+                "{}{}(UTC{}{:02}:{:02})",
+                if i == 0 { "" } else { "/" },
+                abbreviation,
+                sign,
+                minutes / 60,
+                minutes % 60
+            )?;
+        }
+        Ok(())
+    }
 }
 
 /// What instant a local date and time of day names.
@@ -197,6 +224,34 @@ impl Zone {
             }
         }
         Ok(Zone::Posix(tz))
+    }
+
+    /// What the zone keeps to after its last recorded change: its standard
+    /// time and, if it has one, its daylight-saving time, each an
+    /// abbreviation and the seconds east of UTC.
+    fn standing(&self) -> ((&str, i32), Option<(&str, i32)>) {
+        let rule = match self {
+            Zone::Fixed { .. } => None,
+            Zone::Posix(p) => Some(p),
+            Zone::Tzif(z) => z.footer.as_ref(),
+        };
+        match rule {
+            Some(rule) => (
+                (rule.std_abbreviation.as_str(), rule.std_utc_offset_s),
+                rule.dst
+                    .as_ref()
+                    .map(|d| (d.abbreviation.as_str(), d.utc_offset_s)),
+            ),
+            None => {
+                let last = self.offset_at(INSTANT_LIMIT);
+                ((last.abbreviation, last.utc_offset_s), None)
+            }
+        }
+    }
+
+    /// Whether the wall clock reads UTC all year.
+    pub fn is_utc(&self) -> bool {
+        matches!(self.standing(), ((_, 0), None))
     }
 
     /// The offset in effect at UTC instant `t`.

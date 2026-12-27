@@ -125,12 +125,19 @@ impl Bound {
 }
 
 /// Civil time for the schedule, loaded before any thread exists.
-fn load_schedule_zone(config: &ServerConfig) -> Result<chorus_schedule::Zone, Refused> {
-    match load_zone(config.tz.as_deref()) {
-        Ok((zone, said)) => {
+fn load_schedule_zone(config: &ServerConfig) -> Result<Zone, Refused> {
+    let tz = std::env::var("TZ").ok();
+    match load_zone(
+        config.tz.as_deref(),
+        tz.as_deref(),
+        Path::new("/etc/localtime"),
+    ) {
+        Ok(found) => {
             println!(
-                "chorus-server: civil {} clock={} schedule_time_scale={}",
-                said,
+                "chorus-server: civil tz={} source={} keeps={} clock={} schedule_time_scale={}",
+                found.tz,
+                found.source,
+                found.zone,
                 if config.civil_time.is_some() {
                     "fixed"
                 } else if config.civil_time_from.is_some() {
@@ -140,57 +147,103 @@ fn load_schedule_zone(config: &ServerConfig) -> Result<chorus_schedule::Zone, Re
                 },
                 config.schedule_time_scale
             );
-            Ok(zone)
+            if found.is_unasked_utc() {
+                println!(
+                    "chorus-server: alarms and quiet hours go by UTC here; in a house that does \
+                     not, set TZ to its time zone, for example TZ=Europe/Berlin"
+                );
+            }
+            Ok(found.zone)
         }
         Err(e) => Err(Refused::new(EXIT_CONFIG, "the time zone was refused", e)
             .stopped("chorus-server: stopped reason=tz-refused chunks_sent=0 played=0")),
     }
 }
 
-/// Where the schedule's civil time comes from: `--tz <path>`, else `$TZ` (a
-/// zoneinfo name checked with the schedule library's safe-name rule and read
-/// under `/usr/share/zoneinfo`, an absolute path, or a POSIX TZ string), else
-/// `/etc/localtime`, else UTC. A file named and unreadable, or not a zone, is
-/// a refusal (exit 2): an alarm kept in a zone nobody chose rings at the
-/// wrong hour.
-fn load_zone(flag: Option<&str>) -> Result<(chorus_schedule::Zone, String), String> {
+/// The time zone civil time is kept in, and where it was found.
+#[derive(Debug)]
+struct FoundZone {
+    zone: Zone,
+    /// The file or the TZ string it was read from, or `UTC`.
+    tz: String,
+    /// `--tz`, `TZ`, `TZ-posix`, `localtime` or `default`.
+    source: &'static str,
+}
+
+impl FoundZone {
+    /// Whether this is UTC and nobody named it. A container whose image holds
+    /// no `/etc/localtime` is that, and so is a host that keeps its clock in
+    /// UTC: neither says anything about where the house is.
+    fn is_unasked_utc(&self) -> bool {
+        matches!(self.source, "localtime" | "default") && self.zone.is_utc()
+    }
+}
+
+/// Where the schedule's civil time comes from: `flag` (`--tz <path>`), else
+/// `tz` (`$TZ`: a zoneinfo name checked with the schedule library's safe-name
+/// rule and read under `/usr/share/zoneinfo`, an absolute path, or a POSIX TZ
+/// string), else the file `localtime` (`/etc/localtime`), else UTC. A file
+/// named and unreadable, or not a zone, is a refusal (exit 2): an alarm kept
+/// in a zone nobody chose rings at the wrong hour.
+fn load_zone(flag: Option<&str>, tz: Option<&str>, localtime: &Path) -> Result<FoundZone, String> {
     use chorus_schedule::zone::is_safe_zoneinfo_name;
-    use chorus_schedule::Zone;
-    let read = |path: &str, source: &str| -> Result<(Zone, String), String> {
+    let read = |path: &str, source: &'static str| -> Result<FoundZone, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{} ({}): {}", path, source, e))?;
         let zone = Zone::from_tzif(&bytes)
             .map_err(|e| format!("{} ({}) is not a TZif zone: {}", path, source, e))?;
-        Ok((zone, format!("tz={} source={}", path, source)))
+        Ok(FoundZone {
+            zone,
+            tz: path.to_string(),
+            source,
+        })
     };
     if let Some(path) = flag {
         return read(path, "--tz");
     }
-    if let Ok(tz) = std::env::var("TZ") {
-        let tz = tz.strip_prefix(':').unwrap_or(&tz).to_string();
-        if !tz.is_empty() {
-            if tz.starts_with('/') {
-                return read(&tz, "TZ");
-            }
-            if is_safe_zoneinfo_name(&tz) {
-                let path = format!("/usr/share/zoneinfo/{}", tz);
-                if std::path::Path::new(&path).exists() {
-                    return read(&path, "TZ");
-                }
-            }
-            return match Zone::from_posix(&tz) {
-                Ok(zone) => Ok((zone, format!("tz={} source=TZ-posix", tz))),
-                Err(_) => Err(format!(
-                    "$TZ is '{}', which is neither a safe zoneinfo name under \
-                     /usr/share/zoneinfo nor a POSIX TZ string",
-                    tz
-                )),
-            };
+    // Empty is unset, which is how a compose file passes on a TZ nobody set.
+    let tz = tz.map(|tz| tz.strip_prefix(':').unwrap_or(tz));
+    if let Some(tz) = tz.filter(|tz| !tz.is_empty()) {
+        if tz.starts_with('/') {
+            return read(tz, "TZ");
         }
+        if is_safe_zoneinfo_name(tz) {
+            let path = format!("/usr/share/zoneinfo/{}", tz);
+            if Path::new(&path).exists() {
+                return read(&path, "TZ");
+            }
+        }
+        return match Zone::from_posix(tz) {
+            Ok(zone) => Ok(FoundZone {
+                zone,
+                tz: tz.to_string(),
+                source: "TZ-posix",
+            }),
+            Err(_) => Err(format!(
+                "$TZ is '{}', which is neither a safe zoneinfo name under /usr/share/zoneinfo nor \
+                 a POSIX TZ string",
+                tz
+            )),
+        };
     }
-    if std::path::Path::new("/etc/localtime").exists() {
-        return read("/etc/localtime", "localtime");
+    // Not `exists`, which follows a link: one that leads to a file this image
+    // does not hold would read as no file, and the house would keep UTC.
+    if localtime.symlink_metadata().is_ok() {
+        // A link's target has the zone's name in it.
+        let target = std::fs::read_link(localtime).ok();
+        let path = target.as_deref().unwrap_or(localtime);
+        let path = localtime.parent().unwrap_or(localtime).join(path);
+        return read(&path.display().to_string(), "localtime").map_err(|e| {
+            format!(
+                "{}; set TZ to the house's time zone, for example TZ=Europe/Berlin",
+                e
+            )
+        });
     }
-    Ok((Zone::utc(), "tz=UTC source=default".to_string()))
+    Ok(FoundZone {
+        zone: Zone::utc(),
+        tz: "UTC".to_string(),
+        source: "default",
+    })
 }
 
 /// The zone state this run starts from, its tiers reported and the model told

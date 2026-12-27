@@ -32,8 +32,34 @@ services:
     # One CPU: the audio path is a handful of threads, and the host runs other
     # work (the limit keeps a runaway real-time thread from taking more).
     cpus: 1.0
+    # An init as PID 1. The kernel hands PID 1 only the signals it has a handler
+    # for, and the server has none: without this line `docker stop` waits ten
+    # seconds and then kills it.
+    init: true
     volumes:
-      - chorus-state:/var/lib/chorus
+      # The rooms, the server's key and the speakers it has adopted. A path in
+      # place of the volume's name keeps them in a directory of the host's, which
+      # belongs to the image's user (65532).
+      - ${CHORUS_STATE_VOLUME:-chorus-state}:/var/lib/chorus
+      # Alarms and quiet hours go by the host's own time zone. This is the file
+      # its /etc/localtime leads to, link or not. A host without that file is
+      # told so by name: take these lines out there, and set TZ.
+      - type: bind
+        source: /etc/localtime
+        target: /etc/localtime
+        read_only: true
+        bind:
+          create_host_path: false
+    # A zone named here wins over the file above, for a host that keeps its
+    # clock in UTC: TZ=Europe/Berlin in the environment or in a .env file.
+    environment:
+      TZ: ${TZ:-}
+    # Docker's own default keeps a container's log for ever.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # No capability is added: a priority up to RLIMIT_RTPRIO and a lock up to
     # RLIMIT_MEMLOCK need neither CAP_SYS_NICE nor CAP_IPC_LOCK (sched(7),
     # mlock(2)), which is why the ulimits above are the whole grant.

@@ -88,6 +88,34 @@ fn every_fixture_parses_with_its_version() {
     }
 }
 
+/// What a server's start line calls a zone whose file has lost its name.
+#[test]
+fn a_zone_says_which_times_it_keeps() {
+    for (z, said) in [
+        ("America_New_York", "EST(UTC-05:00)/EDT(UTC-04:00)"),
+        ("Europe_Berlin", "CET(UTC+01:00)/CEST(UTC+02:00)"),
+        ("Australia_Lord_Howe", "+1030(UTC+10:30)/+11(UTC+11:00)"),
+        ("America_Nuuk", "-02(UTC-02:00)/-01(UTC-01:00)"),
+        ("Pacific_Apia", "+13(UTC+13:00)"),
+        ("Etc_UTC", "UTC(UTC+00:00)"),
+    ] {
+        for build in ["fat", "slim"] {
+            let zone = zone(&format!("{z}.{build}.tzif"));
+            assert_eq!(zone.to_string(), said, "{z} {build}");
+            assert_eq!(zone.is_utc(), z == "Etc_UTC", "{z} {build}");
+        }
+    }
+    assert_eq!(
+        Zone::fixed(-12_600).unwrap().to_string(),
+        "-0330(UTC-03:30)"
+    );
+    assert!(Zone::utc().is_utc());
+    // At the zero meridian, but not all year.
+    assert!(!Zone::from_posix("GMT0BST,M3.5.0/1,M10.5.0")
+        .unwrap()
+        .is_utc());
+}
+
 #[test]
 fn glibc_zdump_agrees_at_every_listed_second() {
     let text = String::from_utf8(bytes("zdump.txt")).unwrap();
