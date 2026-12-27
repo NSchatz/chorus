@@ -452,6 +452,12 @@ class ChorusCoordinator(DataUpdateCoordinator[State]):
                 translation_placeholders={"error": str(err)},
             ) from err
         if self.last_update_success:
+            if state.serial < shown:
+                # A server's serial only grows while it runs, and this answer is
+                # newer than the state it was asked under: the server has started
+                # again from what it had saved, and the stream is not yet known
+                # to be lost.
+                self._stream_lost = True
             self.handle_state(state)
         return state
 
@@ -473,17 +479,26 @@ class ChorusCoordinator(DataUpdateCoordinator[State]):
             return ended
 
         over: asyncio.Future[Announcement | None] = self.hass.loop.create_future()
+        away = False
 
         @callback
         def check() -> None:
-            if over.done() or not self.last_update_success:
+            nonlocal away
+            if over.done():
+                return
+            if not self.last_update_success:
                 # While the server is away nothing is known; its next state says.
+                away = True
                 return
             state = self.data
-            listed = state.announcement_numbered(number)
+            older = state.serial < answer.serial
+            # After the server was away an older serial is a server that started
+            # again: it plays nothing of before, and numbers from 1 again.
+            listed = None if away and older else state.announcement_numbered(number)
             if listed is None:
-                # A state from before the answer does not list it yet.
-                if state.serial >= answer.serial:
+                # A state from before the answer does not list it yet; none that
+                # comes after the server was away is one of those.
+                if away or not older:
                     over.set_result(None)
             elif not listed.playing:
                 over.set_result(listed)

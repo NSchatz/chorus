@@ -49,10 +49,13 @@ from .models import (
 from .sse import MAX_EVENT_BYTES, SSEParser
 
 REQUEST_TIMEOUT = 10.0
-# With no change in the house the stream is silent, so silence alone says
-# nothing about the server. After this long with no bytes the subscriber asks
-# for the state once; an answer keeps the stream, no answer ends it.
-IDLE_PROBE_SECONDS = 45.0
+# The server writes a comment line on a stream it has had nothing to send on for
+# 15 s (docs/control-plane.md, "How the messages travel"). One that has carried
+# no byte for three times that is dead, though the connection says nothing: a
+# host that lost its power, or a router that forgot it, closes none. Asking on
+# another connection would not tell, because that one is new. So the stream is
+# given up and opened again.
+STREAM_SILENCE_SECONDS = 45.0
 BACKOFF_FIRST = 1.0
 BACKOFF_FACTOR = 2.0
 BACKOFF_MAX = 60.0
@@ -283,47 +286,43 @@ class ChorusClient:
     def events(
         self,
         *,
-        idle_probe: float = IDLE_PROBE_SECONDS,
+        silence: float = STREAM_SILENCE_SECONDS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rand: Callable[[], float] = _random.random,
     ) -> EventStream:
         """Return a subscriber to this server's event stream."""
-        return EventStream(self, idle_probe=idle_probe, sleep=sleep, rand=rand)
+        return EventStream(self, silence=silence, sleep=sleep, rand=rand)
 
     def controller_events(
         self,
         *,
-        idle_probe: float = IDLE_PROBE_SECONDS,
+        silence: float = STREAM_SILENCE_SECONDS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rand: Callable[[], float] = _random.random,
     ) -> ControllerEventStream:
         """Return a subscriber to this server's button presses."""
-        return ControllerEventStream(
-            self, idle_probe=idle_probe, sleep=sleep, rand=rand
-        )
+        return ControllerEventStream(self, silence=silence, sleep=sleep, rand=rand)
 
     def voice_events(
         self,
         *,
-        idle_probe: float = IDLE_PROBE_SECONDS,
+        silence: float = STREAM_SILENCE_SECONDS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rand: Callable[[], float] = _random.random,
     ) -> VoiceEventStream:
         """Return a subscriber to this server's wake words."""
-        return VoiceEventStream(self, idle_probe=idle_probe, sleep=sleep, rand=rand)
+        return VoiceEventStream(self, silence=silence, sleep=sleep, rand=rand)
 
     def visualizer(
         self,
         zone: str,
         *,
-        idle_probe: float = IDLE_PROBE_SECONDS,
+        silence: float = STREAM_SILENCE_SECONDS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rand: Callable[[], float] = _random.random,
     ) -> VisualizerStream:
         """Return a subscriber to one room's visualizer stream."""
-        return VisualizerStream(
-            self, zone, idle_probe=idle_probe, sleep=sleep, rand=rand
-        )
+        return VisualizerStream(self, zone, silence=silence, sleep=sleep, rand=rand)
 
 
 class VoiceAudio:
@@ -413,8 +412,9 @@ class Backoff:
 class _Subscriber:
     """One server-sent event stream: read, and reconnect with backoff and jitter.
 
-    The line splitter and its bound on one event (``sse.py``), the idle probe
-    and the reconnect rule are the same for every stream of the control plane.
+    The line splitter and its bound on one event (``sse.py``), the bound on
+    silence and the reconnect rule are the same for every stream of the control
+    plane.
     """
 
     _path: str
@@ -424,13 +424,13 @@ class _Subscriber:
         self,
         client: ChorusClient,
         *,
-        idle_probe: float,
+        silence: float,
         sleep: Callable[[float], Awaitable[None]],
         rand: Callable[[], float],
     ) -> None:
         """Hold the client and the clock to wait on."""
         self._client = client
-        self._idle_probe = idle_probe
+        self._silence = silence
         self._sleep = sleep
         self._backoff = Backoff(rand)
 
@@ -442,21 +442,17 @@ class _Subscriber:
         self,
         on_open: Callable[[], None],
         on_event: Callable[[str], None],
-        on_idle: Callable[[], Awaitable[None]],
         on_disconnect: Callable[[ChorusError], None],
     ) -> None:
         while True:
             try:
-                await self._once(on_open, on_event, on_idle)
+                await self._once(on_open, on_event)
             except ChorusError as err:
                 on_disconnect(err)
             await self._sleep(self._backoff.next())
 
     async def _once(
-        self,
-        on_open: Callable[[], None],
-        on_event: Callable[[str], None],
-        on_idle: Callable[[], Awaitable[None]],
+        self, on_open: Callable[[], None], on_event: Callable[[str], None]
     ) -> None:
         client = self._client
         parser = SSEParser()
@@ -464,27 +460,21 @@ class _Subscriber:
             async with client.session.get(
                 self._url(),
                 headers={"Accept": "text/event-stream"},
-                timeout=aiohttp.ClientTimeout(total=None, sock_connect=REQUEST_TIMEOUT),
+                # The silence before the answer counts too, and every byte that
+                # arrives, the comment lines' as well, starts it over.
+                timeout=aiohttp.ClientTimeout(
+                    total=None, sock_connect=REQUEST_TIMEOUT, sock_read=self._silence
+                ),
             ) as resp:
                 if resp.status != 200:
                     raise ChorusConnectionError(
                         f"GET {self._path} answered {resp.status}"
                     )
                 on_open()
-                while True:
-                    try:
-                        async with asyncio.timeout(self._idle_probe):
-                            chunk = await resp.content.readany()
-                    except TimeoutError:
-                        # Silence: ask once. A failure raises and ends the stream.
-                        await on_idle()
-                        continue
-                    if not chunk:
-                        raise ChorusConnectionError(
-                            f"the server closed the {self._what}"
-                        )
+                while chunk := await resp.content.readany():
                     for event in parser.feed(chunk):
                         on_event(event)
+                raise ChorusConnectionError(f"the server closed the {self._what}")
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
             raise ChorusConnectionError(
                 f"the {self._what} from {client.url('/')} was lost: "
@@ -514,10 +504,7 @@ class EventStream(_Subscriber):
             # worked, and the next loss waits the first step again.
             self._backoff.reset()
 
-        async def on_idle() -> None:
-            on_state(await self._client.state())
-
-        await self._run(lambda: None, on_event, on_idle, on_disconnect)
+        await self._run(lambda: None, on_event, on_disconnect)
 
 
 class ControllerEventStream(_Subscriber):
@@ -549,15 +536,9 @@ class ControllerEventStream(_Subscriber):
             self._backoff.reset()
             on_connect()
 
-        async def on_idle() -> None:
-            # No press is no news; the state is asked for as a sign of life
-            # and its answer is not used.
-            await self._client.state()
-
         await self._run(
             on_open,
             lambda event: on_event(ControllerEvent.parse(event)),
-            on_idle,
             on_disconnect,
         )
 
@@ -588,16 +569,8 @@ class VoiceEventStream(_Subscriber):
             self._backoff.reset()
             on_connect()
 
-        async def on_idle() -> None:
-            # No wake word is no news; the state is asked for as a sign of
-            # life and its answer is not used.
-            await self._client.state()
-
         await self._run(
-            on_open,
-            lambda event: on_wake(VoiceWake.parse(event)),
-            on_idle,
-            on_disconnect,
+            on_open, lambda event: on_wake(VoiceWake.parse(event)), on_disconnect
         )
 
 
@@ -619,12 +592,12 @@ class VisualizerStream(_Subscriber):
         client: ChorusClient,
         zone: str,
         *,
-        idle_probe: float,
+        silence: float,
         sleep: Callable[[float], Awaitable[None]],
         rand: Callable[[], float],
     ) -> None:
         """Hold the room whose stream this is."""
-        super().__init__(client, idle_probe=idle_probe, sleep=sleep, rand=rand)
+        super().__init__(client, silence=silence, sleep=sleep, rand=rand)
         self._zone = zone
 
     def _url(self) -> URL:
@@ -656,9 +629,4 @@ class VisualizerStream(_Subscriber):
                 )
             on_frame(frame)
 
-        async def on_idle() -> None:
-            # A quiet room sends nothing; the state is asked for as a sign of
-            # life and its answer is not used.
-            await self._client.state()
-
-        await self._run(on_open, on_event, on_idle, on_disconnect)
+        await self._run(on_open, on_event, on_disconnect)
