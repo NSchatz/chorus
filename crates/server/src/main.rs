@@ -1080,7 +1080,7 @@ fn main() -> ExitCode {
 
     // The advertiser, which answers browses for as long as the run lasts.
     let mut advertiser_threads = 0usize;
-    if let Some(advertiser) = advertiser.take() {
+    if let Some(mut advertiser) = advertiser.take() {
         advertiser_threads = 1;
         let keep = Arc::clone(&keep);
         let registry = Arc::clone(&registry);
@@ -1091,7 +1091,7 @@ fn main() -> ExitCode {
                 return;
             }
             drop(ready);
-            let _ = advertiser.announce();
+            advertiser.announce();
             while keep.load(Ordering::SeqCst) {
                 advertiser.answer_pending();
             }

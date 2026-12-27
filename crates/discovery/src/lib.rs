@@ -13,7 +13,8 @@
 //! # What it is, and what it is not
 //!
 //! [`wire`] is DNS message bytes. [`dnssd`] is the PTR, SRV and TXT convention
-//! RFC 6763 lays out, and the resolver over it. [`net`] is the two sockets.
+//! RFC 6763 lays out, and the resolver over it. [`links`] is the networks this
+//! machine is attached to, and [`net`] is advertising and browsing on them.
 //!
 //! It is not a responder in the full sense of RFC 6762. There is no probing,
 //! no conflict resolution, no known-answer suppression and no cache. Those
@@ -26,6 +27,7 @@
 #![warn(missing_docs)]
 
 pub mod dnssd;
+pub mod links;
 pub mod net;
 pub mod wire;
 

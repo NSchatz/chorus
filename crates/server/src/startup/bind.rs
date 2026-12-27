@@ -9,7 +9,7 @@ use std::sync::Arc;
 use chorus_control::transport::{Transport, ZoneTransports};
 use chorus_control::zones::{Zone, Zones};
 use chorus_discovery::dnssd::{Advertisement, AUDIO_SERVICE, CONTROL_SERVICE};
-use chorus_discovery::net::{advertisable_addresses, Advertiser};
+use chorus_discovery::net::{listen_address, Advertiser};
 use chorus_protocol::v2::session::Identity;
 
 use super::{port_of, Refused, EXIT_ADVERTISE, EXIT_CONFIG, EXIT_CONTROL, EXIT_SOLOIST, EXIT_UPNP};
@@ -410,7 +410,7 @@ fn open_advertiser(
             service: AUDIO_SERVICE.to_string(),
             host: format!("{}.local.", config.instance),
             port: port_of(&config.listen),
-            addresses: advertisable_addresses(&config.listen),
+            addresses: vec![listen_address(&config.listen)],
             txt: vec![
                 ("v".to_string(), chorus_control::CATALOG_VERSION.to_string()),
                 ("ctl".to_string(), port_of(&control_address).to_string()),
@@ -421,15 +421,17 @@ fn open_advertiser(
             service: CONTROL_SERVICE.to_string(),
             host: format!("{}.local.", config.instance),
             port: port_of(&control_address),
-            addresses: advertisable_addresses(&control_address),
+            addresses: vec![listen_address(&control_address)],
             txt: announce::control_txt(server_id),
         },
     ];
     match Advertiser::open(advertisements) {
         Ok(open) => {
+            let addresses: Vec<String> = open.addresses().iter().map(|a| a.to_string()).collect();
             println!(
-                "chorus-server: advertising instances={}",
-                open.instances().join(" ")
+                "chorus-server: advertising instances={} addresses={}",
+                open.instances().join(" "),
+                addresses.join(",")
             );
             Ok(Some(open))
         }

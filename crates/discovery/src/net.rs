@@ -17,10 +17,11 @@
 
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
 use crate::dnssd::{browse_query_bytes, resolve, Advertisement, Service, MDNS_GROUP_V4, MDNS_PORT};
+use crate::links::{own_addresses, towards, Links, Own};
 use crate::wire::{class, rtype, Message};
 
 /// Largest datagram this module will read. RFC 6762 section 17 allows a
@@ -51,114 +52,330 @@ fn failing(what: &str, cause: io::Error) -> DiscoveryError {
     }
 }
 
-/// The multicast socket a server answers browses on.
+/// Question packets one asker is answered in a second, and all askers
+/// together. A question costs its asker little and this server's network an
+/// answer, so there is a bound, as there is for the renderers' searches
+/// (`chorus_upnp::ssdp::SearchLimiter`). A speaker asks twice when it looks for
+/// its server, and a house whose power comes back has all of them ask at once.
+const ANSWERED_A_SECOND: usize = 8;
+const ALL_ANSWERED_A_SECOND: usize = 64;
+
+/// How long a network that was told something is not told it again, whoever
+/// asks: RFC 6762 section 6, "at least one second" between two multicasts of a
+/// record on an interface.
+const TOLD_FOR_MS: u64 = 1_000;
+
+/// The most addresses one answer carries, for an interface with a great many:
+/// an endpoint reads 1472 bytes of it (`firmware/include/chorus/discovery.h`).
+const MAX_ADDRESSES: usize = 8;
+
+/// Where `service` is reached from the network that `here` is this machine's
+/// address on; empty when it is not reached from there.
+fn addresses_on(service: &Advertisement, here: &Own, own: &[Own]) -> Vec<IpAddr> {
+    let mut addresses: Vec<IpAddr> = Vec::new();
+    for listen in &service.addresses {
+        if listen.is_unspecified() {
+            // Every address of this machine; for this network, the ones it has
+            // there. The one the asker's own route leads to goes first: a
+            // resolver that takes one address takes the first.
+            addresses.push(here.address.into());
+            let beside = own
+                .iter()
+                .filter(|o| *o != here && o.interface == here.interface);
+            addresses.extend(beside.map(|o| IpAddr::from(o.address)));
+        } else if !own
+            .iter()
+            .any(|o| *listen == o.address && o.interface != here.interface)
+        {
+            // One address: for its own network, and for all where it is on none
+            // of them (a virtual address, IPv6).
+            addresses.push(*listen);
+        }
+    }
+    addresses.truncate(MAX_ADDRESSES);
+    addresses
+}
+
+/// Whether only this machine can reach `service`: it listens on loopback.
+fn is_for_this_machine_only(service: &Advertisement) -> bool {
+    service.addresses.iter().all(IpAddr::is_loopback)
+}
+
+fn response_on(service: &Advertisement, here: &Own, own: &[Own]) -> Option<Vec<u8>> {
+    let addresses = addresses_on(service, here, own);
+    if addresses.is_empty() {
+        return None;
+    }
+    let here = Advertisement {
+        addresses,
+        ..service.clone()
+    };
+    here.response_bytes().ok()
+}
+
+/// One service somebody asked for, by its place in the list, and whether they
+/// are answered directly rather than on the group.
+type Asked = (usize, bool);
+
+/// One datagram to send, and which of this machine's addresses it leaves from.
+#[derive(Debug, PartialEq, Eq)]
+struct Say {
+    from: Ipv4Addr,
+    to: SocketAddr,
+    bytes: Vec<u8>,
+}
+
+/// What a server says about itself, to whom and how often: all of answering
+/// that needs no socket. Times are milliseconds of a monotonic clock.
+struct Answers {
+    group: SocketAddrV4,
+    services: Vec<Advertisement>,
+    /// Who was answered within the last second, and when.
+    answered: Vec<(u64, Ipv4Addr)>,
+    /// Which interface was told of which service within the last second.
+    told: Vec<(u64, String, usize)>,
+}
+
+impl Answers {
+    /// The services `packet` asks for, each once however often it asks. None
+    /// when it asks for none of them, or its sender has had its share.
+    fn asked(&mut self, packet: &[u8], asker: SocketAddrV4, now_ms: u64) -> Vec<Asked> {
+        let message = match crate::wire::decode(packet) {
+            Ok(message) if !message.is_response() => message,
+            _ => return Vec::new(),
+        };
+        let mut asked = Vec::new();
+        for (index, advertisement) in self.services.iter().enumerate() {
+            let Ok(service) = crate::wire::Name::parse(&advertisement.service) else {
+                continue;
+            };
+            let mut questions = message
+                .questions
+                .iter()
+                .filter(|q| q.name == service && matches!(q.qtype, rtype::PTR | rtype::ANY))
+                .peekable();
+            if questions.peek().is_some() {
+                // Asked with the unicast-response bit (RFC 6762 section 5.4),
+                // or from a port nothing on the group is heard at (section 6.7).
+                let directly = asker.port() != self.group.port()
+                    || questions.all(|q| q.qclass & class::UNICAST_RESPONSE != 0);
+                asked.push((index, directly));
+            }
+        }
+        if !asked.is_empty() && !self.is_within_its_share(*asker.ip(), now_ms) {
+            asked.clear();
+        }
+        asked
+    }
+
+    /// Whether one more packet of `asker` is answered, counting it if so.
+    fn is_within_its_share(&mut self, asker: Ipv4Addr, now_ms: u64) -> bool {
+        self.answered
+            .retain(|(at, _)| now_ms.saturating_sub(*at) < 1_000);
+        let its = self.answered.iter().filter(|(_, a)| *a == asker).count();
+        let within = its < ANSWERED_A_SECOND && self.answered.len() < ALL_ANSWERED_A_SECOND;
+        if within {
+            self.answered.push((now_ms, asker));
+        }
+        within
+    }
+
+    /// The answers to `asker`, who is reached from this machine's address
+    /// `here`: with the addresses each service has on that network.
+    fn answers(
+        &mut self,
+        asked: &[Asked],
+        asker: SocketAddrV4,
+        here: Ipv4Addr,
+        own: &[Own],
+        now_ms: u64,
+    ) -> Vec<Say> {
+        let Some(here) = own.iter().find(|o| o.address == here) else {
+            return Vec::new();
+        };
+        self.told
+            .retain(|(at, _, _)| now_ms.saturating_sub(*at) < TOLD_FOR_MS);
+        let mut say = Vec::new();
+        for &(index, directly) in asked {
+            let service = &self.services[index];
+            // Loopback is an address for this machine alone: nobody else is
+            // told it, and nothing that carries it goes to the group.
+            if is_for_this_machine_only(service) && !(directly && *asker.ip() == here.address) {
+                continue;
+            }
+            let told = |t: &(u64, String, usize)| t.1 == here.interface && t.2 == index;
+            if !directly && self.told.iter().any(told) {
+                continue;
+            }
+            let Some(bytes) = response_on(service, here, own) else {
+                continue;
+            };
+            if !directly {
+                self.told.push((now_ms, here.interface.clone(), index));
+            }
+            say.push(Say {
+                from: here.address,
+                to: SocketAddr::V4(if directly { asker } else { self.group }),
+                bytes,
+            });
+        }
+        say
+    }
+
+    /// Every service, said to every network that reaches it.
+    fn announcements(&self, own: &[Own]) -> Vec<Say> {
+        let mut say = Vec::new();
+        for (index, here) in own.iter().enumerate() {
+            if own[..index].iter().any(|o| o.interface == here.interface) {
+                continue;
+            }
+            for service in &self.services {
+                if is_for_this_machine_only(service) {
+                    continue;
+                }
+                if let Some(bytes) = response_on(service, here, own) {
+                    say.push(Say {
+                        from: here.address,
+                        to: SocketAddr::V4(self.group),
+                        bytes,
+                    });
+                }
+            }
+        }
+        say
+    }
+}
+
+/// The sockets a server answers browses on: one that hears the group, and one
+/// on each network this machine is attached to, which what is said there leaves
+/// by ([`Links`]).
+///
+/// Nothing sent to this machine's own port 5353 is read, only what is asked of
+/// the group, which is heard on the link and nowhere else (RFC 6762 section 3).
 pub struct Advertiser {
-    socket: UdpSocket,
-    advertisements: Vec<Advertisement>,
+    heard: UdpSocket,
+    links: Links,
+    answers: Answers,
+    started: Instant,
 }
 
 impl Advertiser {
-    /// Open the multicast socket and join the group.
+    /// Open the sockets and join the group on every network.
     ///
-    /// Both halves can fail on a host that does not carry multicast, and both
+    /// An advertisement's `addresses` are what the server listens on
+    /// ([`listen_address`]). The unspecified address, "every address of this
+    /// machine", is one that nobody can connect to: each network is told this
+    /// machine's own address there in its place. Loopback is told to this
+    /// machine alone.
+    ///
+    /// Either half can fail on a host that does not carry multicast, and both
     /// are reported by name rather than swallowed: a server told to advertise
     /// and unable to is a server that would otherwise look as though it had.
     pub fn open(advertisements: Vec<Advertisement>) -> Result<Advertiser, DiscoveryError> {
-        let socket =
-            UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT)).map_err(|e| {
-                failing(
-                    &format!("binding UDP port {} for multicast DNS", MDNS_PORT),
-                    e,
-                )
-            })?;
-        socket
-            .join_multicast_v4(&MDNS_GROUP_V4, &Ipv4Addr::UNSPECIFIED)
-            .map_err(|e| failing(&format!("joining the multicast group {}", MDNS_GROUP_V4), e))?;
-        // RFC 6762 section 11: an mDNS packet is sent with an IP TTL of 255.
-        let _ = socket.set_multicast_ttl_v4(255);
-        socket
+        let group = SocketAddrV4::new(MDNS_GROUP_V4, MDNS_PORT);
+        Advertiser::open_on(group, advertisements, own_addresses())
+    }
+
+    fn open_on(
+        group: SocketAddrV4,
+        services: Vec<Advertisement>,
+        own: Vec<Own>,
+    ) -> Result<Advertiser, DiscoveryError> {
+        let heard = UdpSocket::bind(group).map_err(|e| {
+            failing(
+                &format!("binding UDP port {} for multicast DNS", group.port()),
+                e,
+            )
+        })?;
+        heard
             .set_read_timeout(Some(Duration::from_millis(200)))
             .map_err(|e| failing("setting a read timeout on the multicast socket", e))?;
+        // RFC 6762: every response comes from port 5353 (section 6), and with an
+        // IP TTL of 255 (section 11).
+        let mut links = Links::new(group, group.port(), 255);
+        let joined = links.follow(own);
+        if links.own().is_empty() {
+            return Err(failing(
+                &format!("joining the multicast group {}", group.ip()),
+                joined.err().unwrap_or_else(|| {
+                    io::Error::other("this machine has no address on any network")
+                }),
+            ));
+        }
         Ok(Advertiser {
-            socket,
-            advertisements,
+            heard,
+            links,
+            answers: Answers {
+                group,
+                services,
+                answered: Vec::new(),
+                told: Vec::new(),
+            },
+            started: Instant::now(),
         })
     }
 
     /// The service instance names this advertiser answers for.
     pub fn instances(&self) -> Vec<String> {
-        self.advertisements
-            .iter()
-            .map(|a| a.instance_name())
-            .collect()
+        let services = self.answers.services.iter();
+        services.map(Advertisement::instance_name).collect()
     }
 
-    /// Send every advertisement to the group, unsolicited.
-    pub fn announce(&self) -> Result<usize, DiscoveryError> {
-        let mut sent = 0;
-        for advertisement in &self.advertisements {
-            let bytes = advertisement.response_bytes().map_err(|e| {
-                failing(
-                    "encoding an advertisement",
-                    io::Error::new(io::ErrorKind::InvalidData, e.to_string()),
-                )
-            })?;
-            self.socket
-                .send_to(&bytes, SocketAddr::from((MDNS_GROUP_V4, MDNS_PORT)))
-                .map_err(|e| failing("sending an announcement to the multicast group", e))?;
-            sent += 1;
-        }
-        Ok(sent)
-    }
-
-    /// Read whatever has arrived and answer any browse this advertiser knows
-    /// about. Returns how many answers it sent.
-    ///
-    /// Never blocks longer than the socket's read timeout, so the thread that
-    /// runs it can notice it is no longer wanted.
-    pub fn answer_pending(&self) -> usize {
-        let mut answered = 0;
-        let mut scratch = vec![0u8; MAX_DATAGRAM];
-        loop {
-            let (read, from) = match self.socket.recv_from(&mut scratch) {
-                Ok(v) => v,
-                Err(_) => return answered,
-            };
-            let message = match crate::wire::decode(&scratch[..read]) {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            if message.is_response() {
-                continue;
-            }
-            for question in &message.questions {
-                for advertisement in &self.advertisements {
-                    let service = match crate::wire::Name::parse(&advertisement.service) {
-                        Ok(n) => n,
-                        Err(_) => continue,
-                    };
-                    let asks_for_us = question.name == service
-                        && (question.qtype == rtype::PTR || question.qtype == rtype::ANY);
-                    if !asks_for_us {
-                        continue;
-                    }
-                    let bytes = match advertisement.response_bytes() {
-                        Ok(b) => b,
-                        Err(_) => continue,
-                    };
-                    // RFC 6762 section 5.4: a question with the unicast-response
-                    // bit set is answered directly to the asker.
-                    let to = if question.qclass & class::UNICAST_RESPONSE != 0 {
-                        from
-                    } else {
-                        SocketAddr::from((MDNS_GROUP_V4, MDNS_PORT))
-                    };
-                    if self.socket.send_to(&bytes, to).is_ok() {
-                        answered += 1;
+    /// Every address an endpoint may be told now, over all networks.
+    pub fn addresses(&self) -> Vec<IpAddr> {
+        let own = self.links.own();
+        let mut addresses = Vec::new();
+        for service in &self.answers.services {
+            for here in &own {
+                for address in addresses_on(service, here, &own) {
+                    if !addresses.contains(&address) {
+                        addresses.push(address);
                     }
                 }
             }
         }
+        addresses
+    }
+
+    /// Tell every network of every service, unasked. Returns how many
+    /// announcements were sent.
+    pub fn announce(&self) -> usize {
+        let say = self.answers.announcements(&self.links.own());
+        say.iter().filter(|s| self.send(s)).count()
+    }
+
+    /// Wait for one question, and answer it if it asks for a service of this
+    /// advertiser. Returns how many answers it sent.
+    ///
+    /// Never blocks longer than the socket's read timeout, so the thread that
+    /// runs it can notice it is no longer wanted.
+    pub fn answer_pending(&mut self) -> usize {
+        let mut scratch = vec![0u8; MAX_DATAGRAM];
+        let (read, asker) = match self.heard.recv_from(&mut scratch) {
+            Ok((read, SocketAddr::V4(asker))) => (read, asker),
+            _ => return 0,
+        };
+        let now_ms = self.started.elapsed().as_millis() as u64;
+        let asked = self.answers.asked(&scratch[..read], asker, now_ms);
+        if asked.is_empty() {
+            return 0;
+        }
+        let Some(here) = towards(*asker.ip()) else {
+            return 0;
+        };
+        let mut own = self.links.own();
+        if own.iter().all(|o| o.address != here) {
+            // This machine has another address there than when the sockets were
+            // opened.
+            let _ = self.links.follow(own_addresses());
+            own = self.links.own();
+        }
+        let say = self.answers.answers(&asked, asker, here, &own, now_ms);
+        say.iter().filter(|s| self.send(s)).count()
+    }
+
+    fn send(&self, say: &Say) -> bool {
+        self.links.send(say.from, say.to, &say.bytes)
     }
 }
 
@@ -356,22 +573,20 @@ pub fn locate(
     }
 }
 
-/// The addresses a host has that are worth advertising.
-///
-/// Loopback is included on purpose: it is the address every verification in
-/// this repository actually uses, and an advertisement that left it out would
-/// be an advertisement no local check could follow.
-pub fn advertisable_addresses(listen: &str) -> Vec<IpAddr> {
-    match listen.parse::<SocketAddr>() {
-        Ok(SocketAddr::V4(v4)) if !v4.ip().is_unspecified() => vec![IpAddr::V4(*v4.ip())],
-        Ok(SocketAddr::V6(v6)) if !v6.ip().is_unspecified() => vec![IpAddr::V6(*v6.ip())],
-        _ => vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-    }
+/// The address in a `--listen`, as the listener itself will read it, for
+/// [`Advertiser::open`]: unspecified when it says every address, or nothing
+/// that can be read.
+pub fn listen_address(listen: &str) -> IpAddr {
+    let addresses = listen.to_socket_addrs().ok();
+    addresses
+        .and_then(|mut found| found.next())
+        .map_or(Ipv4Addr::UNSPECIFIED.into(), |address| address.ip())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dnssd::{AUDIO_SERVICE, CONTROL_SERVICE};
 
     #[test]
     fn no_discovery_and_no_static_address_names_both() {
@@ -393,15 +608,331 @@ mod tests {
         );
     }
 
+    /// A server's own addresses: a LAN, a second one whose interface has two
+    /// addresses, and a container bridge.
+    fn own() -> Vec<Own> {
+        [
+            ("eth0", "192.0.2.10"),
+            ("docker0", "203.0.113.1"),
+            ("wlan0", "198.51.100.10"),
+            ("wlan0", "198.51.100.200"),
+        ]
+        .map(|(interface, address)| Own {
+            interface: interface.to_string(),
+            address: address.parse().unwrap(),
+        })
+        .to_vec()
+    }
+
+    /// A server advertising both its services, listening on `listen`.
+    fn server(listen: &str) -> Answers {
+        Answers {
+            group: SocketAddrV4::new(MDNS_GROUP_V4, MDNS_PORT),
+            services: [AUDIO_SERVICE, CONTROL_SERVICE]
+                .map(|service| Advertisement {
+                    instance: "chorus".to_string(),
+                    service: service.to_string(),
+                    host: "chorus.local.".to_string(),
+                    port: 4010,
+                    addresses: vec![listen_address(listen)],
+                    txt: Vec::new(),
+                })
+                .to_vec(),
+            answered: Vec::new(),
+            told: Vec::new(),
+        }
+    }
+
+    /// A packet asking for each of `services` in a question of its own.
+    fn questions(services: &[&str], unicast: bool) -> Vec<u8> {
+        let mut message = crate::dnssd::browse_query(AUDIO_SERVICE).unwrap();
+        message.questions = services
+            .iter()
+            .map(|service| crate::dnssd::browse_query(service).unwrap())
+            .flat_map(|query| query.questions)
+            .collect();
+        for question in &mut message.questions {
+            question.qclass |= if unicast { class::UNICAST_RESPONSE } else { 0 };
+        }
+        crate::wire::encode(&message).unwrap()
+    }
+
+    /// What `packet` from `asker` is answered with at `now_ms`, the route to
+    /// the asker leaving from `here`.
+    fn say(server: &mut Answers, packet: &[u8], asker: &str, here: &str, now_ms: u64) -> Vec<Say> {
+        let asker = asker.parse().unwrap();
+        let asked = server.asked(packet, asker, now_ms);
+        server.answers(&asked, asker, here.parse().unwrap(), &own(), now_ms)
+    }
+
+    /// The addresses in an answer, whichever service it is for.
+    fn told(say: &Say) -> Vec<String> {
+        let services = [AUDIO_SERVICE, CONTROL_SERVICE];
+        let mut found = services
+            .iter()
+            .flat_map(|s| resolve(&say.bytes, s).unwrap());
+        let one = found.next().expect("an answer names an instance");
+        one.addresses.iter().map(|a| a.to_string()).collect()
+    }
+
+    /// The addresses a speaker at `asker` is told by a server listening on
+    /// `listen`; empty when it is not answered.
+    fn told_to(listen: &str, asker: &str, here: &str) -> Vec<String> {
+        let packet = questions(&[AUDIO_SERVICE], true);
+        let asker = format!("{asker}:40000");
+        let say = say(&mut server(listen), &packet, &asker, here, 0);
+        assert!(say.len() <= 1);
+        say.iter().flat_map(told).collect()
+    }
+
     #[test]
-    fn the_address_advertised_for_a_wildcard_listen_is_the_loopback_one() {
-        assert_eq!(
-            advertisable_addresses("0.0.0.0:4010"),
-            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]
+    fn an_asker_is_told_the_address_this_machine_has_on_its_network() {
+        let every = ["0.0.0.0:4010", "[::]:4010"];
+        for listen in every {
+            for (asker, here, expected) in [
+                ("192.0.2.50", "192.0.2.10", vec!["192.0.2.10"]),
+                ("203.0.113.7", "203.0.113.1", vec!["203.0.113.1"]),
+                // Both of the interface's, the one on the asker's route first.
+                (
+                    "198.51.100.201",
+                    "198.51.100.200",
+                    vec!["198.51.100.200", "198.51.100.10"],
+                ),
+                // This machine asks itself.
+                ("192.0.2.10", "192.0.2.10", vec!["192.0.2.10"]),
+                // A network this machine has no socket on.
+                ("192.0.2.50", "192.0.2.99", vec![]),
+            ] {
+                assert_eq!(told_to(listen, asker, here), expected, "{listen} {asker}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_on_one_address_gives_that_one_where_it_can_be_reached() {
+        let listen = "192.0.2.10:4010";
+        assert_eq!(told_to(listen, "192.0.2.50", "192.0.2.10"), ["192.0.2.10"]);
+        assert!(told_to(listen, "203.0.113.7", "203.0.113.1").is_empty());
+        // An address of no attached network is as good on one as on another.
+        for elsewhere in ["192.0.2.77:4010", "[2001:db8::7]:4010"] {
+            let expected = [listen_address(elsewhere).to_string()];
+            assert_eq!(told_to(elsewhere, "192.0.2.50", "192.0.2.10"), expected);
+            assert_eq!(told_to(elsewhere, "203.0.113.7", "203.0.113.1"), expected);
+        }
+    }
+
+    #[test]
+    fn a_server_on_loopback_is_told_to_this_machine_and_to_no_network() {
+        for (listen, address) in [("127.0.0.1:4010", "127.0.0.1"), ("[::1]:4010", "::1")] {
+            assert_eq!(told_to(listen, "192.0.2.10", "192.0.2.10"), [address]);
+            assert!(told_to(listen, "192.0.2.50", "192.0.2.10").is_empty());
+            // An answer on the group is one to the network, whoever asked.
+            let packet = questions(&[AUDIO_SERVICE], false);
+            let mut server = server(listen);
+            let asker = "192.0.2.10:5353";
+            assert_eq!(say(&mut server, &packet, asker, "192.0.2.10", 0), []);
+            assert_eq!(server.announcements(&own()), []);
+        }
+    }
+
+    #[test]
+    fn each_network_is_announced_to_with_its_own_addresses() {
+        let said = |listen: &str| -> Vec<(String, Vec<String>)> {
+            let say = server(listen).announcements(&own());
+            let group = SocketAddr::from((MDNS_GROUP_V4, MDNS_PORT));
+            assert!(say.iter().all(|s| s.to == group), "{say:?}");
+            say.iter().map(|s| (s.from.to_string(), told(s))).collect()
+        };
+        let mut expected = Vec::new();
+        for (from, addresses) in [
+            ("192.0.2.10", vec!["192.0.2.10"]),
+            ("203.0.113.1", vec!["203.0.113.1"]),
+            ("198.51.100.10", vec!["198.51.100.10", "198.51.100.200"]),
+        ] {
+            let addresses: Vec<String> = addresses.iter().map(|a| a.to_string()).collect();
+            // One for each of the two services.
+            expected.push((from.to_string(), addresses.clone()));
+            expected.push((from.to_string(), addresses));
+        }
+        assert_eq!(said("0.0.0.0:4010"), expected);
+        assert_eq!(said("192.0.2.10:4010"), expected[..2]);
+    }
+
+    #[test]
+    fn an_answer_goes_to_the_asker_or_to_the_group_as_it_was_asked_for() {
+        let to = |unicast: bool, port: u16| {
+            let packet = questions(&[AUDIO_SERVICE], unicast);
+            let asker = format!("192.0.2.50:{port}");
+            say(
+                &mut server("0.0.0.0:4010"),
+                &packet,
+                &asker,
+                "192.0.2.10",
+                0,
+            )[0]
+            .to
+        };
+        let group = SocketAddr::from((MDNS_GROUP_V4, MDNS_PORT));
+        assert_eq!(to(false, MDNS_PORT), group);
+        assert_eq!(to(true, MDNS_PORT).to_string(), "192.0.2.50:5353");
+        // From another port, the asker is not one that hears the group.
+        assert_eq!(to(false, 40000).to_string(), "192.0.2.50:40000");
+    }
+
+    #[test]
+    fn a_packet_gets_one_answer_for_each_service_it_asks_for() {
+        let mut server = server("0.0.0.0:4010");
+        let mut count = |services: &[&str]| {
+            let packet = questions(services, true);
+            say(&mut server, &packet, "192.0.2.50:40000", "192.0.2.10", 0).len()
+        };
+        assert_eq!(count(&[AUDIO_SERVICE]), 1);
+        assert_eq!(count(&[AUDIO_SERVICE; 240]), 1);
+        let both = [[CONTROL_SERVICE; 100], [AUDIO_SERVICE; 100]].concat();
+        assert_eq!(count(&both), 2);
+        assert_eq!(count(&["_http._tcp.local."]), 0);
+        assert_eq!(count(&[]), 0);
+    }
+
+    #[test]
+    fn an_asker_is_answered_so_many_times_in_a_second() {
+        let mut server = server("0.0.0.0:4010");
+        let packet = questions(&[AUDIO_SERVICE], true);
+        let mut answered = |asker: u8, now_ms: u64| {
+            let asker = format!("192.0.2.{asker}:40000");
+            say(&mut server, &packet, &asker, "192.0.2.10", now_ms).len() == 1
+        };
+        for i in 0..20 {
+            assert_eq!(answered(50, i), i < ANSWERED_A_SECOND as u64, "{i}");
+        }
+        assert!(answered(51, 20), "another asker has a share of its own");
+        assert!(!answered(50, 999));
+        assert!(answered(50, 1_000), "a second after its first");
+        // All askers together have a bound too.
+        let within = (60..=250).filter(|asker| answered(*asker, 5_000)).count();
+        assert_eq!(within, ALL_ANSWERED_A_SECOND);
+        assert!(answered(250, 6_000));
+    }
+
+    #[test]
+    fn a_network_hears_the_same_records_once_in_a_second() {
+        let mut server = server("0.0.0.0:4010");
+        let mut heard = |service: &str, asker: &str, here: &str, now_ms: u64| {
+            let packet = questions(&[service], false);
+            say(&mut server, &packet, asker, here, now_ms).len()
+        };
+        let (lan, wifi) = (
+            ("192.0.2.50:5353", "192.0.2.10"),
+            ("198.51.100.9:5353", "198.51.100.10"),
         );
+        assert_eq!(heard(AUDIO_SERVICE, lan.0, lan.1, 0), 1);
+        assert_eq!(heard(AUDIO_SERVICE, "192.0.2.51:5353", lan.1, 999), 0);
+        assert_eq!(heard(CONTROL_SERVICE, lan.0, lan.1, 999), 1);
+        assert_eq!(heard(AUDIO_SERVICE, wifi.0, wifi.1, 999), 1);
+        assert_eq!(heard(AUDIO_SERVICE, lan.0, lan.1, 1_000), 1);
+    }
+
+    /// An advertiser over real sockets on this machine's loopback interface,
+    /// on a group and a port of the test's own.
+    fn on_loopback(listen: &str) -> Advertiser {
+        let own = vec![Own {
+            interface: "lo".to_string(),
+            address: Ipv4Addr::LOCALHOST,
+        }];
+        let mut refused = None;
+        for _ in 0..20 {
+            // The port is one the kernel finds free for the group; the socket
+            // on loopback wants the same one, which may be taken there.
+            let group = Ipv4Addr::new(239, 255, 67, 62);
+            let free = UdpSocket::bind((group, 0)).unwrap();
+            let group = SocketAddrV4::new(group, free.local_addr().unwrap().port());
+            drop(free);
+            match Advertiser::open_on(group, server(listen).services, own.clone()) {
+                Ok(advertiser) => return advertiser,
+                Err(e) => refused = Some(e),
+            }
+        }
+        panic!("no port was free twenty times over: {refused:?}")
+    }
+
+    #[test]
+    fn over_real_sockets_an_asker_is_answered_from_the_groups_port() {
+        let mut advertiser = on_loopback("127.0.0.1:4010");
+        let group = advertiser.answers.group;
+        let asker = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        asker
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        asker
+            .send_to(&questions(&[AUDIO_SERVICE], true), group)
+            .unwrap();
+        // The question is on its way to the socket, or there already.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while advertiser.answer_pending() == 0 {
+            assert!(Instant::now() < deadline, "the question was never heard");
+        }
+        let mut scratch = [0u8; MAX_DATAGRAM];
+        let (read, from) = asker.recv_from(&mut scratch).unwrap();
         assert_eq!(
-            advertisable_addresses("192.0.2.40:4010"),
-            vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 40))]
+            from,
+            SocketAddr::from((Ipv4Addr::LOCALHOST, group.port())),
+            "RFC 6762 section 6: a response comes from the group's port"
         );
+        let found = resolve(&scratch[..read], AUDIO_SERVICE).unwrap();
+        assert_eq!(found[0].socket_address().unwrap(), "127.0.0.1:4010");
+    }
+
+    #[test]
+    fn over_real_sockets_an_announcement_leaves_by_the_network_it_is_for() {
+        // An address of none of this machine's networks is announced on all of
+        // them; here that is loopback, which is not where multicast goes by
+        // itself, and the group is joined there and nowhere else.
+        let advertiser = on_loopback("192.0.2.77:4010");
+        assert_eq!(advertiser.addresses(), [IpAddr::from([192, 0, 2, 77])]);
+        assert_eq!(advertiser.announce(), 2);
+        let heard = &advertiser.heard;
+        heard
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut scratch = [0u8; MAX_DATAGRAM];
+        let (read, from) = heard.recv_from(&mut scratch).unwrap();
+        let port = advertiser.answers.group.port();
+        assert_eq!(from, SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+        let found = resolve(&scratch[..read], AUDIO_SERVICE).unwrap();
+        assert_eq!(found[0].socket_address().unwrap(), "192.0.2.77:4010");
+    }
+
+    #[test]
+    fn a_taken_port_is_refused_by_name() {
+        let first = on_loopback("127.0.0.1:4010");
+        let group = first.answers.group;
+        let second = Advertiser::open_on(group, Vec::new(), first.links.own());
+        let refused = second.err().expect("one program has the port").to_string();
+        let expected = format!("binding UDP port {} for multicast DNS: ", group.port());
+        assert!(refused.starts_with(&expected), "{refused}");
+    }
+
+    #[test]
+    fn a_machine_with_no_network_is_told_so() {
+        let group = SocketAddrV4::new(Ipv4Addr::new(239, 255, 67, 62), 0);
+        let refused = Advertiser::open_on(group, Vec::new(), Vec::new());
+        assert_eq!(
+            refused.err().expect("nowhere to advertise").to_string(),
+            "joining the multicast group 239.255.67.62: this machine has no address on any network"
+        );
+    }
+
+    #[test]
+    fn a_listen_address_is_read_as_the_listener_reads_it() {
+        for (listen, expected) in [
+            ("0.0.0.0:4010", "0.0.0.0"),
+            ("192.0.2.40:4010", "192.0.2.40"),
+            ("127.0.0.1:4010", "127.0.0.1"),
+            ("[::]:4010", "::"),
+            ("nothing that can be read", "0.0.0.0"),
+        ] {
+            assert_eq!(listen_address(listen).to_string(), expected, "{listen}");
+        }
+        assert!(listen_address("localhost:4010").is_loopback());
     }
 }
