@@ -175,6 +175,7 @@ int main(int argc, char **argv)
     config.sync_interval_ms = sync.sync_interval_ms;
     config.filter_window = sync.filter_window;
     config.smoothing_alpha = sync.smoothing_alpha;
+    config.max_rtt_us = sync.max_rtt_us;
     const char *capture_path = NULL;
     chorus_endpoint_two_way_t two_way = committed.two_way;
     chorus_session_health_unknown(&stated_health);

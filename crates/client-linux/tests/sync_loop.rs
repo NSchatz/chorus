@@ -725,6 +725,61 @@ fn the_sweep_that_fixed_the_window_the_alpha_and_the_interval_reruns() {
 // -------------------------------------------------------------------------
 
 #[test]
+fn every_committed_exchange_gets_its_verdict() {
+    // The table the C endpoint reads too (firmware/tests/test_sync.c): the same four stamps get
+    // the same verdict on both, and an accepted exchange the same round trip and offset.
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sync/exchanges");
+    let mut judged = 0;
+    for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {}", dir.display(), e)) {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "table") {
+            continue;
+        }
+        for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let at = format!("{}:{}", path.display(), i + 1);
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(fields.len(), 8, "{} is one exchange: {}", at, line);
+            let stamp = |n: usize| -> u64 {
+                let field = fields[n];
+                field
+                    .parse()
+                    .unwrap_or_else(|e| panic!("{}: '{}': {}", at, field, e))
+            };
+            let mut loop_ = SyncLoop::new(SyncConfig {
+                max_rtt_ns: stamp(0) * 1_000,
+                ..sync()
+            });
+            let verdict = loop_.offer(&TimeSync {
+                t0_ns: stamp(1),
+                t1_ns: stamp(2),
+                t2_ns: stamp(3),
+                t3_ns: stamp(4),
+            });
+            let got = match verdict {
+                ExchangeVerdict::Accepted { rtt_ns, offset_ns } => [
+                    "accepted".to_string(),
+                    rtt_ns.to_string(),
+                    offset_ns.to_string(),
+                ],
+                ExchangeVerdict::Discarded(reason) => {
+                    [reason.name().to_string(), "-".to_string(), "-".to_string()]
+                }
+            };
+            assert_eq!(got, fields[5..], "{}", at);
+            judged += 1;
+        }
+    }
+    assert!(
+        judged >= 15,
+        "only {} committed exchanges were found",
+        judged
+    );
+}
+
+#[test]
 fn an_exchange_that_cannot_be_a_round_trip_is_discarded_and_the_window_carries_on() {
     let config = sync();
     let mut loop_ = SyncLoop::new(config);

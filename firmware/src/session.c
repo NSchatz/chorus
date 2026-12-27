@@ -6,6 +6,7 @@
 #include "chorus/noise.h"
 #include "chorus/protocol.h"
 #include "chorus/protocol_v2.h"
+#include "chorus/sync_exchange.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -1192,10 +1193,7 @@ typedef struct {
     chorus_decoder_t *decoder;
     uint8_t codec_config[64];
     uint64_t output_delay_ns;
-    int exchange_outstanding;
-    uint64_t pending_t0_ns;
-    uint64_t next_exchange_ns;
-    chorus_offset_filter_t *filter;
+    chorus_sync_exchange_t *exchange;
 } stream_state_t;
 
 /* One decoded frame from inside a record. Returns 0 to carry on, or -1 with
@@ -1236,34 +1234,33 @@ static int handle_inner(session_state_t *state, stream_state_t *stream,
         return 0;
     }
     case CHORUS_V2_TIME_SYNC: {
-        if (!stream->exchange_outstanding) {
-            return 0;
-        }
-        chorus_time_sync_t exchange = frame->message.as.time_sync;
+        chorus_time_sync_t stamps = frame->message.as.time_sync;
         /* t3 is the endpoint's own receive stamp on the endpoint's clock. The
          * server cannot know it and one that invented it would be handing us
          * a round trip it made up. */
-        exchange.t3_ns = chorus_monotonic_now_ns();
-        if (exchange.t0_ns == stream->pending_t0_ns) {
-            uint64_t rtt = chorus_time_sync_rtt_ns(&exchange);
-            int64_t offset = chorus_time_sync_offset_ns(&exchange);
-            double filtered = chorus_offset_filter_push(stream->filter, (double)exchange.t3_ns,
-                                                        (double)rtt, (double)offset);
-            const chorus_sample_t *selected = chorus_offset_filter_selected(stream->filter);
-            state->telemetry.offset_known = 1;
-            state->telemetry.offset_ns = (int64_t)filtered;
-            state->telemetry.round_trip_ns = (selected == NULL) ? rtt : (uint64_t)selected->rtt_ns;
-            /* Half the round trip of the sample the offset came FROM, which
-             * RFC 5905 section 4 makes the bound on that offset. */
-            state->telemetry.bound_ns = state->telemetry.round_trip_ns / 2;
-            state->telemetry.exchanges++;
-            if (config->playout != NULL) {
-                /* The loop forms its error from this offset (playout.h). */
-                chorus_playout_set_offset(config->playout, filtered, exchange.t3_ns);
-            }
-            stream->exchange_outstanding = 0;
-            stream->next_exchange_ns =
-                chorus_monotonic_now_ns() + (uint64_t)config->sync_interval_ms * 1000000ull;
+        stamps.t3_ns = chorus_monotonic_now_ns();
+        double filtered = 0.0;
+        if (chorus_sync_exchange_answer(stream->exchange, &stamps, &filtered) !=
+            CHORUS_SYNC_EXCHANGE_ACCEPTED) {
+            state->telemetry.discarded++;
+            return 0;
+        }
+        const chorus_sample_t *selected = chorus_offset_filter_selected(&stream->exchange->filter);
+        int first = !state->telemetry.offset_known;
+        state->telemetry.offset_known = 1;
+        state->telemetry.offset_ns = (int64_t)filtered;
+        state->telemetry.round_trip_ns =
+            (selected == NULL) ? chorus_time_sync_rtt_ns(&stamps) : (uint64_t)selected->rtt_ns;
+        /* Half the round trip of the sample the offset came FROM, which
+         * RFC 5905 section 4 makes the bound on that offset. */
+        state->telemetry.bound_ns = state->telemetry.round_trip_ns / 2;
+        state->telemetry.exchanges++;
+        if (config->playout != NULL) {
+            /* The loop forms its error from this offset (playout.h). */
+            chorus_playout_set_offset(config->playout, filtered, stamps.t3_ns);
+        }
+        if (first) {
+            publish(state, "clock-known");
         }
         return 0;
     }
@@ -1281,6 +1278,7 @@ static int handle_inner(session_state_t *state, stream_state_t *stream,
             memcpy(map, f->channel_map, n);
             chorus_playout_set_stream_layout(config->playout, (uint32_t)n, map);
         }
+        chorus_sync_exchange_ask_now(stream->exchange);
         chorus_codec_close(stream->decoder);
         stream->decoder = NULL;
         if (f->codec != CHORUS_V2_CODEC_PCM) {
@@ -1563,8 +1561,9 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
         }
     }
 
-    static chorus_offset_filter_t filter;
-    chorus_offset_filter_init(&filter, config->filter_window, config->smoothing_alpha);
+    static chorus_sync_exchange_t exchange;
+    chorus_sync_exchange_init(&exchange, config->filter_window, config->smoothing_alpha,
+                              config->sync_interval_ms, config->max_rtt_us);
 
     static uint8_t buffer[CHORUS_SESSION_BUFFER];
     receive_t rx = {buffer, sizeof(buffer), 0};
@@ -1687,6 +1686,10 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
         }
         have_been_up = 1;
         went_down_ns = 0;
+        /* The offset to the last session's server says nothing about this one,
+         * which may be the same server started again with its clock at zero. */
+        chorus_sync_exchange_begin(&exchange, chorus_monotonic_now_ns());
+        state.telemetry.offset_known = 0;
         publish(&state, "link-up");
         /* The server that just proved its pinned key is the one discovery
          * falls back to next boot (chorus/identity.h). Written only when it
@@ -1724,8 +1727,7 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
         uint64_t chunks_at_connect = state.telemetry.chunks_received;
         stream_state_t stream;
         memset(&stream, 0, sizeof(stream));
-        stream.filter = &filter;
-        stream.next_exchange_ns = chorus_monotonic_now_ns();
+        stream.exchange = &exchange;
         uint64_t next_telemetry_ns = chorus_monotonic_now_ns();
         telemetry_baseline(&state);
 
@@ -1734,14 +1736,11 @@ int chorus_session_run(const chorus_session_config_t *config, chorus_session_res
             if (run_ns != 0 && now_ns - started_ns >= run_ns) {
                 break;
             }
-            if (!stream.exchange_outstanding && now_ns >= stream.next_exchange_ns) {
-                stream.pending_t0_ns = chorus_monotonic_now_ns();
-                if (send_time_sync_request(&state, fd, &transport.send, stream.pending_t0_ns) !=
+            if (chorus_sync_exchange_due(&exchange, now_ns) &&
+                send_time_sync_request(&state, fd, &transport.send, chorus_monotonic_now_ns()) !=
                     0) {
-                    why = "send-failed";
-                    break;
-                }
-                stream.exchange_outstanding = 1;
+                why = "send-failed";
+                break;
             }
             if (now_ns >= next_telemetry_ns) {
                 if (send_telemetry(&state, fd, &transport.send) != 0) {

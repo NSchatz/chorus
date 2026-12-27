@@ -29,8 +29,9 @@ static int from_conf(chorus_sync_conf_t *out, const chorus_conf_t *conf, char *d
         chorus_conf_u32(conf, "mute_us", &out->mute_us, detail, detail_len) != CHORUS_CONF_OK) {
         return -1;
     }
-    if (out->filter_window == 0 || out->sync_interval_ms == 0) {
-        snprintf(detail, detail_len, "%s: filter_window and sync_interval_ms must be above zero",
+    if (out->filter_window == 0 || out->sync_interval_ms == 0 || out->max_rtt_us == 0) {
+        snprintf(detail, detail_len,
+                 "%s: filter_window, sync_interval_ms and max_rtt_us must be above zero",
                  conf->path);
         return -1;
     }

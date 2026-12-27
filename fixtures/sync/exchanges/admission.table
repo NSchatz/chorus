@@ -1,0 +1,44 @@
+# What an endpoint makes of one answered time_sync request (docs/protocol.md, "0x01 time sync").
+#
+# Both endpoints must give every line the same verdict, and an accepted one the same round trip
+# and offset: crates/client-linux/tests/sync_loop.rs and firmware/tests/test_sync.c walk this
+# directory. The numbers follow from the formulas in docs/protocol.md, not from either core.
+#
+# One exchange per line: the ceiling (config/sync.conf's max_rtt_us), the four stamps, the verdict,
+# and for an accepted exchange its rtt_ns and offset_ns (`-` for the others). t0 and t3 are the
+# endpoint's clock, up for an hour in most lines; t1 and t2 are the server's.
+#
+# max_rtt_us t0_ns t1_ns t2_ns t3_ns verdict rtt_ns offset_ns
+
+# A server up for two days, 1 ms away each way, which held the request for 50 us.
+100000 3600000000000 172800001000000 172800001050000 3600002050000 accepted 2000000 169200000000000
+# The same path to a server that started a second ago: its clock is far behind the endpoint's.
+100000 3600000000000 1001000000 1001050000 3600002050000 accepted 2000000 -3599000000000
+# Held for 3 s by a busy server: the time it says it held is not time on the road.
+100000 3600000000000 5000000000 8000000000 3603002000000 accepted 2000000 -3595001000000
+# Nothing left for the road at all: the least a round trip can be, and still one.
+100000 3600000000000 5000000000 5000050000 3600000050000 accepted 0 -3595000000000
+
+# The ceiling itself is admitted, one nanosecond more is not.
+100000 3600000000000 5000000000 5000000000 3600100000000 accepted 100000000 -3595050000000
+100000 3600000000000 5000000000 5000000000 3600100000001 round-trip-above-ceiling - -
+# Four seconds on the road, as after a Wi-Fi outage: it would put the clock out by up to two.
+100000 3600000000000 5000000000 5000050000 3604000000000 round-trip-above-ceiling - -
+# The ceiling is the configured one: 30 ms against 20.
+20000 3600000000000 5000000000 5000050000 3600030050000 round-trip-above-ceiling - -
+
+# An odd number of nanoseconds is halved toward zero, whatever the signs of its two halves.
+100000 3600000000000 7200000000000 7200000000007 3600002000008 accepted 2000001 3599998999999
+100000 7200000000000 3600000000000 3600000000007 7200002000008 accepted 2000001 -3600001000000
+100000 3600000000000 3600000000003 3600000000003 3600000000007 accepted 7 0
+
+# Received at, or before, the moment it was asked.
+100000 3600000000000 5000000000 5000050000 3600000000000 client-interval-not-positive - -
+100000 3600000000000 5000000000 5000050000 3599000000000 client-interval-not-positive - -
+# Answered before it was received.
+100000 3600000000000 5000050000 5000049999 3600002000000 server-interval-negative - -
+# Held for longer than the whole exchange took.
+100000 3600000000000 5000000000 5002000001 3600002000000 round-trip-underflows - -
+# Wrong in two ways: the first of these reasons is the one named.
+100000 3600000000000 5000050000 5000000000 3599999999999 client-interval-not-positive - -
+100000 3600000000000 5000050000 5000000000 3604000000000 server-interval-negative - -

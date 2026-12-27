@@ -151,8 +151,8 @@ publish the images.
 ## 9. Shared fixtures
 
 Protocol, sync and DSP behaviour is specified by files that both the Rust and the C
-implementations read: `fixtures/protocol`, `fixtures/sync`, `fixtures/sync/crosscheck`, and
-`fixtures/dsp` from goal 12. A behaviour change adds or changes a fixture, never a constant in
+implementations read: `fixtures/protocol`, `fixtures/sync`, `fixtures/sync/crosscheck`,
+`fixtures/sync/exchanges`, and `fixtures/dsp` from goal 12. A behaviour change adds or changes a fixture, never a constant in
 one language only. `check-shared-fixtures.sh` holds each directory to a Rust reader and a C
 reader and fails on a file of a kind neither reads. `fixtures/control`,
 `fixtures/measure`, `fixtures/schedule`, `fixtures/roomfit` and `fixtures/cec` are Rust-only by declaration (the endpoint does not speak them yet; room-correction fitting runs on the server; CEC runs on the Linux hub alone).

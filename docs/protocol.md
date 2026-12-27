@@ -142,6 +142,13 @@ that invented one would be handing the client a round trip it made up. The
 client stamps `t3` where the reply arrives, and only then is the exchange four
 timestamps.
 
+**What a client keeps.** Its window is the session's: a server's timeline
+starts with its process, so a client that connects again starts with an empty
+one. It asks again at every interval whether or not the last request was
+answered, since a server under load may drop an answer. And it discards an
+answer whose stamps cannot be a round trip, or whose round trip is longer than
+`max_rtt_us` (`config/sync.conf`); `fixtures/sync/exchanges/` says which.
+
 ### 0x02 audio chunk
 
 A 32-byte chunk header followed by PCM. Minimum payload length is 33 bytes: a

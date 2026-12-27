@@ -1,0 +1,2 @@
+- An ESP32 speaker plays in time again as soon as a restarted server answers it; it could play up to two minutes at the wrong moment, or stay silent, because it still counted on the old server's clock.
+- An ESP32 speaker keeps following the server's clock after an answer to it is lost, or arrives far too late to be true.

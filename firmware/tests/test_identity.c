@@ -531,6 +531,7 @@ static void the_session_takes_its_identity_from_the_store(void)
     config.sync_interval_ms = 500;
     config.filter_window = 8;
     config.smoothing_alpha = 0.1;
+    config.max_rtt_us = 100000;
     config.event_log_path = log_path;
     config.store = &store;
     relocate_probe_t probe = {0};

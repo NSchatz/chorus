@@ -163,6 +163,9 @@ typedef struct {
      * Both come from config/sync.conf, so both endpoints filter the same way. */
     uint32_t filter_window;
     double smoothing_alpha;
+    /* The longest round trip an exchange may report and still be believed, in
+     * microseconds; config/sync.conf's too. */
+    uint32_t max_rtt_us;
     /* Where to write one telemetry line per event. NULL prints nothing. */
     const char *event_log_path;
 

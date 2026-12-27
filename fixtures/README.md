@@ -246,6 +246,17 @@ make sync-vectors     # regenerate every vector from its scenario
 every committed file byte for byte, so that target is for changing a scenario
 and never for making a red assertion green.
 
+### `sync/exchanges/`
+
+What an endpoint makes of one answered `time_sync` request, before its filter
+sees it: `*.table` files, one exchange per line (the ceiling on the round trip,
+the four stamps, the verdict and, for an accepted one, its round trip and
+offset), `#` starts a comment. The Linux client
+(`crates/client-linux/tests/sync_loop.rs`) and the ESP32-S3 endpoint
+(`firmware/tests/test_sync.c`) both walk the directory and must agree with every
+line. Written by hand from the formulas in `docs/protocol.md`; a new case is a
+new line.
+
 ## `measure/`
 
 The measurement harness's inputs, in pairs: a `.params` file in the same

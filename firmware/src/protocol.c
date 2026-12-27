@@ -120,6 +120,11 @@ int64_t chorus_time_sync_offset_ns(const chorus_time_sync_t *ts)
      * exactly as an i128 division by 2 does. */
     int64_t half = (a / 2) + (b / 2);
     int64_t rest = (a % 2) + (b % 2);
+    /* The sum is 2 * half + rest. An odd one of the other sign than its rest
+     * would be left a nanosecond past the division it stands for. */
+    if ((rest == 1 && half < 0) || (rest == -1 && half > 0)) {
+        return half + rest;
+    }
     return half + rest / 2;
 }
 

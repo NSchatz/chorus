@@ -69,6 +69,7 @@ LIB_SRC := \
 	$(FW)/src/lowlat.c \
 	$(FW)/src/sync_rng.c \
 	$(FW)/src/sync_servo.c \
+	$(FW)/src/sync_exchange.c \
 	$(FW)/src/sync_sim.c \
 	$(FW)/src/sync_scenario.c \
 	$(FW)/src/i2s.c \

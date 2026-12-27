@@ -455,6 +455,8 @@ static void test_hook_and_error(void)
     /* A fresh stream, so the block below is audio rather than the step's
      * silence. */
     chorus_playout_reset_stream(&p);
+    chorus_playout_stats(&p, &st);
+    chorus_check(!st.error_known, "a new stream has no playout error until the loop forms one");
     p.acquired = 1; /* placed on the timeline, as by a zero-error tick */
     (void)chorus_playout_offer(&p, ts, 1, CHORUS_FMT_PCM_S24LE, 2, RATE, pcm, CHUNK_FRAMES);
     uint32_t audio = chorus_playout_fill(&p, block, DMA_FRAMES);
@@ -720,6 +722,21 @@ static void test_marker_and_fifo(void)
                  "the DMA ran dry (%" PRIu64 " frames starved): the boundary is dropped, %" PRIu64
                  " missed",
                  st.starved_frames, st.marker_missed);
+
+    chorus_section("a restarted server counts from zero, and its boundaries are marked again");
+    chorus_playout_reset_stream(&p);
+    p.acquired = 1;
+    /* The last boundary marked was the old server's seventh second. This one
+     * is two seconds old: its second falls 1 ms into the chunk. */
+    (void)chorus_playout_offer(&p, 2000000000ull - 1000000ull, 1, CHORUS_FMT_PCM_S24LE, 2, RATE,
+                               pcm, CHUNK_FRAMES);
+    (void)chorus_playout_fill(&p, block, DMA_FRAMES);
+    chorus_playout_stats(&p, &st);
+    chorus_check(st.marker_armed == 2 && p.marker_pending == 1u &&
+                     st.marker_last_boundary_ns == 2000000000ull,
+                 "a new stream arms the boundary at %" PRIu64 " ns after the old one's at 7 s "
+                 "(%" PRIu64 " armed)",
+                 st.marker_last_boundary_ns, st.marker_armed);
 
     chorus_section("the marker off");
     chorus_playout_config_t off = make_config();

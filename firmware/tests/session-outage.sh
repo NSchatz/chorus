@@ -314,6 +314,20 @@ check "new-connection-resumed-playback" \
 check "new-connection-re-established-the-exchange" \
     "$([ "${EXCHANGES:-0}" -ge 2 ] && echo 1 || echo 0)" \
     "$EXCHANGES time-sync exchanges completed across the two connections"
+# The offset is the server's clock minus the endpoint's, and a server's clock
+# starts with its process. The first server was still answering when it was
+# killed, and the second was started 10 s later, so the offset falls by at least
+# those 10 s: compared at the first exchange of each connection, less the 100 ms
+# (config/sync.conf's max_rtt_us) that two exchanges can be wrong by between them.
+# An endpoint that kept anything of the old server's clock falls short by seconds.
+mapfile -t OFFSETS < <(sed -n 's/.* offset_ns=\(-\{0,1\}[0-9]\{1,\}\) .*event=clock-known.*/\1/p' "$LOG")
+OFFSET_FELL_NS=0
+if [ "${#OFFSETS[@]}" -ge 2 ]; then
+    OFFSET_FELL_NS=$(( OFFSETS[0] - OFFSETS[-1] ))
+fi
+check "new-connection-took-the-new-servers-clock" \
+    "$([ "$OFFSET_FELL_NS" -ge 9900000000 ] && echo 1 || echo 0)" \
+    "the clock offset fell by $OFFSET_FELL_NS ns between the first exchanges of ${#OFFSETS[@]} connections"
 check "new-connection-attempts-are-bounded" \
     "$([ "${ATTEMPTS:-0}" -le 2000 ] && echo 1 || echo 0)" \
     "$ATTEMPTS attempts in total, which is a backoff and not a spin"

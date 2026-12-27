@@ -56,6 +56,7 @@ shared=(
     "fixtures/protocol|hex fields|crates/protocol/tests|firmware/tests/test_protocol.c"
     "fixtures/sync|cfg|crates/sync/tests crates/sync/src/crosscheck.rs|firmware/tests/test_sync.c"
     "fixtures/sync/crosscheck|expected|crates/sync/tests crates/sync/src/crosscheck.rs|firmware/tests/test_sync.c"
+    "fixtures/sync/exchanges|table|crates/client-linux/tests|firmware/tests/test_sync.c"
     "fixtures/dsp|*|crates/dsp/tests|firmware/tests/test_dsp.c"
     "fixtures/protocol/v2|hex fields|crates/protocol/tests|firmware/tests/test_protocol_v2.c"
     "fixtures/protocol/v2/rejected|hex fields|crates/protocol/tests|firmware/tests/test_protocol_v2.c"

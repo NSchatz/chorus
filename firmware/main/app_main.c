@@ -441,6 +441,7 @@ void app_main(void)
     session->sync_interval_ms = sync.sync_interval_ms;
     session->filter_window = sync.filter_window;
     session->smoothing_alpha = sync.smoothing_alpha;
+    session->max_rtt_us = sync.max_rtt_us;
     session->playout = playout;
     /* The update unit; it confirms or rolls back through the session, never
      * from here (firmware/main/esp_ota.c is the only unit that names the

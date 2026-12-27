@@ -16,9 +16,14 @@
  * The comparison is exact. Doubles cross in the shortest decimal that
  * round-trips, so both sides hold the identical bit pattern, and the endpoint
  * is compiled with -ffp-contract=off so a fused multiply-add cannot round
- * differently from the two operations the Rust side compiles to. */
+ * differently from the two operations the Rust side compiles to.
+ *
+ * And of the exchange in front of that filter: which answers are believed (the
+ * table both endpoints read), and what a new session, a lost answer and a late
+ * one do, on a clock the test owns. */
 
 #include "chorus/sync.h"
+#include "chorus/sync_exchange.h"
 #include "harness.h"
 
 #include <dirent.h>
@@ -641,6 +646,175 @@ static void the_filter_and_the_servo_behave_as_the_rust_ones_do(void)
                  chorus_servo_correction_ppm(&servo), error_ns);
 }
 
+/* --- the time exchange -------------------------------------------------------- */
+
+#define MS 1000000ull
+#define SECOND 1000000000ull
+
+/* The constants config/sync.conf commits; test_playout.c holds the two equal. */
+static void init_as_committed(chorus_sync_exchange_t *exchange)
+{
+    chorus_sync_exchange_init(exchange, 64, 0.0625, 500, 100000);
+}
+
+/* The answer to a request sent at `asked_ns` that spends `one_way_ns` each way,
+ * from a server whose clock is `offset_ns` ahead of the endpoint's. */
+static chorus_time_sync_t answer_to(uint64_t asked_ns, uint64_t one_way_ns, int64_t offset_ns)
+{
+    chorus_time_sync_t stamps;
+    stamps.t0_ns = asked_ns;
+    stamps.t1_ns = (uint64_t)((int64_t)(asked_ns + one_way_ns) + offset_ns);
+    stamps.t2_ns = stamps.t1_ns + 50000ull;
+    stamps.t3_ns = asked_ns + 2ull * one_way_ns + 50000ull;
+    return stamps;
+}
+
+/* One line of fixtures/sync/exchanges/, as its header describes it. */
+static int judge_line(const char *file, unsigned number, const char *line)
+{
+    uint32_t max_rtt_us = 0;
+    chorus_time_sync_t stamps;
+    char want[64], want_rtt[32], want_offset[32];
+    if (sscanf(line,
+               "%" SCNu32 " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64 " %63s %31s %31s",
+               &max_rtt_us, &stamps.t0_ns, &stamps.t1_ns, &stamps.t2_ns, &stamps.t3_ns, want,
+               want_rtt, want_offset) != 8) {
+        chorus_check(0, "%s:%u is one exchange: %s", file, number, line);
+        return 0;
+    }
+    /* A window of one, unsmoothed: the offset that comes back is this
+     * exchange's own. */
+    chorus_sync_exchange_t exchange;
+    chorus_sync_exchange_init(&exchange, 1, 1.0, 500, max_rtt_us);
+    chorus_sync_exchange_begin(&exchange, 0);
+    double offset_ns = 0.0;
+    const char *got = chorus_sync_exchange_verdict_name(
+        chorus_sync_exchange_answer(&exchange, &stamps, &offset_ns));
+    const chorus_sample_t *sample = chorus_offset_filter_selected(&exchange.filter);
+    if (strcmp(want, "accepted") != 0) {
+        chorus_check(strcmp(got, want) == 0 && sample == NULL,
+                     "%s:%u: %s, and nothing reaches the window (wanted %s)", file, number, got,
+                     want);
+        return 1;
+    }
+    chorus_check(strcmp(got, want) == 0 && sample != NULL &&
+                     sample->rtt_ns == strtod(want_rtt, NULL) &&
+                     offset_ns == strtod(want_offset, NULL),
+                 "%s:%u: %s, round trip %.0f ns and offset %.0f ns (wanted %s %s %s)", file,
+                 number, got, (sample == NULL) ? -1.0 : sample->rtt_ns, offset_ns, want, want_rtt,
+                 want_offset);
+    return 1;
+}
+
+static void every_committed_exchange_gets_its_verdict(void)
+{
+    char dir_path[512];
+    chorus_repo_path(dir_path, sizeof(dir_path), "fixtures/sync/exchanges");
+    DIR *dir = opendir(dir_path);
+    int judged = 0;
+    struct dirent *entry;
+    while (dir != NULL && (entry = readdir(dir)) != NULL) {
+        const char *dot = strrchr(entry->d_name, '.');
+        if (dot == NULL || strcmp(dot, ".table") != 0) {
+            continue;
+        }
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", dir_path, entry->d_name);
+        FILE *file = fopen(path, "r");
+        char line[512];
+        unsigned number = 0;
+        while (file != NULL && fgets(line, sizeof(line), file) != NULL) {
+            number++;
+            line[strcspn(line, "\n")] = '\0';
+            if (line[0] != '#' && line[0] != '\0') {
+                judged += judge_line(entry->d_name, number, line);
+            }
+        }
+        if (file != NULL) {
+            fclose(file);
+        }
+    }
+    if (dir != NULL) {
+        closedir(dir);
+    }
+    chorus_check(judged >= 15, "%d committed exchanges under fixtures/sync/exchanges judged",
+                 judged);
+}
+
+/* The server is restarted, or the house comes back after a power cut: the
+ * endpoint goes on, and the clock it is asked to follow starts at zero. */
+static void a_new_session_takes_the_new_servers_clock(void)
+{
+    chorus_sync_exchange_t exchange;
+    init_as_committed(&exchange);
+    uint64_t now = 90000ull * SECOND;
+    const int64_t old_server = 86400ll * (int64_t)SECOND;
+    double offset_ns = 0.0;
+    chorus_sync_exchange_begin(&exchange, now);
+    for (int i = 0; i < 120; i++) {
+        now += 500 * MS;
+        chorus_time_sync_t stamps = answer_to(now, 1 * MS, old_server);
+        (void)chorus_sync_exchange_answer(&exchange, &stamps, &offset_ns);
+    }
+    chorus_check(offset_ns == (double)old_server,
+                 "a minute with a server that has been up for a day: %.0f ns ahead", offset_ns);
+
+    /* The new server is two seconds old when it first answers, over a slower
+     * path than any of the sixty-four samples of the old one took, which is
+     * what the least round trip would choose between. */
+    now += 10ull * SECOND;
+    const int64_t new_server = 2ll * (int64_t)SECOND - (int64_t)now;
+    chorus_sync_exchange_begin(&exchange, now);
+    chorus_check(chorus_offset_filter_selected(&exchange.filter) == NULL,
+                 "a new session has heard nothing about its server's clock yet");
+    chorus_time_sync_t stamps = answer_to(now, 5 * MS, new_server);
+    chorus_sync_exchange_verdict_t verdict =
+        chorus_sync_exchange_answer(&exchange, &stamps, &offset_ns);
+    chorus_check(verdict == CHORUS_SYNC_EXCHANGE_ACCEPTED && offset_ns == (double)new_server,
+                 "its first answer is the whole of what it knows: %.0f ns (true %" PRId64 ")",
+                 offset_ns, new_server);
+}
+
+static void a_lost_or_late_answer_costs_one_exchange(void)
+{
+    chorus_sync_exchange_t exchange;
+    init_as_committed(&exchange);
+    const uint64_t began = 5ull * SECOND;
+    const int64_t server = 7ll * (int64_t)SECOND;
+    double offset_ns = 0.0;
+    chorus_sync_exchange_begin(&exchange, began);
+    chorus_check(!chorus_sync_exchange_due(&exchange, began + 499 * MS) &&
+                     chorus_sync_exchange_due(&exchange, began + 500 * MS),
+                 "a session whose stream is not announced asks one interval after it began");
+
+    uint64_t announced = began + 600 * MS;
+    chorus_check(!chorus_sync_exchange_due(&exchange, announced), "and then not before the next");
+    chorus_sync_exchange_ask_now(&exchange);
+    chorus_check(chorus_sync_exchange_due(&exchange, announced) &&
+                     !chorus_sync_exchange_due(&exchange, announced),
+                 "a stream announced is a request at once, and one of them");
+
+    /* Nothing ever answers that request. */
+    chorus_check(!chorus_sync_exchange_due(&exchange, announced + 499 * MS) &&
+                     chorus_sync_exchange_due(&exchange, announced + 500 * MS),
+                 "a request nobody answered does not stop the next one");
+
+    /* It was not lost but held up on the road for 700 ms, and comes in after
+     * the second request went out. */
+    chorus_time_sync_t late = answer_to(announced, 350 * MS, server);
+    chorus_sync_exchange_verdict_t verdict =
+        chorus_sync_exchange_answer(&exchange, &late, &offset_ns);
+    chorus_check(verdict == CHORUS_SYNC_EXCHANGE_ROUND_TRIP_ABOVE_CEILING && offset_ns == 0.0 &&
+                     chorus_offset_filter_selected(&exchange.filter) == NULL,
+                 "a late answer moves nothing (%s)", chorus_sync_exchange_verdict_name(verdict));
+    chorus_time_sync_t second = answer_to(announced + 500 * MS, 1 * MS, server);
+    verdict = chorus_sync_exchange_answer(&exchange, &second, &offset_ns);
+    chorus_check(verdict == CHORUS_SYNC_EXCHANGE_ACCEPTED && offset_ns == (double)server,
+                 "and the second request's answer is taken as if the first had never been sent "
+                 "(%.0f ns)",
+                 offset_ns);
+}
+
 static void an_unmodellable_configuration_is_refused(void)
 {
     chorus_scenario_t scenario;
@@ -732,6 +906,13 @@ int main(void)
 
     chorus_section("the filter and the correction law");
     the_filter_and_the_servo_behave_as_the_rust_ones_do();
+
+    chorus_section("the time exchange: which answers are believed");
+    every_committed_exchange_gets_its_verdict();
+
+    chorus_section("the time exchange: a new session, a lost answer, a late one");
+    a_new_session_takes_the_new_servers_clock();
+    a_lost_or_late_answer_costs_one_exchange();
 
     chorus_section("a scenario the model does not describe");
     an_unmodellable_configuration_is_refused();

@@ -537,6 +537,7 @@ static void the_session_connects_where_the_console_says(void)
     config.sync_interval_ms = 500;
     config.filter_window = 8;
     config.smoothing_alpha = 0.25;
+    config.max_rtt_us = 100000;
     config.event_log_path = log_path;
     config.handshake_timeout_ms = 300;
     config.server_update = update_server;

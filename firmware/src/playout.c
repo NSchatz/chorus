@@ -467,6 +467,10 @@ void chorus_playout_reset_stream(chorus_playout_t *p)
     p->advancing = 0;
     p->acquired = 0;
     p->marker_pending = 0u;
+    /* A restarted server counts from zero again: its boundaries, and what the
+     * old stream's error was, are not the new stream's. */
+    p->stats.marker_last_boundary_ns = 0;
+    p->stats.error_known = 0;
     chorus_servo_init(&p->servo, p->config.servo);
     give_lock(p);
 }

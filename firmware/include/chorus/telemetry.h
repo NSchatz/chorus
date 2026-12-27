@@ -63,6 +63,10 @@ typedef struct {
     uint64_t round_trip_ns;
     uint64_t bound_ns;
     uint32_t exchanges;
+    /* Answers not believed (chorus/sync_exchange.h). An endpoint whose every
+     * answer is too long on the road has no offset and plays nothing: this
+     * says so. */
+    uint32_t discarded;
 
     /* Playout. `audio` is the stream's state; the two counters are what
      * arrived and decoded, NOT what reached the DAC, under the neutral keys

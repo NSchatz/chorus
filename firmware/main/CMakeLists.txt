@@ -92,6 +92,7 @@ idf_component_register(
         "../src/lowlat.c"
         "../src/sync_rng.c"
         "../src/sync_servo.c"
+        "../src/sync_exchange.c"
         "../src/sync_sim.c"
         "../src/sync_scenario.c"
         "../src/i2s.c"
