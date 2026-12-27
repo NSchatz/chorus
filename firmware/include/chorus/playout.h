@@ -170,8 +170,9 @@ typedef struct {
     uint64_t duplicate_chunks;
     uint64_t overflow_chunks;
     uint64_t refused_chunks;
-    /* Chunks dropped from the front while the loop was acquiring and the
-     * buffer was full: the oldest are the stalest. */
+    /* Chunks given up from the front while the stream had no place on the
+     * timeline: the oldest of a full buffer, and those that could only have
+     * been heard late. */
     uint64_t discarded_before_start;
     uint64_t inserted_frames;
     uint64_t dropped_frames;
@@ -268,10 +269,12 @@ typedef struct {
     uint64_t mute_frames;
     uint64_t last_advance_ns;
     int advancing;
-    /* Whether the loop has placed this stream on the timeline yet. Until the
+    /* Whether the loop has placed this stream on the timeline. Until the
      * first observation that forms an error, the writer holds the buffer and
      * writes silence: audio played before the offset is known would be played
-     * at an instant nobody chose. */
+     * at an instant nobody chose. The same once the buffer has run empty under
+     * playing audio: what a gap in the network leaves behind is late by the
+     * length of the gap. */
     int acquired;
     /* Inside a run of underrun silence: the next audio frame written ends
      * it, so one run is one `stats.underruns`. */
@@ -401,7 +404,8 @@ void chorus_playout_fifo(chorus_playout_t *p, double *frames, double *ns);
 int chorus_playout_marker_due(chorus_playout_t *p, uint32_t *delay_ns, uint32_t *level);
 
 /* Whether the loop has acquired the timeline: the writer ticks the loop at
- * every buffer until it has, then every interval_ms. */
+ * every buffer until it has, then every interval_ms. A buffer that runs empty
+ * loses it again. */
 int chorus_playout_acquired(chorus_playout_t *p);
 
 #endif /* CHORUS_PLAYOUT_H */

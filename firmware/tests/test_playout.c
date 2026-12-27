@@ -12,6 +12,7 @@
  * Deterministic: a fixed-seed generator and no sleeps. The numbers are a
  * model, labelled as such, and never timing evidence (BRIEF section 3.1 rule 3). */
 
+#include <dirent.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdint.h>
@@ -19,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "chorus/conf.h"
 #include "chorus/playout.h"
 #include "chorus/protocol.h"
 #include "chorus/sync_conf.h"
@@ -516,6 +518,9 @@ static void test_buffer_rules(void)
                  "an empty buffer after audio writes silence and counts an underrun of %" PRIu64
                  " frames",
                  p.stats.underrun_frames);
+    chorus_check(!chorus_playout_acquired(&p),
+                 "and the stream has lost its place: the loop places what comes next");
+    p.acquired = 1;
     uint32_t n = 0;
     chorus_playout_offer_t v = CHORUS_PLAYOUT_QUEUED;
     for (uint32_t seq = 20; v == CHORUS_PLAYOUT_QUEUED && seq < 200; seq++, n++) {
@@ -638,6 +643,224 @@ static void test_modelled_runs(void)
                  "a writer stalled past its DMA queue: %" PRIu64
                  " starved frames counted, and the loop recovers (true error max %.1f us)",
                  o.stats.starved_frames, o.true_err_max_us);
+}
+
+/* --- a gap in the network ------------------------------------------------------ */
+
+/* One of fixtures/playout, which the Linux client's crates/client-linux/tests/gaps.rs reads too:
+ * the network between the server and the speaker stops at gap_from_ms for gap_ms. */
+typedef struct {
+    uint32_t gap_from_ms;
+    uint32_t gap_ms;
+    uint32_t server_keeps_ms;   /* audio the server holds for the speaker, then drops the newest */
+    uint32_t return_chunk_us;   /* between two chunks of it once the network is back */
+    uint32_t silent_at_most_ms; /* in all, from the gap on */
+    uint32_t watch_ms;          /* once the network is back */
+} gap_t;
+
+typedef struct {
+    double silent_ms; /* silence at the pins, from the gap on */
+    double wrong_ms;  /* audio at the pins more than the hard resync threshold from its place */
+    double worst_ms;  /* the furthest any of that was from its place */
+    double back_ms;   /* first audio in its place, after the network was back */
+    chorus_playout_stats_t stats;
+} gap_outcome_t;
+
+#define GAP_MAX_CHUNKS 4096u
+#define ONE_WAY_NS 2000000.0
+
+/* When each chunk reaches the speaker, and -1 for one the server dropped. The server cuts a chunk
+ * every 20 ms whatever the network does. */
+static uint32_t gap_arrivals(const gap_t *g, double start, double end, double *arrival)
+{
+    const double chunk_ns = (double)CHUNK_FRAMES * 1e9 / RATE;
+    const double from = start + g->gap_from_ms * 1e6;
+    const double to = from + g->gap_ms * 1e6;
+    uint32_t room = (uint32_t)(g->server_keeps_ms * 1e6 / chunk_ns);
+    double last = 0.0;
+    uint32_t n = 0;
+    for (; n < GAP_MAX_CHUNKS && start + n * chunk_ns < end; n++) {
+        double cut = start + n * chunk_ns;
+        double at = cut + ONE_WAY_NS;
+        if (cut >= from && cut < to) {
+            if (room == 0) {
+                arrival[n] = -1.0;
+                continue;
+            }
+            room--;
+            at = to;
+        }
+        if (at < last + g->return_chunk_us * 1e3) {
+            at = last + g->return_chunk_us * 1e3;
+        }
+        arrival[n] = at;
+        last = at;
+    }
+    return n;
+}
+
+/* The writer task of firmware/main/esp_playout.c and the session's replies, on the fake clock. */
+static void run_gap(const gap_t *g, gap_outcome_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    o->back_ms = -1.0;
+    chorus_playout_config_t config = make_config();
+    static chorus_playout_t p;
+    fake_now = 1000000000ull;
+    (void)chorus_playout_init(&p, &config, ring_storage, chunk_storage, fake_clock);
+    chorus_playout_dma_reset(&p);
+    chorus_playout_note_preloaded(&p, DMA_DESC * DMA_FRAMES);
+
+    const double start = (double)fake_now;
+    const double offset_ns = 3.25e9;
+    const double from = start + g->gap_from_ms * 1e6;
+    const double to = from + g->gap_ms * 1e6;
+    const double end = to + g->watch_ms * 1e6;
+    static double arrival[GAP_MAX_CHUNKS];
+    const uint32_t chunks = gap_arrivals(g, start, end, arrival);
+
+    static uint8_t block[DMA_FRAMES * FRAME_OUT];
+    static uint8_t pcm[CHUNK_FRAMES * 6];
+    /* The middle frame of each buffer in the DMA ring (the first may be a single silent one the
+     * servo inserted); the preloaded buffers are silence. */
+    const uint32_t middle = DMA_FRAMES / 2u;
+    uint32_t ring_middle[DMA_DESC] = {0};
+    uint32_t at_pins = 0;
+    const double buffer_ns = (double)DMA_FRAMES * 1e9 / (RATE * (1.0 + 40e-6));
+    const double interval_ns = (double)config.interval_ms * 1e6;
+    double next_dma = start + buffer_ns;
+    double next_reply = start + ONE_WAY_NS;
+    double next_tick = 0.0;
+    uint32_t next_chunk = 0;
+
+    for (;;) {
+        while (next_chunk < chunks && arrival[next_chunk] < 0.0) {
+            next_chunk++;
+        }
+        double next_arrival = (next_chunk < chunks) ? arrival[next_chunk] : 1e300;
+        double t = next_dma;
+        if (next_arrival < t) {
+            t = next_arrival;
+        }
+        if (next_reply < t) {
+            t = next_reply;
+        }
+        if (t >= end) {
+            break;
+        }
+        fake_now = (uint64_t)t;
+        if (t == next_arrival) {
+            uint64_t content = (uint64_t)next_chunk * CHUNK_FRAMES;
+            make_chunk(pcm, content);
+            (void)chorus_playout_offer(
+                &p, (uint64_t)(start + offset_ns + (double)content * 1e9 / RATE), next_chunk,
+                CHORUS_FMT_PCM_S24LE, 2, RATE, pcm, CHUNK_FRAMES);
+            next_chunk++;
+        } else if (t == next_reply) {
+            /* The server answers a time request every interval, and none through the gap. */
+            if (t < from || t >= to) {
+                chorus_playout_set_offset(&p, offset_ns, fake_now);
+            }
+            next_reply += interval_ns;
+        } else {
+            chorus_playout_on_dma_sent(&p, DMA_FRAMES * FRAME_OUT);
+            uint32_t freed = at_pins;
+            at_pins = (at_pins + 1u) % DMA_DESC;
+            if (t >= from) {
+                const double buffer_ms = (double)DMA_FRAMES * 1e3 / RATE;
+                if (ring_middle[at_pins] == 0) {
+                    o->silent_ms += buffer_ms;
+                } else {
+                    double due = start + (double)(ring_middle[at_pins] - 1u) * 1e9 / RATE +
+                                 (double)config.playout_latency_ns;
+                    double off_ns = fabs(due - (t + (double)middle * 1e9 / RATE));
+                    if (off_ns >= config.servo.hard_resync_threshold_ns) {
+                        o->wrong_ms += buffer_ms;
+                        o->worst_ms = fmax(o->worst_ms, off_ns / 1e6);
+                    } else if (t >= to && o->back_ms < 0.0) {
+                        o->back_ms = (t - to) / 1e6;
+                    }
+                }
+            }
+            (void)chorus_playout_fill(&p, block, DMA_FRAMES);
+            ring_middle[freed] = out_left(block + (size_t)middle * FRAME_OUT);
+            if (!chorus_playout_acquired(&p) || t >= next_tick) {
+                (void)chorus_playout_observe(&p, NULL);
+                next_tick = t + interval_ns;
+            }
+            next_dma += buffer_ns;
+        }
+    }
+    chorus_playout_stats(&p, &o->stats);
+}
+
+static int by_name(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static void test_gaps(void)
+{
+    chorus_section("a gap in the network costs its own length (fixtures/playout; simulation, not "
+                   "timing evidence)");
+    char dir_path[256];
+    chorus_repo_path(dir_path, sizeof(dir_path), "fixtures/playout");
+    DIR *dir = opendir(dir_path);
+    char names[32][64];
+    size_t count = 0;
+    struct dirent *entry;
+    while (dir != NULL && (entry = readdir(dir)) != NULL && count < 32) {
+        if (entry->d_name[0] != '.') {
+            snprintf(names[count++], sizeof(names[0]), "%.63s", entry->d_name);
+        }
+    }
+    if (dir != NULL) {
+        closedir(dir);
+    }
+    chorus_check(count > 0 && count < 32, "fixtures/playout holds %zu scenarios", count);
+    qsort(names, count, sizeof(names[0]), by_name);
+
+    for (size_t i = 0; i < count; i++) {
+        static chorus_conf_t conf;
+        char path[512];
+        char detail[256] = "";
+        snprintf(path, sizeof(path), "%.255s/%.63s", dir_path, names[i]);
+        gap_t g;
+        const struct {
+            const char *key;
+            uint32_t *value;
+        } keys[] = {
+            {"gap_from_ms", &g.gap_from_ms},
+            {"gap_ms", &g.gap_ms},
+            {"server_keeps_ms", &g.server_keeps_ms},
+            {"return_chunk_us", &g.return_chunk_us},
+            {"silent_at_most_ms", &g.silent_at_most_ms},
+            {"watch_ms", &g.watch_ms},
+        };
+        int read = chorus_conf_load(&conf, path, detail, sizeof(detail)) == CHORUS_CONF_OK &&
+                   conf.count == sizeof(keys) / sizeof(keys[0]);
+        for (size_t k = 0; read && k < sizeof(keys) / sizeof(keys[0]); k++) {
+            read = chorus_conf_u32(&conf, keys[k].key, keys[k].value, detail, sizeof(detail)) ==
+                   CHORUS_CONF_OK;
+        }
+        chorus_check(read, "%s: read, every key known %s", names[i], detail);
+        if (!read) {
+            continue;
+        }
+        gap_outcome_t o;
+        run_gap(&g, &o);
+        chorus_check(o.wrong_ms == 0.0,
+                     "%s: from the gap on, %.0f ms of audio is heard out of its place (the "
+                     "furthest %.0f ms from it)",
+                     names[i], o.wrong_ms, o.worst_ms);
+        chorus_check(o.back_ms >= 0.0 && o.silent_ms <= (double)g.silent_at_most_ms,
+                     "%s: %.0f ms of silence for a gap of %u ms (at most %u); in its place %.0f ms "
+                     "after the network was back",
+                     names[i], o.silent_ms, (unsigned)g.gap_ms, (unsigned)g.silent_at_most_ms,
+                     o.back_ms);
+        chorus_check(o.stats.underruns == (g.silent_at_most_ms > 0 ? 1u : 0u),
+                     "%s: counted as %u underrun(s)", names[i], (unsigned)o.stats.underruns);
+    }
 }
 
 /* The GPIO marker (BRIEF.md section 10's digital cross-check) and the FIFO
@@ -765,6 +988,7 @@ int main(void)
     test_hook_and_error();
     test_buffer_rules();
     test_modelled_runs();
+    test_gaps();
     test_marker_and_fifo();
     return chorus_test_report("test_playout");
 }

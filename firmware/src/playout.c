@@ -310,6 +310,20 @@ static void consume_front(chorus_playout_t *p, uint32_t n)
     }
 }
 
+/* Give up what is left of the front chunk, unplayed: the stream has no place yet, so the playout
+ * point does not move with it. */
+static void give_up_front(chorus_playout_t *p)
+{
+    const chorus_playout_config_t *c = &p->config;
+    uint32_t rest = p->chunks[p->chunk_read].frames - p->front_taken;
+    p->ring_read = (p->ring_read + rest) % c->capacity_frames;
+    p->ring_count -= rest;
+    p->chunk_read = (p->chunk_read + 1u) % c->max_chunks;
+    p->chunk_count--;
+    p->front_taken = 0;
+    p->stats.discarded_before_start++;
+}
+
 chorus_playout_offer_t chorus_playout_offer(chorus_playout_t *p, uint64_t timestamp_ns,
                                             uint32_t sequence, uint8_t sample_format,
                                             uint16_t channels, uint32_t rate_hz, const uint8_t *pcm,
@@ -340,16 +354,10 @@ chorus_playout_offer_t chorus_playout_offer(chorus_playout_t *p, uint64_t timest
         p->stats.refused_chunks++;
     } else {
         /* While acquiring, a full buffer gives up its OLDEST chunks: nothing
-         * has played, and the newest chunk is the one nearest its due time. */
+         * is playing, and the newest chunk is the one nearest its due time. */
         while (!p->acquired && p->chunk_count > 0 &&
                (p->ring_count + frames > c->capacity_frames || p->chunk_count == c->max_chunks)) {
-            uint32_t rest = p->chunks[p->chunk_read].frames - p->front_taken;
-            p->ring_read = (p->ring_read + rest) % c->capacity_frames;
-            p->ring_count -= rest;
-            p->chunk_read = (p->chunk_read + 1u) % c->max_chunks;
-            p->chunk_count--;
-            p->front_taken = 0;
-            p->stats.discarded_before_start++;
+            give_up_front(p);
         }
         /* A drop the corrector owes is taken now rather than at the next
          * write when the buffer is full: the same frames go either way, and
@@ -564,28 +572,27 @@ uint32_t chorus_playout_fill(chorus_playout_t *p, uint8_t *out, uint32_t frames)
             produced += n;
             continue;
         }
-        if (!p->acquired) {
-            /* Holding the buffer until the loop has placed it. */
-            memset(out + (size_t)produced * fb, 0, (size_t)room * fb);
-            if (!dsp_on) {
-                chorus_volume_skip(&p->volume, room);
+        if (p->chunk_count == 0 && p->have_playout_ts) {
+            /* Nothing to play once audio has played: an underrun, counted by
+             * the frame. The stream has lost its place with it. What comes
+             * next is as late as the network made it, so it is placed by its
+             * timestamps, as at the start; a drop still owed was counted from
+             * the old place and would be taken out of audio that is in time. */
+            p->stats.underrun_frames += room;
+            if (!p->underrunning) {
+                p->underrunning = 1;
+                p->stats.underruns++;
             }
-            produced += room;
-            break;
+            p->acquired = 0;
+            if (p->pending_frames > 0.0) {
+                p->pending_frames = 0.0;
+            }
         }
-        if (p->chunk_count == 0) {
-            /* Nothing to play: silence. Once audio has played, that silence
-             * is an underrun, counted by the frame. */
+        if (!p->acquired || p->chunk_count == 0) {
+            /* Silence: nothing to play, or nothing placed by the loop yet. */
             memset(out + (size_t)produced * fb, 0, (size_t)room * fb);
             if (!dsp_on) {
                 chorus_volume_skip(&p->volume, room);
-            }
-            if (p->have_playout_ts) {
-                p->stats.underrun_frames += room;
-                if (!p->underrunning) {
-                    p->underrunning = 1;
-                    p->stats.underruns++;
-                }
             }
             produced += room;
             break;
@@ -705,25 +712,42 @@ chorus_playout_observation_t chorus_playout_observe(chorus_playout_t *p,
     r.offset_ns = p->offset_ns;
     r.correction_ppm = p->correction_ppm;
 
+    /* When the next frame written is heard, on the server timeline. Frames the
+     * corrector still owes will move the playout pointer when they are written
+     * (a drop brings content forward, an insertion holds it back), so it is
+     * taken as it will be once they are: a step spread over several DMA
+     * buffers is not stepped twice. */
+    double audible = (double)now + r.device_delay_ns + p->offset_ns -
+                     p->pending_frames * NS_PER_S / (double)c->rate_hz;
+    /* A stream without a place starts at the first chunk that can still be in
+     * time: what would be heard after its time to the end is given up. */
+    while (!p->acquired && p->has_offset && p->chunk_count > 0) {
+        const chorus_playout_chunk_t *front = &p->chunks[p->chunk_read];
+        double ends = (double)front->timestamp_ns +
+                      (double)front->frames * NS_PER_S / (double)c->rate_hz +
+                      (double)c->playout_latency_ns;
+        if (ends > audible) {
+            break;
+        }
+        give_up_front(p);
+    }
+
     if (p->chunk_count == 0) {
         r.kind = CHORUS_PLAYOUT_NO_DATA;
     } else if (!p->has_offset) {
         r.kind = CHORUS_PLAYOUT_NO_OFFSET;
-    } else if (now > p->offset_at_ns && now - p->offset_at_ns > c->staleness_limit_ns) {
-        /* The correction in force stays in force, as the Linux loop holds. */
+    } else if (p->acquired && now > p->offset_at_ns &&
+               now - p->offset_at_ns > c->staleness_limit_ns) {
+        /* The correction in force stays in force, as the Linux loop holds. A
+         * stream without a place is placed all the same: an old offset is off
+         * by what two crystals drift apart in its age, about a millisecond in
+         * half a minute, and waiting for a newer one would be silence. */
         r.kind = CHORUS_PLAYOUT_STALE;
     } else {
         const chorus_playout_chunk_t *front = &p->chunks[p->chunk_read];
         r.next_write_ts_ns =
             front->timestamp_ns + (uint64_t)p->front_taken * 1000000000ull / c->rate_hz;
-        double target = (double)r.next_write_ts_ns + (double)c->playout_latency_ns;
-        double audible = (double)now + r.device_delay_ns + p->offset_ns;
-        /* Frames the corrector still owes will move the playout pointer when
-         * they are written (a drop brings content forward, an insertion holds
-         * it back), so the error is formed as it will be once they are: a
-         * step spread over several DMA buffers is not stepped twice. */
-        double owed_ns = p->pending_frames * NS_PER_S / (double)c->rate_hz;
-        r.error_ns = target - audible + owed_ns;
+        r.error_ns = (double)r.next_write_ts_ns + (double)c->playout_latency_ns - audible;
         double interval_s = (double)c->interval_ms / 1000.0;
         chorus_servo_action_t action = chorus_servo_update(&p->servo, r.error_ns, interval_s);
         if (action.tier == CHORUS_SERVO_HARD_RESYNC) {
