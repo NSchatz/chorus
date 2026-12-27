@@ -27,7 +27,7 @@
 //! worker writes the response and goes back to the pool.
 
 use std::io::Write;
-use std::net::TcpStream;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 
 /// One file of the app's build output.
 #[derive(Debug)]
@@ -67,6 +67,45 @@ pub const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 /// Every embedded file.
 pub fn files() -> &'static [AppFile] {
     FILES
+}
+
+/// Where a person opens the app, for the last line of a start.
+///
+/// `listening` is the address the control channel is bound to. When that is
+/// every address of this machine, a phone has to be given one of them: `own`,
+/// this machine's on the network ([`own_address`]), and where that is not
+/// known the line says how to find it.
+pub fn where_to_open(listening: SocketAddr, own: Option<IpAddr>) -> String {
+    let port = listening.port();
+    let address = if listening.ip().is_unspecified() {
+        own.map(|ip| SocketAddr::new(ip, port))
+    } else {
+        Some(listening)
+    };
+    match address {
+        Some(at) if at.ip().is_loopback() => format!(
+            "the app is at http://{at}{MOUNT} (this computer only; --control-listen \
+             0.0.0.0:{port} lets a phone in)"
+        ),
+        Some(at) => {
+            format!("the app is at http://{at}{MOUNT} (for a phone or computer on this network)")
+        }
+        None => format!(
+            "the app is at http://ADDRESS:{port}{MOUNT} (ADDRESS is this computer's on the \
+             network, as `ip -4 addr` shows it)"
+        ),
+    }
+}
+
+/// This machine's address on the network it reaches others through, or `None`
+/// where it has no route out. The probe only looks up that route: connecting
+/// a datagram socket sends nothing, and nobody has the address it is given
+/// (TEST-NET-1, RFC 5737).
+pub fn own_address() -> Option<IpAddr> {
+    let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    probe.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    let own = probe.local_addr().ok()?.ip();
+    (!own.is_loopback() && !own.is_unspecified()).then_some(own)
 }
 
 /// The file a request path names, if it names one. `path` is the request's
@@ -204,6 +243,52 @@ mod tests {
         assert!(!none_match_names("\"other\"", tag));
         assert!(!none_match_names("00ff-1", tag));
         assert!(!none_match_names("", tag));
+    }
+
+    #[test]
+    fn a_start_says_the_address_a_phone_can_be_given() {
+        let own = Some("192.0.2.10".parse().unwrap());
+        for (listening, own, says) in [
+            (
+                "0.0.0.0:4020",
+                own,
+                "the app is at http://192.0.2.10:4020/app/ (for a phone or computer on this \
+                 network)",
+            ),
+            (
+                "[::]:4020",
+                own,
+                "the app is at http://192.0.2.10:4020/app/ (for a phone or computer on this \
+                 network)",
+            ),
+            // Bound to one address, it answers on no other.
+            (
+                "198.51.100.7:8080",
+                own,
+                "the app is at http://198.51.100.7:8080/app/ (for a phone or computer on this \
+                 network)",
+            ),
+            (
+                "[2001:db8::7]:4020",
+                None,
+                "the app is at http://[2001:db8::7]:4020/app/ (for a phone or computer on this \
+                 network)",
+            ),
+            (
+                "127.0.0.1:4020",
+                own,
+                "the app is at http://127.0.0.1:4020/app/ (this computer only; --control-listen \
+                 0.0.0.0:4020 lets a phone in)",
+            ),
+            (
+                "0.0.0.0:4020",
+                None,
+                "the app is at http://ADDRESS:4020/app/ (ADDRESS is this computer's on the \
+                 network, as `ip -4 addr` shows it)",
+            ),
+        ] {
+            assert_eq!(where_to_open(listening.parse().unwrap(), own), says);
+        }
     }
 
     #[test]

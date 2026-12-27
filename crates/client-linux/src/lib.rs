@@ -51,6 +51,7 @@
 //!   endpoint's own two-way, with the output map resolved after it.
 //! - [`outmap`]: the output map, N device channels fed from stream positions
 //!   with per-channel gain and delay, at the sink's own edge.
+//! - [`help`]: what `--help` prints.
 
 #![warn(missing_docs)]
 
@@ -63,6 +64,7 @@ pub mod decode;
 pub mod delaylog;
 pub mod dsp;
 pub mod front_panel;
+pub mod help;
 pub mod logcheck;
 pub mod lowlat;
 pub mod offsets;

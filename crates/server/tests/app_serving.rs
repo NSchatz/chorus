@@ -252,6 +252,16 @@ fn the_document_is_served_at_app_under_the_unchanged_policy() {
     let server = start();
     let committed = std::fs::read(dist().join("index.html")).expect("web/dist/index.html");
 
+    // Where to open it is what the start says last.
+    let said = std::iter::from_fn(|| server.lines.recv_timeout(PATIENCE).ok())
+        .find(|line| line.contains("the app is at "))
+        .expect("the start says where the app is");
+    let wanted = format!(
+        "chorus-server: the app is at http://{}/app/ (this computer only; ",
+        server.control
+    );
+    assert!(said.starts_with(&wanted), "{said}");
+
     let page = get(&server.control, "/app/", "");
     assert_eq!(page.status, "HTTP/1.1 200 OK");
     assert_eq!(page.body, committed, "the document is web/dist/index.html");

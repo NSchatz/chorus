@@ -14,8 +14,9 @@
 //!   the real-time policy was denied, or locking memory was denied. The
 //!   message names the limit that was read and what was wanted.
 //! - `4`  the socket could not be bound, or the client connection failed.
-//! - `5`  the PCM source failed mid-stream. No end-of-stream signal is sent in
-//!   this case, on purpose.
+//! - `5`  the PCM source could not be opened, which a start finds before it
+//!   listens anywhere, or it failed mid-stream. No end-of-stream signal is
+//!   sent in that case, on purpose.
 //! - `6`  a thread runs under a real-time policy that was not reported.
 //! - `7`  this process could not take a complete inventory of its own threads,
 //!   so it cannot say whether `6` holds. Refusing here rather than
@@ -137,6 +138,7 @@ use std::time::Duration;
 use chorus_audio::MonotonicTimeline;
 use chorus_hostctl::ThreadRegistry;
 use chorus_schedule_runtime::Runtime;
+use chorus_server::app;
 use chorus_server::clients::ClientPool;
 use chorus_server::conductor::{self, CivilClock, Clocks, Conductor, Schedule};
 use chorus_server::firmware::Firmware;
@@ -870,6 +872,9 @@ fn main() -> ExitCode {
     // already exist, and turns one away by name when they are all busy.
     let mut control_threads = 0usize;
     let control_state = control.as_ref().map(|(_, state)| Arc::clone(state));
+    let control_address = control
+        .as_ref()
+        .and_then(|(plane, _)| plane.address().parse().ok());
     if let Some((mut plane, state)) = control.take() {
         plane.spawn_workers(config.control_workers, Arc::clone(&registry), ready.clone());
         // The acceptor, the workers, and the two threads that serve every
@@ -1169,6 +1174,7 @@ fn main() -> ExitCode {
         sources: &sources,
         keep: &keep,
         status: &status,
+        app: control_address.map(|at| app::where_to_open(at, app::own_address())),
     };
     if config.slots > 0 {
         return serve_slot_shape(run, &slot_outcomes, &slots_stopped);

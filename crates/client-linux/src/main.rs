@@ -4,7 +4,8 @@
 //!
 //! - `0`  the stream ended with the in-band end-of-stream signal, or the
 //!   configured run length was reached. Both are the run finishing the
-//!   way it said it would.
+//!   way it said it would. `--help` and a probe that finds its device play
+//!   nothing and exit `0` as well.
 //! - `2`  the configuration was refused.
 //! - `3`  the server could not be reached at start, or the connection was lost
 //!   during the run with no end-of-stream signal. The report says which.
@@ -56,6 +57,7 @@ use chorus_client_linux::control::{ControlLink, ZoneWatch};
 use chorus_client_linux::delaylog::DelayLog;
 use chorus_client_linux::dsp::{self, DspSink};
 use chorus_client_linux::front_panel::{FrontPanel, LedWriter, PanelConfig};
+use chorus_client_linux::help;
 use chorus_client_linux::lowlat::LowLatPlayer;
 use chorus_client_linux::outmap;
 use chorus_client_linux::receive::{handshake, HandshakeError};
@@ -79,6 +81,11 @@ const EXIT_NO_SERVER: u8 = 7;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        // A reader that has seen enough (`| head`) is not a failure.
+        let _ = std::io::stdout().write_all(help::TEXT.as_bytes());
+        return ExitCode::SUCCESS;
+    }
     let (config, mode) = match ClientConfig::from_args(args) {
         Ok(v) => v,
         Err(e) => {

@@ -18,7 +18,7 @@ pub const EXIT_CONFIG: u8 = 2;
 pub const EXIT_CONTRACT: u8 = 3;
 /// The socket could not be bound, or the client connection failed.
 pub const EXIT_TRANSPORT: u8 = 4;
-/// The PCM source failed.
+/// The PCM source could not be opened, or failed.
 pub const EXIT_SOURCE: u8 = 5;
 /// A thread runs under a real-time policy that was not reported.
 pub const EXIT_UNDECLARED_THREAD: u8 = 6;

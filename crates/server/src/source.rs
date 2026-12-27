@@ -54,11 +54,16 @@ pub struct FileSource {
 }
 
 impl FileSource {
-    /// Open `path`.
+    /// Open `path`. A directory opens like a file and only its first read
+    /// fails, so it is refused here.
     pub fn open(path: &str) -> io::Result<FileSource> {
+        let file = File::open(path)?;
+        if file.metadata()?.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
         Ok(FileSource {
             path: path.to_string(),
-            file: File::open(path)?,
+            file,
         })
     }
 }
@@ -138,24 +143,7 @@ impl FifoSource {
     /// file source's end-of-stream behaviour, and the two are not guessed
     /// between.
     pub fn open(path: &str, format: StreamFormat, chunk_us: u64) -> io::Result<FifoSource> {
-        let kind = std::fs::metadata(path).map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!(
-                    "fifo:{} cannot be opened: {}; create the pipe first (mkfifo {})",
-                    path, e, path
-                ),
-            )
-        })?;
-        if !kind.file_type().is_fifo() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "fifo:{} is not a FIFO; a plain file is read with --source {} and ends the                      stream at its last byte",
-                    path, path
-                ),
-            ));
-        }
+        FifoSource::check(path)?;
         let Some(nonblock) = O_NONBLOCK else {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -181,6 +169,32 @@ impl FifoSource {
             silent_frames: 0,
             piped_frames: 0,
         })
+    }
+
+    /// Refuse a `path` that is not a FIFO, without opening it: that would let
+    /// a player waiting for its reader through, and closing it again would
+    /// break the player's pipe.
+    fn check(path: &str) -> io::Result<()> {
+        let kind = std::fs::metadata(path).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "fifo:{} cannot be opened: {}; create the pipe first (mkfifo {})",
+                    path, e, path
+                ),
+            )
+        })?;
+        if !kind.file_type().is_fifo() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "fifo:{} is not a FIFO; a plain file is read with --source {} and ends the \
+                     stream at its last byte",
+                    path, path
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Frames handed out as silence because the pipe had nothing for them.
@@ -489,14 +503,8 @@ pub fn open(
     tone_ms: u64,
     chirp: Option<&ChirpSpec>,
 ) -> io::Result<Box<dyn PcmSource>> {
-    if let Some(path) = source.strip_prefix("fifo:") {
+    if let Some(path) = named_pipe(source) {
         return Ok(Box::new(FifoSource::open(path, format, chunk_us)?));
-    }
-    if std::fs::metadata(source)
-        .map(|m| m.file_type().is_fifo())
-        .unwrap_or(false)
-    {
-        return Ok(Box::new(FifoSource::open(source, format, chunk_us)?));
     }
     match source {
         "tone" => Ok(Box::new(ToneSource::new(format, tone_ms))),
@@ -511,6 +519,29 @@ pub fn open(
             )),
         },
         _ => Ok(Box::new(FileSource::open(source)?)),
+    }
+}
+
+/// The path of the pipe `source` names: one written `fifo:<path>`, whatever
+/// is there, or a path that is a pipe now.
+fn named_pipe(source: &str) -> Option<&str> {
+    source.strip_prefix("fifo:").or_else(|| {
+        std::fs::metadata(source)
+            .is_ok_and(|m| m.file_type().is_fifo())
+            .then_some(source)
+    })
+}
+
+/// Refuse, as [`open`] would, a `source` that is not there to be opened. A
+/// start asks this before it listens, because the source is opened late: in
+/// the one-stream shape only once a speaker has connected.
+pub fn check(source: &str) -> io::Result<()> {
+    if let Some(path) = named_pipe(source) {
+        return FifoSource::check(path);
+    }
+    match source {
+        "tone" | "silence" | "chirp" => Ok(()),
+        _ => FileSource::open(source).map(drop),
     }
 }
 

@@ -8,8 +8,10 @@
 //! the parser here, with the real-time line it documents switched on as well.
 
 use std::path::PathBuf;
+use std::process::Command;
 
 use chorus_client_linux::config::ClientConfig;
+use chorus_client_linux::help;
 
 fn repo_file(relative: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -102,4 +104,18 @@ fn the_documented_real_time_line_is_accepted_and_fits_the_units_limits() {
         .unwrap();
     assert!(config.rt_priority.unwrap() <= rtprio);
     assert!(config.rttime_us <= rttime_ms * 1_000);
+}
+
+#[test]
+fn the_program_says_what_it_takes_and_exits_0() {
+    for asked in ["--help", "-h"] {
+        // Wherever it stands, and whatever is wrong with the rest.
+        let output = Command::new(env!("CARGO_BIN_EXE_chorus-client"))
+            .args(["--pretend", asked])
+            .output()
+            .expect("the client runs");
+        assert_eq!(output.status.code(), Some(0), "{asked}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), help::TEXT);
+        assert!(output.stderr.is_empty(), "{asked}: {output:?}");
+    }
 }

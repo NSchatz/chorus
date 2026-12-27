@@ -4,7 +4,7 @@
 use chorus_audio::StreamFormat;
 use chorus_measure::ChirpSpec;
 
-use super::{Refused, EXIT_CONFIG};
+use super::{Refused, EXIT_CONFIG, EXIT_SOURCE};
 use crate::config::{ServerConfig, ServerConfigError};
 use crate::session::{Offer, OfferRefused};
 use crate::{mqtt, source};
@@ -28,8 +28,9 @@ pub struct Settings {
 impl Settings {
     /// Read `args` (without the program's name) and the files they name: the
     /// MQTT password file and, for `--source chirp`, the measurement
-    /// configuration. The first problem found is the one refused. Prints
-    /// nothing, binds nothing and starts nothing.
+    /// configuration. A source that is a file or a pipe has to be there. The
+    /// first problem found is the one refused. Prints nothing, binds nothing
+    /// and starts nothing.
     pub fn from_args(args: Vec<String>) -> Result<Settings, Refused> {
         let config = match ServerConfig::from_args(args) {
             Ok(c) => c,
@@ -154,6 +155,18 @@ impl Settings {
         } else {
             None
         };
+
+        // The stream opens its source late, with one stream only once a
+        // speaker has connected, and a wrong name found then reads like a
+        // fault of the speaker's. So the name is tried now.
+        if let Err(e) = source::check(&config.source) {
+            return Err(Refused::new(
+                EXIT_SOURCE,
+                "the PCM source could not be opened",
+                format!("{}: {}", config.source, e),
+            )
+            .stopped("chorus-server: stopped reason=source-refused chunks_sent=0"));
+        }
 
         Ok(Settings {
             config,

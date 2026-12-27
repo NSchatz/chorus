@@ -40,6 +40,9 @@ pub struct Supervised<'a> {
     pub keep: &'a AtomicBool,
     /// What the status lines are printed through.
     pub status: &'a Status,
+    /// Where the app is, with a control plane: the last thing a start says,
+    /// since it is the one a person needs.
+    pub app: Option<String>,
 }
 
 /// The slot shape's supervision: the configured stream opened and handed to
@@ -58,6 +61,7 @@ pub fn serve_slot_shape(
         sources,
         keep,
         status,
+        mut app,
     } = run;
     loop {
         let pcm = match source::open(
@@ -83,6 +87,9 @@ pub fn serve_slot_shape(
             report("the stream stopped", "the chunk emitter is gone");
             status.say("stopped reason=stream-failed");
             return ExitCode::from(EXIT_TRANSPORT);
+        }
+        if let Some(app) = app.take() {
+            status.say(&app);
         }
         // Wait for it to end, or for the audio thread to stop.
         loop {
@@ -144,7 +151,11 @@ pub fn serve_single_stream(
         sources,
         keep,
         status,
+        app,
     } = run;
+    if let Some(app) = app {
+        status.say(&app);
+    }
 
     // One stream, or one stream after another. `--serve-forever` clears
     // `config.once`, and `deploy/run-server.sh` and `deploy/Dockerfile` both

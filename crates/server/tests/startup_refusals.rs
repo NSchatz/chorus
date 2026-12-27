@@ -10,9 +10,9 @@
 //! thread nobody declared, an incomplete thread inventory), the audio thread dying before it
 //! reports, a limit the kernel will not read or set, and a TV relay that fails after its socket
 //! was bound. `main()`'s own `--mqtt-prefix` refusal cannot be reached at all: the argument
-//! check makes the same call first. In the one-stream shape a source that does not open is found
-//! only once a client is there, so only the slot shape's is here. Nor is the audio listener's
-//! thread stopping before it takes its socket, or a multicast group that cannot be joined.
+//! check makes the same call first. Nor is a source that goes away between its check and its
+//! opening here, the audio listener's thread stopping before it takes its socket, or a multicast
+//! group that cannot be joined.
 //!
 //! The argument check has a row for each kind of mistake, not for each flag: it is a function of
 //! its own (`ServerConfig::from_args`) with its own tests in `crates/server/src/config.rs`.
@@ -92,6 +92,8 @@ const UNSUPPORTED_FORMAT: Option<&str> =
     Some("chorus-server: stopped reason=unsupported-format chunks_sent=0");
 const CHIRP_REFUSED: Option<&str> =
     Some("chorus-server: stopped reason=chirp-refused chunks_sent=0");
+const SOURCE_REFUSED: Option<&str> =
+    Some("chorus-server: stopped reason=source-refused chunks_sent=0");
 const TZ_REFUSED: Option<&str> =
     Some("chorus-server: stopped reason=tz-refused chunks_sent=0 played=0");
 const CONTROL_REFUSED: Option<&str> =
@@ -411,6 +413,32 @@ const REFUSALS: &[Refusal] = &[
                  'config/measure.conf' could not be read",
         ..ARGUMENT
     },
+    // 5 and not 2: it is the source's code whenever the source fails.
+    Refusal {
+        name: "source missing",
+        args: "--source {dir}/none.pcm",
+        code: 5,
+        stopped: SOURCE_REFUSED,
+        phrase: "the PCM source could not be opened: {dir}/none.pcm: No such file",
+        ..ARGUMENT
+    },
+    Refusal {
+        name: "source is a directory",
+        args: "--source {dir}/bad-key",
+        code: 5,
+        stopped: SOURCE_REFUSED,
+        phrase: "the PCM source could not be opened: {dir}/bad-key: is a directory",
+        ..ARGUMENT
+    },
+    Refusal {
+        name: "source is no pipe",
+        args: "--source fifo:{dir}/plain-file",
+        code: 5,
+        stopped: SOURCE_REFUSED,
+        phrase: "the PCM source could not be opened: fifo:{dir}/plain-file: \
+                 fifo:{dir}/plain-file is not a FIFO",
+        ..ARGUMENT
+    },
     // --- the control plane ------------------------------------------------------
     Refusal {
         name: "time zone file missing",
@@ -645,17 +673,6 @@ const REFUSALS: &[Refusal] = &[
         reached: "starting",
         ..ARGUMENT
     },
-    // The one refusal that comes after `listening on=`, and it has no `stopped` line either:
-    // with slots the source is opened at once, but only when the audio socket is up.
-    Refusal {
-        name: "source missing, with slots",
-        args: "@control @throwaway @relaxed --slots 1 --low-latency-port 0 \
-               --source {dir}/none.pcm",
-        code: 5,
-        phrase: "the PCM source could not be opened: {dir}/none.pcm: No such file",
-        reached: "control low-latency starting listening",
-        ..ARGUMENT
-    },
 ];
 
 /// Arguments wrong in two ways: `first` is refused exactly as its own row above says, and
@@ -823,6 +840,16 @@ const ORDER: &[Order] = &[
         "@control --tz {dir}/none.tz --source chirp",
     ),
     order(
+        "chunk too large for a record",
+        "source missing",
+        "--source {dir}/none.pcm --chunk-us 400000",
+    ),
+    order(
+        "source missing",
+        "time zone file missing",
+        "@control --tz {dir}/none.tz --source {dir}/none.pcm",
+    ),
+    order(
         "time zone file missing",
         "state file refused",
         "@control --state-file {dir}/bad.state --tz {dir}/none.tz",
@@ -898,12 +925,6 @@ const ORDER: &[Order] = &[
         "low-latency port taken",
         "listen address taken, with slots",
         "@control @throwaway @relaxed --slots 1 --listen {tcp} --low-latency-port {udp-port}",
-    ),
-    order(
-        "listen address taken, with slots",
-        "source missing, with slots",
-        "@control @throwaway @relaxed --slots 1 --low-latency-port 0 --source {dir}/none.pcm \
-         --listen {tcp}",
     ),
 ];
 

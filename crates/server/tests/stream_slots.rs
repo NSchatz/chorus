@@ -76,6 +76,9 @@ fn two_rooms_hear_their_own_groups_on_one_grid_and_a_take_moves_a_session_in_ses
     println!("{}", note);
     let assigned = server.wait_for("slots count=3 assigned=");
     assert!(assigned.contains("assigned=0=a,1=b,2=c"), "{}", assigned);
+    let app = server.wait_for("the app is at ");
+    let address = format!(" http://{}/app/ ", server.control);
+    assert!(app.contains(&address), "{}", app);
 
     let pa = common::fresh_id("slots-a");
     let pd = common::fresh_id("slots-d");
