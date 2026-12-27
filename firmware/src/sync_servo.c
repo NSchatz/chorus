@@ -1,5 +1,6 @@
 #include "chorus/sync.h"
 
+#include <math.h>
 #include <string.h>
 
 /* Offset filtering and the two-tier correction law, mirrored step for step
@@ -13,6 +14,21 @@
  * agree with the Rust implementation on paper and disagree with it by hundreds
  * of microseconds in a run, which is exactly what the cross-check fixtures
  * exist to catch. */
+
+/* Whether two exchanges cannot both be true of clocks that only drift.
+ *
+ * However a round trip was split between the two directions, its offset is
+ * within half of it (RFC 5905 section 4, the synchronisation distance), and
+ * two crystals then move apart by at most CHORUS_MAX_TRACKED_DRIFT_PPM. Two
+ * estimates further apart than their bounds and that walk together allow are
+ * not of the same two clocks, whatever the network did. */
+static int contradicts(const chorus_sample_t *a, const chorus_sample_t *b)
+{
+    double apart_ns = fabs(b->offset_ns - a->offset_ns);
+    double bounds_ns = (a->rtt_ns + b->rtt_ns) / 2.0;
+    double walk_ns = CHORUS_MAX_TRACKED_DRIFT_PPM * 1e-6 * fabs(b->at_ns - a->at_ns);
+    return apart_ns > bounds_ns + walk_ns;
+}
 
 static chorus_sample_t best_of(const chorus_sample_t *samples, size_t len)
 {
@@ -72,13 +88,19 @@ static double estimate_drift(const chorus_offset_filter_t *filter)
 double chorus_offset_filter_push(chorus_offset_filter_t *filter, double at_ns, double rtt_ns,
                                  double offset_ns)
 {
+    chorus_sample_t sample = {at_ns, rtt_ns, offset_ns};
+    for (size_t i = 0; i < filter->len; i++) {
+        if (contradicts(&filter->window[i], &sample)) {
+            chorus_offset_filter_reset(filter);
+            filter->clock_steps++;
+            break;
+        }
+    }
     if (filter->len == filter->capacity) {
         memmove(filter->window, filter->window + 1, (filter->len - 1) * sizeof(chorus_sample_t));
         filter->len--;
     }
-    filter->window[filter->len].at_ns = at_ns;
-    filter->window[filter->len].rtt_ns = rtt_ns;
-    filter->window[filter->len].offset_ns = offset_ns;
+    filter->window[filter->len] = sample;
     filter->len++;
 
     filter->drift = estimate_drift(filter);
@@ -115,6 +137,11 @@ double chorus_offset_filter_drift_ppm(const chorus_offset_filter_t *filter)
 const chorus_sample_t *chorus_offset_filter_selected(const chorus_offset_filter_t *filter)
 {
     return filter->has_selected ? &filter->selected : NULL;
+}
+
+uint32_t chorus_offset_filter_clock_steps(const chorus_offset_filter_t *filter)
+{
+    return filter->clock_steps;
 }
 
 void chorus_offset_filter_reset(chorus_offset_filter_t *filter)

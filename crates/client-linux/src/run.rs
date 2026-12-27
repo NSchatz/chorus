@@ -754,6 +754,7 @@ fn play<S: PcmSink>(
             next_sync_us = now_us + sync_interval_us;
             let now_ns = timeline.now_ns();
 
+            let clock_steps = sync.clock_steps();
             while let Ok(exchange) = replies.try_recv() {
                 match sync.offer(&exchange) {
                     ExchangeVerdict::Accepted { rtt_ns, offset_ns } => log.event(
@@ -767,6 +768,17 @@ fn play<S: PcmSink>(
                         &format!("reason={} detail={}", reason.name(), reason),
                     )?,
                 }
+            }
+            if sync.clock_steps() != clock_steps {
+                log.event(
+                    now_us,
+                    "clock-step",
+                    &format!(
+                        "clock_steps={} detail=the server's clock or this one stepped, so the \
+                         offset is measured afresh",
+                        sync.clock_steps()
+                    ),
+                )?;
             }
 
             if let Some(out) = sync_out.as_mut() {

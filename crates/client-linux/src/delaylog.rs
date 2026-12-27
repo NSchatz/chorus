@@ -34,7 +34,8 @@
 //! `sync` (the telemetry line: the offset in use, the round trip of the sample
 //! it came from, half that round trip as the bound, and whether it is stale),
 //! `sync-exchange` (one admitted), `sync-discard` (one thrown away, with the
-//! reason), `correction` (a fine correction, and whether the clamp bit),
+//! reason), `clock-step` (the server's clock or this one stepped, so the offset
+//! was measured afresh), `correction` (a fine correction, and whether the clamp bit),
 //! `hard-resync` (a step, with the error it answered), `sync-stale` (the offset
 //! aged past its limit), `sync-no-device-delay` (the device answered zero,
 //! which is not a distance to a DAC, so nothing was corrected) and

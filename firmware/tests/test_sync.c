@@ -641,6 +641,83 @@ static void the_filter_and_the_servo_behave_as_the_rust_ones_do(void)
                  chorus_servo_correction_ppm(&servo), error_ns);
 }
 
+/* One committed run of exchanges, over which a clock may step: the filter must
+ * make of each of them exactly what the Rust one did. */
+static void a_run_is_followed_as_the_rust_filter_follows_it(const char *path, const char *name)
+{
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) {
+        chorus_check(0, "%s is unreadable", path);
+        return;
+    }
+    static chorus_offset_filter_t filter;
+    unsigned window = 0;
+    double alpha = 0.0;
+    size_t declared = 0;
+    size_t read = 0;
+    size_t differ = 0;
+    int in_exchanges = 0;
+    char line[512];
+    while (fgets(line, sizeof(line), file) != NULL) {
+        if (line[0] == '#' || line[0] == '\n') {
+            continue;
+        }
+        if (strcmp(line, "[exchanges]\n") == 0) {
+            in_exchanges = 1;
+            chorus_offset_filter_init(&filter, window, alpha);
+            continue;
+        }
+        if (!in_exchanges) {
+            (void)sscanf(line, "filter_window = %u", &window);
+            (void)sscanf(line, "smoothing_alpha = %lf", &alpha);
+            (void)sscanf(line, "exchanges = %zu", &declared);
+            continue;
+        }
+        /* at, rtt, offset, then what the Rust filter had after it: the filtered
+         * offset, when the exchange it selected was, and the clock steps. */
+        double value[6];
+        char *cursor = line;
+        for (size_t i = 0; i < 6; i++) {
+            value[i] = strtod(cursor, &cursor);
+        }
+        double filtered = chorus_offset_filter_push(&filter, value[0], value[1], value[2]);
+        const chorus_sample_t *selected = chorus_offset_filter_selected(&filter);
+        read++;
+        if (*cursor != '\n' || filtered != value[3] || selected->at_ns != value[4] ||
+            (double)chorus_offset_filter_clock_steps(&filter) != value[5]) {
+            differ++;
+        }
+    }
+    fclose(file);
+    chorus_check(declared > 0 && read == declared && differ == 0,
+                 "%s: %zu of %zu exchanges, %zu of them not as in the file, %" PRIu32
+                 " clock step(s) told",
+                 name, read, declared, differ,
+                 in_exchanges ? chorus_offset_filter_clock_steps(&filter) : 0u);
+}
+
+static void clocks_that_step_are_followed_as_the_rust_filter_follows_them(void)
+{
+    char dir_path[512];
+    chorus_repo_path(dir_path, sizeof(dir_path), "fixtures/sync/clock-steps");
+    DIR *dir = opendir(dir_path);
+    size_t runs = 0;
+    struct dirent *entry;
+    while (dir != NULL && (entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] == '.') {
+            continue;
+        }
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", dir_path, entry->d_name);
+        a_run_is_followed_as_the_rust_filter_follows_it(path, entry->d_name);
+        runs++;
+    }
+    if (dir != NULL) {
+        closedir(dir);
+    }
+    chorus_check(runs >= 4, "found %zu committed runs under fixtures/sync/clock-steps", runs);
+}
+
 static void an_unmodellable_configuration_is_refused(void)
 {
     chorus_scenario_t scenario;
@@ -732,6 +809,9 @@ int main(void)
 
     chorus_section("the filter and the correction law");
     the_filter_and_the_servo_behave_as_the_rust_ones_do();
+
+    chorus_section("a clock that steps");
+    clocks_that_step_are_followed_as_the_rust_filter_follows_them();
 
     chorus_section("a scenario the model does not describe");
     an_unmodellable_configuration_is_refused();

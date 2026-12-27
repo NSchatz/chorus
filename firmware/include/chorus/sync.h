@@ -116,13 +116,19 @@ typedef struct {
     double drift;
     int has_selected;
     chorus_sample_t selected;
+    uint32_t clock_steps;
 } chorus_offset_filter_t;
 
 /* A filter over `capacity` exchanges, smoothing with the given weight.
  * `capacity` is clamped up to 1 and down to CHORUS_MAX_FILTER_WINDOW. */
 void chorus_offset_filter_init(chorus_offset_filter_t *filter, size_t capacity, double alpha);
 
-/* Add one exchange and return the filtered offset estimate as of `at_ns`. */
+/* Add one exchange and return the filtered offset estimate as of `at_ns`.
+ *
+ * An exchange that cannot be true together with one already in the window
+ * proves that a clock stepped between the two (a restarted server counts from
+ * zero again): the filter forgets every sample from before and starts from
+ * this one. */
 double chorus_offset_filter_push(chorus_offset_filter_t *filter, double at_ns, double rtt_ns,
                                  double offset_ns);
 
@@ -134,6 +140,10 @@ double chorus_offset_filter_drift_ppm(const chorus_offset_filter_t *filter);
  * what a caller publishing an error bound needs. */
 const chorus_sample_t *chorus_offset_filter_selected(const chorus_offset_filter_t *filter);
 
+/* How often an exchange proved that a clock had stepped, since init. */
+uint32_t chorus_offset_filter_clock_steps(const chorus_offset_filter_t *filter);
+
+/* Forget every exchange. The count of clock steps stays. */
 void chorus_offset_filter_reset(chorus_offset_filter_t *filter);
 
 /* --- the correction law ----------------------------------------------------- */

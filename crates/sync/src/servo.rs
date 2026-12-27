@@ -16,6 +16,12 @@
 //! forward to now, using a drift rate it estimates from the offsets
 //! themselves. The measurement and the reasoning are in
 //! `docs/decisions/0006-sync-simulator-and-servo.md`.
+//!
+//! The window is only about one pair of clocks for as long as neither of them
+//! steps, and both can: a restarted server counts from zero again, and a
+//! machine that slept or was paused comes back with a clock that stood still.
+//! The exchanges themselves say so ([`OffsetFilter::push`]), and the filter
+//! then starts again (`docs/decisions/0000-a-clock-that-stepped.md`).
 
 /// Largest offset drift the filter will believe, in ppm.
 ///
@@ -38,6 +44,8 @@ pub struct OffsetFilter {
     drift: f64,
     /// The sample the last `push` selected out of the window.
     selected: Option<Sample>,
+    /// How often an exchange proved that a clock had stepped.
+    clock_steps: u32,
 }
 
 /// One exchange in the window.
@@ -63,20 +71,31 @@ impl OffsetFilter {
             smoothed: None,
             drift: 0.0,
             selected: None,
+            clock_steps: 0,
         }
     }
 
     /// Add one exchange and return the filtered offset estimate, as of
     /// `at_ns` on the client clock.
+    ///
+    /// An exchange that cannot be true together with one already in the window
+    /// proves that a clock stepped between the two ([`contradicts`]). Every
+    /// sample from before the step is then about a clock that is gone, so the
+    /// filter forgets them and starts from this exchange.
     pub fn push(&mut self, at_ns: f64, rtt_ns: f64, offset_ns: f64) -> f64 {
-        if self.window.len() == self.capacity {
-            self.window.remove(0);
-        }
-        self.window.push(Sample {
+        let sample = Sample {
             at_ns,
             rtt_ns,
             offset_ns,
-        });
+        };
+        if self.window.iter().any(|held| contradicts(held, &sample)) {
+            self.reset();
+            self.clock_steps += 1;
+        }
+        if self.window.len() == self.capacity {
+            self.window.remove(0);
+        }
+        self.window.push(sample);
 
         self.drift = self.estimate_drift();
 
@@ -128,7 +147,13 @@ impl OffsetFilter {
         self.selected
     }
 
-    /// Forget everything. Used when a hard resync makes the history moot.
+    /// How often an exchange proved that a clock had stepped, over the life of
+    /// this filter.
+    pub fn clock_steps(&self) -> u32 {
+        self.clock_steps
+    }
+
+    /// Forget every exchange. The count of clock steps stays.
     pub fn reset(&mut self) {
         self.window.clear();
         self.smoothed = None;
@@ -155,6 +180,20 @@ impl OffsetFilter {
         let drift = (newer.offset_ns - older.offset_ns) / span_ns;
         drift.clamp(-MAX_TRACKED_DRIFT_PPM * 1e-6, MAX_TRACKED_DRIFT_PPM * 1e-6)
     }
+}
+
+/// Whether two exchanges cannot both be true of clocks that only drift.
+///
+/// However a round trip was split between the two directions, its offset is
+/// within half of it (RFC 5905 section 4, the synchronisation distance). Two
+/// crystals then move apart by at most [`MAX_TRACKED_DRIFT_PPM`]. Two
+/// estimates further apart than their bounds and that walk together allow
+/// cannot be of the same two clocks, whatever the network did.
+fn contradicts(a: &Sample, b: &Sample) -> bool {
+    let apart_ns = (b.offset_ns - a.offset_ns).abs();
+    let bounds_ns = (a.rtt_ns + b.rtt_ns) / 2.0;
+    let walk_ns = MAX_TRACKED_DRIFT_PPM * 1e-6 * (b.at_ns - a.at_ns).abs();
+    apart_ns > bounds_ns + walk_ns
 }
 
 /// The least queued sample of a non-empty slice.
@@ -413,6 +452,34 @@ mod tests {
             "drift of {} ppm was believed",
             filter.drift_ppm()
         );
+    }
+
+    #[test]
+    fn exchanges_that_cannot_both_be_true_start_the_filter_again() {
+        let mut filter = OffsetFilter::new(8, 0.5);
+        for exchange in 1..=8 {
+            filter.push(exchange as f64 * TICK, 400_000.0, 5_000_000.0);
+        }
+        // As far as two round trips of 400 us and a second of the fastest
+        // drift believed can put two estimates apart: both can be true, and
+        // the window keeps what it has.
+        let furthest = 400_000.0 + 1e9 * super::MAX_TRACKED_DRIFT_PPM * 1e-6;
+        filter.push(9.0 * TICK, 400_000.0, 5_000_000.0 + furthest);
+        assert_eq!(filter.clock_steps(), 0);
+        assert_ne!(filter.estimate(), Some(5_000_000.0 + furthest));
+
+        // An hour away: one of the two clocks was set, and only the exchange
+        // made since says anything about it.
+        let estimate = filter.push(10.0 * TICK, 900_000.0, 3.6e12);
+        assert_eq!(estimate, 3.6e12);
+        assert_eq!(filter.clock_steps(), 1);
+        assert_eq!(filter.drift_ppm(), 0.0, "one sample is not a baseline");
+        assert_eq!(
+            filter.push(11.0 * TICK, 400_000.0, 3.6e12),
+            3.6e12,
+            "and the filter goes on from there"
+        );
+        assert_eq!(filter.clock_steps(), 1);
     }
 
     #[test]
