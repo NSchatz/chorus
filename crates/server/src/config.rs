@@ -88,10 +88,11 @@ pub struct ServerConfig {
     /// Where the zone state is persisted, or `None` for a run that keeps
     /// nothing across a restart.
     pub state_file: Option<String>,
-    /// The zones this server has, in the order they were configured.
+    /// The zones this server is told to have, in the order they were given.
     ///
-    /// Read only when there is no persisted state to load; see
-    /// `docs/decisions/0018-the-persisted-zone-state.md`.
+    /// One the persisted state does not hold is added to it at start; the ones
+    /// it holds stay as they were saved, named here or not
+    /// (`crate::control::initial_state`).
     pub zones: Vec<String>,
     /// The transport each zone was declared with, in the same order.
     ///

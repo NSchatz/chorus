@@ -3,18 +3,17 @@
 //! before any thread exists. The TV relay's socket is bound later
 //! ([`super::relay`]), and the audio socket last, by `main`.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use chorus_control::transport::{Transport, ZoneTransports};
-use chorus_control::zones::{Zone, Zones};
+use chorus_control::zones::Zone;
 use chorus_discovery::dnssd::{Advertisement, AUDIO_SERVICE, CONTROL_SERVICE};
 use chorus_discovery::net::{advertisable_addresses, Advertiser};
 use chorus_protocol::v2::session::Identity;
 
 use super::{port_of, Refused, EXIT_ADVERTISE, EXIT_CONFIG, EXIT_CONTROL, EXIT_SOLOIST, EXIT_UPNP};
 use crate::config::ServerConfig;
-use crate::control::{initial_state, ControlPlane, ControlState};
+use crate::control::{initial_state, ControlPlane, ControlState, InitialState};
 use crate::session::{identity_source, load_identity, Adoptions, IdentitySource};
 use crate::{announce, upnp};
 
@@ -55,13 +54,13 @@ impl Bound {
         // implicit".
         //
         // The zones this server SERVES are the ones its zone state holds, and that
-        // set is not `config.zones`: `initial_state` ignores the command line
-        // entirely whenever a state file loads, which is the documented restart
-        // (`docs/decisions/0018-the-persisted-zone-state.md` -- `--zone` is read
-        // only when there is no persisted state). So the report is taken below,
-        // from the state itself, once it exists. Reporting from `config.zones` here
-        // would say nothing about a restarted house and would print a tier for a
-        // zone nobody serves, which is the same implicit tier from both ends.
+        // set is not `config.zones`: a restarted server also has every zone of its
+        // state file, whether or not the command line names it, and no zone whose
+        // id the file uses for a group (`initial_state`). So the report is taken
+        // below, from the state itself, once it exists. Reporting from
+        // `config.zones` here would say nothing about a restarted house and would
+        // print a tier for a zone nobody serves, which is the same implicit tier
+        // from both ends.
         let transports = ZoneTransports::new(&config.zone_transports);
 
         // The control channel is bound first: before a thread exists, before the
@@ -193,20 +192,16 @@ fn load_zone(flag: Option<&str>) -> Result<(chorus_schedule::Zone, String), Stri
     Ok((Zone::utc(), "tz=UTC source=default".to_string()))
 }
 
-/// The zone state this run starts from, its tiers reported and the model told
-/// what this server is configured with. With it, the file it persists to and
-/// whether it came from there.
-fn load_zones(
-    config: &ServerConfig,
-    transports: &ZoneTransports,
-) -> Result<(Zones, PathBuf, bool), Refused> {
-    let (mut zones, state_path, from_file) = match initial_state(
+/// The zone state this run starts from, its new rooms and its tiers reported
+/// and the model told what this server is configured with.
+fn load_zones(config: &ServerConfig, transports: &ZoneTransports) -> Result<InitialState, Refused> {
+    let mut start = match initial_state(
         config.state_file.as_deref(),
         &config.zones,
         &config.group_audio,
         &config.listen,
     ) {
-        Ok(v) => v,
+        Ok(start) => start,
         Err(e) => {
             return Err(Refused::new(
                 EXIT_CONTROL,
@@ -216,6 +211,21 @@ fn load_zones(
             .stopped("chorus-server: stopped reason=control-refused chunks_sent=0 played=0"));
         }
     };
+    for id in &start.added {
+        println!(
+            "chorus-server: room added id={} (--zone names it and the state file did not have \
+             it; the saved rooms are as they were)",
+            id
+        );
+    }
+    for id in &start.left_out {
+        println!(
+            "chorus-server: room not added id={} (that id is a group's in the state file; give \
+             the room another one, its name can still be anything)",
+            id
+        );
+    }
+    let zones = &mut start.zones;
     // AC-6, over the zones this server actually serves: the state that was
     // just loaded, whether it came off the command line or off the file.
     report_zone_tiers(transports, zones.zones(), &config.zone_transports);
@@ -252,8 +262,8 @@ fn load_zones(
     // (ADR 0194) A schedule runtime runs over this model (the conductor
     // is given one whenever there is a control channel): the state lists
     // the chimes an alarm may name and counts each sleep timer down.
-    chorus_schedule_runtime::describe_in(&mut zones);
-    Ok((zones, state_path, from_file))
+    chorus_schedule_runtime::describe_in(zones);
+    Ok(start)
 }
 
 /// One tier line per zone this server SERVES, and one line per declaration that
@@ -266,8 +276,9 @@ fn load_zones(
 ///
 /// - a server restarted against its persisted state is given its zones by the
 ///   file and serves zones the command line never named;
-/// - a `--zone` naming a zone the state does not hold declares a tier for a
-///   zone nobody serves.
+/// - a `--zone` left out because its id is a group's in the state, or named on
+///   a server with no control channel, declares a tier for a zone nobody
+///   serves.
 ///
 /// The second is reported rather than dropped, because a declaration that
 /// silently reaches nothing reads exactly like one that took effect. It is
@@ -314,9 +325,15 @@ fn open_control(
     address: &str,
     transports: &ZoneTransports,
 ) -> Result<(ControlPlane, Arc<ControlState>), Refused> {
-    let (zones, state_path, from_file) = load_zones(config, transports)?;
+    let InitialState {
+        zones,
+        path,
+        from_file,
+        added,
+        ..
+    } = load_zones(config, transports)?;
     let zone_count = zones.zones().len();
-    let mut state = ControlState::new(zones, config.state_file.as_ref().map(|_| state_path));
+    let mut state = ControlState::new(zones, config.state_file.as_ref().map(|_| path));
     state.set_event_streams(config.event_streams);
     // A fixed civil time, when one is configured, before any group is
     // planned onto a slot: the quiet hours it activates clamp first.
@@ -332,6 +349,11 @@ fn open_control(
     let state = Arc::new(state);
     match ControlPlane::bind(address, Arc::clone(&state)) {
         Ok(plane) => {
+            // Not before the address is this server's: one started a second
+            // time by mistake is refused there, and leaves the file alone.
+            if !added.is_empty() {
+                state.save();
+            }
             println!(
                 "chorus-server: control listening on={} workers={} zones={} \
                  state={} catalog_version={}",

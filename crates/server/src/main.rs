@@ -213,7 +213,8 @@ control plane:
   --control-listen <addr:port>  serve the control API and page (off by default)
   --control-workers <n>         control worker threads (default 8)
   --state-file <path>           persist zone state here
-  --zone <id[=transport]>       declare a zone (repeatable)
+  --zone <id[=transport]>       declare a zone, which is a room (repeatable). One the state file
+                                does not have is added at start; the ones it has stay as saved
   --group-audio <group=addr>    where a group's stream is served (repeatable; not with --slots)
   --event-streams <n>           GET /api/events streams held at once (default 64)
   --civil-time <day-HH:MM>      hold the civil clock at this weekday and time (tests)

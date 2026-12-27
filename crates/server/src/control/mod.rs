@@ -967,6 +967,12 @@ impl ControlState {
         }
     }
 
+    /// Persist the state as it stands: for the rooms a start added
+    /// ([`InitialState::added`]), which no command has written.
+    pub fn save(&self) {
+        self.persist(&self.locked().zones);
+    }
+
     /// The state message as it stands, at catalog version `version`: the v1
     /// shape for `?v=1` peers (docs/control-plane.md, "How the messages
     /// travel"), the v2 shape otherwise.
@@ -1727,20 +1733,43 @@ pub struct ControllerApplied {
     pub state: ControllerState,
 }
 
-/// Build the zone state a run starts from: the persisted file where there is
-/// one, and the configured zones otherwise.
+/// What a run starts from, as [`initial_state`] built it.
+#[derive(Debug)]
+pub struct InitialState {
+    /// The rooms, and everything a person set about them.
+    pub zones: Zones,
+    /// The file they are kept in.
+    pub path: PathBuf,
+    /// Whether they were read from it; if not, this is a first start.
+    pub from_file: bool,
+    /// The rooms `--zone` names that the file did not hold, which `zones` now
+    /// does.
+    pub added: Vec<String>,
+    /// The rooms `--zone` names that were left out: the file has a group of
+    /// that id.
+    pub left_out: Vec<String>,
+}
+
+/// Build the zone state a run starts from: what the state file holds, where
+/// there is one, and after that every room in `configured` it does not hold,
+/// as new as on a first start.
 ///
-/// The two are not merged. A state file is the whole answer or it is not
-/// consulted, because merging would mean deciding whether a zone in the file
-/// and not on the command line had been deleted or had never been configured,
-/// and there is no way to tell those apart.
-/// `docs/decisions/0018-the-persisted-zone-state.md` records that.
+/// The two are merged in this direction only. A room in the file and not on
+/// the command line may have been taken off it or forgotten this time, and
+/// there is no way to tell those apart, so it stays
+/// (`docs/decisions/0018-the-persisted-zone-state.md`). A room on the command
+/// line and not in the file can only be new, because no command deletes a room
+/// (`docs/decisions/0000-a-new-room-joins-a-saved-house.md`).
+///
+/// An id the file uses for a group is left out rather than refused: a room of
+/// that id would be in the group from the start, and a house that plays is not
+/// stopped for a room it does not have yet.
 pub fn initial_state(
     state_file: Option<&str>,
     configured: &[String],
     group_audio: &[(String, String)],
     default_audio: &str,
-) -> Result<(Zones, PathBuf, bool), ControlRefused> {
+) -> Result<InitialState, ControlRefused> {
     let path = PathBuf::from(state_file.unwrap_or("chorus-zones.state"));
     let mut loaded = None;
     if state_file.is_some() {
@@ -1755,24 +1784,37 @@ pub fn initial_state(
         }
     }
     let from_file = loaded.is_some();
-    let mut zones = match loaded {
-        Some(zones) => zones,
-        None => {
-            let mut zones = Zones::new(default_audio);
-            for id in configured {
-                zones
-                    .add(chorus_control::zones::Zone::new(id))
-                    .map_err(|e| ControlRefused::Zones {
-                        detail: format!("the zone '{}' was refused: {}", id, e),
-                    })?;
+    let mut zones = loaded.unwrap_or_else(|| Zones::new(default_audio));
+    let (mut added, mut left_out) = (Vec::new(), Vec::new());
+    for id in configured {
+        if from_file {
+            if zones.zone(id).is_some() {
+                continue;
             }
-            zones
+            if zones.saved_groups().iter().any(|g| g.id == *id)
+                || zones.zones().iter().any(|z| z.group == *id)
+            {
+                left_out.push(id.clone());
+                continue;
+            }
+            added.push(id.clone());
         }
-    };
+        zones
+            .add(chorus_control::zones::Zone::new(id))
+            .map_err(|e| ControlRefused::Zones {
+                detail: format!("the zone '{}' was refused: {}", id, e),
+            })?;
+    }
     for (group, address) in group_audio {
         zones.set_group_audio(group, address);
     }
-    Ok((zones, path, from_file))
+    Ok(InitialState {
+        zones,
+        path,
+        from_file,
+        added,
+        left_out,
+    })
 }
 
 #[cfg(test)]
