@@ -29,13 +29,13 @@
 //! through gapless with no control point connected. Its URIs reach the
 //! network only through the players' fetch policy, as every renderer URI
 //! does (brief section 4.8). No thread is added: the manager applies the
-//! player's reports to whichever deck holds the player, and the event thread
-//! sends the plain property-set events, the once-a-second Time event among
+//! player's reports to whichever deck holds the player, and the event threads
+//! send the plain property-set events, the once-a-second Time event among
 //! them.
 //!
 //! # The threads, fixed and made at start
 //!
-//! `4 + W` ordinary threads, created with the rest of the population before
+//! `5 + W` ordinary threads, created with the rest of the population before
 //! the scheduling report and never after, `W` being `--upnp-workers`:
 //!
 //! - `upnp-ssdp` owns the discovery socket: alive when a renderer appears,
@@ -48,7 +48,10 @@
 //!   does network I/O: it changes the AVTransport state machine, sends the
 //!   player a command and returns;
 //! - `upnp-events` sends the GENA NOTIFY messages, the only outbound
-//!   connections this module makes, each under a connect and an I/O timeout;
+//!   connections this module makes, and gives each little time;
+//! - `upnp-late-events` sends those of the subscribers that did not answer in
+//!   that time, so that a phone that is asleep or gone holds up nobody else,
+//!   and hears the state as it is once it answers (`chorus_upnp::delivery`);
 //! - `upnp-manager` follows the control state's fanout (targets appear,
 //!   vanish and are renamed; volumes change) and the players' reports
 //!   (opened, started, the gapless boundary, ended, failed), and gives back
@@ -60,8 +63,8 @@
 //!
 //! One table of renderers behind one mutex ([`Renderers`]). Whoever holds it
 //! does no network I/O: the workers read a whole request before taking it and
-//! write the response after letting go, the event thread takes what is due
-//! and delivers with the lock released.
+//! write the response after letting go, an event thread takes one message and
+//! delivers it with the lock released.
 //!
 //! Control code: it touches no PCM and is never called from the audio thread.
 //! Its timers are monotonic. The wall clock is read for two labels the
@@ -69,7 +72,7 @@
 //! number, and for nothing else; `audio-path.conf` records the unit as
 //! excluded.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -81,6 +84,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::targets::{specs_of, Kind, Playing, Spec};
 use chorus_hostctl::ThreadRegistry;
 use chorus_upnp::avtransport::{AvTransport, Effect, TransportState};
+use chorus_upnp::delivery::{Deliveries, Delivery, Message};
 use chorus_upnp::description::{self, DeviceInfo, Resource};
 use chorus_upnp::gena::{self, CallbackUrl, Cidr, Subscribe, Subscriptions};
 use chorus_upnp::lastchange::{self, AVT_NS, RCS_NS};
@@ -140,22 +144,25 @@ const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 /// How long one write of a response may take.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long connecting to a subscriber may take. UDA11 section 4.3.2 allows
-/// a subscriber 30 seconds; chorus gives up sooner (the specification's
-/// "SHOULD abandon sending this message"), because one thread delivers to
-/// every subscriber and a dead one must cost the others little.
+/// How long `upnp-events` gives a subscriber to take the connection, and then
+/// to answer. One that needs longer is served by `upnp-late-events` until it
+/// is quick again, so this is what a phone that has gone costs the other
+/// subscribers, once. ASSUMED.
+const NOTIFY_SOON: Duration = Duration::from_millis(250);
+
+/// How long `upnp-late-events` gives a subscriber to take the connection.
 const NOTIFY_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How long writing one NOTIFY, and reading its status line, may take.
-const NOTIFY_IO_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long an answer is waited for: "a subscriber MUST respond within 30
+/// seconds, including expected transmission time" (UDA11 section 4.3.2).
+const NOTIFY_ANSWER: Duration = Duration::from_secs(30);
 
-/// After a delivery fails, the subscriber's messages are abandoned for this
-/// long without trying (its subscription is kept, UDA11 section 4.3.2), ms.
-const SUSPECT_FOR_MS: u64 = 30_000;
+/// Messages whose answers `upnp-late-events` waits for at once, at most: each
+/// is an open connection.
+const NOTIFY_OPEN: usize = 32;
 
-/// Event messages queued for one subscriber at most; past it the oldest is
-/// abandoned.
-const NOTIFY_QUEUE: usize = 64;
+/// How long the event threads sleep when nothing wakes them.
+const EVENTS_IDLE: Duration = Duration::from_millis(200);
 
 /// How long a renderer that is STOPPED keeps the player it loaded, ms. A
 /// control point often sends Stop, SetAVTransportURI and Play one after
@@ -529,22 +536,24 @@ fn hints_of(uri: &str, metadata: &str) -> (Metadata, Option<String>) {
     )
 }
 
-/// One event message waiting to be delivered.
-struct Job {
-    seq: u32,
-    callbacks: Vec<CallbackUrl>,
-    body: Arc<String>,
-    /// The device and service it belongs to, to drop the subscription when
-    /// the subscriber says it has forgotten it.
-    udn: String,
+/// A message for the subscription `sid` of a device's service; `None` without
+/// a delivery URL, which no subscription is.
+fn delivery_to(
+    key: &str,
     service: Service,
-}
-
-#[derive(Default)]
-struct SubQueue {
-    jobs: VecDeque<Job>,
-    /// Until when deliveries are not tried (a delivery failed).
-    suspect_until_ms: Option<u64>,
+    sid: String,
+    callbacks: Vec<CallbackUrl>,
+    message: Message,
+) -> Option<Delivery> {
+    let address = callbacks.first().map(|c| SocketAddr::new(c.addr, c.port))?;
+    Some(Delivery {
+        device: key.to_string(),
+        service,
+        sid,
+        address,
+        callbacks,
+        message,
+    })
 }
 
 #[derive(Default)]
@@ -555,8 +564,11 @@ struct Inner {
     last_boot: BTreeMap<String, u32>,
     /// The serial of the control state the table was last made from.
     serial: i64,
-    /// By SID.
-    queues: BTreeMap<String, SubQueue>,
+    /// The event messages that wait to be sent.
+    deliveries: Deliveries,
+    /// Messages `upnp-events` wrote and has no answer to yet, on their way to
+    /// `upnp-late-events`.
+    unanswered: Vec<Exchange>,
 }
 
 /// What the renderers are configured with.
@@ -584,6 +596,7 @@ pub struct Renderers {
     next_base: AtomicU64,
     server: String,
     wake_events: SyncSender<()>,
+    wake_late_events: SyncSender<()>,
     /// What kind an offered input (`<endpoint>/<input>`) is.
     input_kind: InputKinds,
     log: Box<dyn Fn(&str) + Send + Sync>,
@@ -660,6 +673,10 @@ impl Renderers {
 
     fn wake_events(&self) {
         let _ = self.wake_events.try_send(());
+    }
+
+    fn wake_late_events(&self) {
+        let _ = self.wake_late_events.try_send(());
     }
 
     fn handle_of(&self, r: &Renderer) -> Option<PlayerHandle> {
@@ -1693,55 +1710,46 @@ impl Renderers {
         }
     }
 
-    fn push_job(queues: &mut BTreeMap<String, SubQueue>, sid: String, job: Job, now: u64) {
-        let queue = queues.entry(sid).or_default();
-        if queue.suspect_until_ms.is_some_and(|until| now < until) {
-            // Abandoned (UDA11 section 4.3.2); its key was used all the same.
-            return;
-        }
-        if queue.jobs.len() >= NOTIFY_QUEUE {
-            queue.jobs.pop_front();
-        }
-        queue.jobs.push_back(job);
-    }
-
     /// Queue the initial event of a subscription whose response was written.
-    fn queue_initial(&self, key: &str, service: Service, sid: &str) {
-        let mut guard = lock(&self.inner);
-        let inner = &mut *guard;
-        let now = self.now_ms();
-        let Some(r) = inner.renderers.get_mut(key) else {
-            return;
-        };
-        if service == Service::Time {
-            self.read_position(r);
+    fn queue_initial(&self, delivery: Delivery) {
+        if lock(&self.inner).deliveries.push(delivery) {
+            self.wake_late_events();
+        } else {
+            self.wake_events();
         }
-        let body = Arc::new(Self::initial_body(r, service));
-        if let Some(notify) = r.subs[service_index(service)].initial(sid) {
-            Self::push_job(
-                &mut inner.queues,
-                notify.sid,
-                Job {
-                    seq: notify.seq,
-                    callbacks: notify.callbacks,
-                    body,
-                    udn: key.to_string(),
-                    service,
-                },
-                now,
-            );
-        }
-        drop(guard);
-        self.wake_events();
     }
 
-    /// Move every LastChange whose moderation period has passed into the
-    /// subscribers' queues, and take what is ready to deliver: the
-    /// subscribers that answered last time first.
-    fn take_due(&self) -> Vec<(String, Job)> {
+    /// Queue one change for everybody who subscribed to `service`. Returns
+    /// whether some of it is for `upnp-late-events`.
+    fn queue_change(
+        deliveries: &mut Deliveries,
+        key: &str,
+        service: Service,
+        notifies: Vec<gena::Notify>,
+        body: String,
+    ) -> bool {
+        let body = Arc::new(body);
+        let mut late = false;
+        for notify in notifies {
+            let message = Message::Change {
+                seq: notify.seq,
+                body: Arc::clone(&body),
+            };
+            if let Some(d) = delivery_to(key, service, notify.sid, notify.callbacks, message) {
+                late |= deliveries.push(d);
+            }
+        }
+        late
+    }
+
+    /// Make a message of every LastChange whose moderation period has passed
+    /// and of what changed in the OpenHome services, and queue it for the
+    /// subscribers.
+    fn collect_events(&self) {
         let mut guard = lock(&self.inner);
         let inner = &mut *guard;
         let now = self.now_ms();
+        let mut late = false;
         for (key, r) in inner.renderers.iter_mut() {
             for (service, namespace) in [
                 (Service::AvTransport, AVT_NS),
@@ -1758,24 +1766,11 @@ impl Renderers {
                 if notifies.is_empty() {
                     continue;
                 }
-                let body = Arc::new(gena::propertyset(&[(
+                let body = gena::propertyset(&[(
                     "LastChange",
                     &lastchange::event_xml(namespace, &changes),
-                )]));
-                for notify in notifies {
-                    Self::push_job(
-                        &mut inner.queues,
-                        notify.sid,
-                        Job {
-                            seq: notify.seq,
-                            callbacks: notify.callbacks,
-                            body: Arc::clone(&body),
-                            udn: key.clone(),
-                            service,
-                        },
-                        now,
-                    );
-                }
+                )]);
+                late |= Self::queue_change(&mut inner.deliveries, key, service, notifies, body);
             }
             // ConnectionManager's variables never change; its table still
             // expires.
@@ -1809,45 +1804,168 @@ impl Renderers {
                 }
                 let pairs: Vec<(&str, &str)> =
                     changed.iter().map(|(n, v)| (*n, v.as_str())).collect();
-                let body = Arc::new(gena::propertyset(&pairs));
-                for notify in notifies {
-                    Self::push_job(
-                        &mut inner.queues,
-                        notify.sid,
-                        Job {
-                            seq: notify.seq,
-                            callbacks: notify.callbacks,
-                            body: Arc::clone(&body),
-                            udn: key.clone(),
-                            service,
-                        },
-                        now,
-                    );
-                }
+                let body = gena::propertyset(&pairs);
+                late |= Self::queue_change(&mut inner.deliveries, key, service, notifies, body);
             }
         }
-        let mut healthy = Vec::new();
-        let mut suspects = Vec::new();
-        inner.queues.retain(|sid, queue| {
-            let was_suspect = queue.suspect_until_ms.is_some();
-            if queue.suspect_until_ms.is_some_and(|until| now < until) {
-                return true;
-            }
-            queue.suspect_until_ms = None;
-            let out = if was_suspect {
-                &mut suspects
+        drop(guard);
+        if late {
+            self.wake_late_events();
+        }
+    }
+
+    /// The next message for `upnp-events`, or for `upnp-late-events`.
+    fn next_delivery(&self, late: bool) -> Option<Delivery> {
+        let mut guard = lock(&self.inner);
+        let inner = &mut *guard;
+        let now = self.now_ms();
+        loop {
+            let delivery = if late {
+                inner.deliveries.next_late(now)
             } else {
-                &mut healthy
-            };
-            for job in queue.jobs.drain(..) {
-                out.push((sid.clone(), job));
+                inner.deliveries.next_prompt()
+            }?;
+            let subscribed = inner
+                .renderers
+                .get(&delivery.device)
+                .is_some_and(|r| r.subs[service_index(delivery.service)].holds(&delivery.sid, now));
+            if subscribed {
+                return Some(delivery);
             }
-            // An empty queue of a subscriber in good standing is forgotten
-            // until its next event.
-            false
+            inner.deliveries.skip(&delivery);
+        }
+    }
+
+    /// The key and the body of a message that has a connection to go out on;
+    /// `None` when its subscription has ended meanwhile.
+    fn wording(&self, delivery: &Delivery) -> Option<(u32, Arc<String>)> {
+        if let Message::Change { seq, body } = &delivery.message {
+            return Some((*seq, Arc::clone(body)));
+        }
+        let mut guard = lock(&self.inner);
+        let inner = &mut *guard;
+        let now = self.now_ms();
+        let r = inner.renderers.get_mut(&delivery.device)?;
+        if delivery.service == Service::Time {
+            self.read_position(r);
+        }
+        let notify = r.subs[service_index(delivery.service)].next(&delivery.sid, now)?;
+        // What changed since this message was taken from the queue is in it,
+        // and has a lower key.
+        inner.deliveries.forget(&delivery.sid);
+        Some((
+            notify.seq,
+            Arc::new(Self::initial_body(r, delivery.service)),
+        ))
+    }
+
+    /// Send one message. What is returned was written and has no answer yet.
+    fn send_event(&self, delivery: Delivery, late: bool) -> Option<Exchange> {
+        // The first delivery URL that takes the connection (UDA11 section
+        // 4.1.2: they are tried "in order until one succeeds").
+        // `upnp-events` leaves all but the first to the other thread.
+        let (urls, wait) = if late {
+            (delivery.callbacks.len(), NOTIFY_CONNECT_TIMEOUT)
+        } else {
+            (1, NOTIFY_SOON)
+        };
+        let started = Instant::now();
+        let mut why = String::from("no delivery URL");
+        let open = delivery.callbacks[..urls].iter().find_map(|callback| {
+            let address = SocketAddr::new(callback.addr, callback.port);
+            match TcpStream::connect_timeout(&address, wait) {
+                Ok(stream) => Some((callback, stream)),
+                Err(e) => {
+                    why = format!("{}: {:?}", address, e.kind());
+                    None
+                }
+            }
         });
-        healthy.append(&mut suspects);
-        healthy
+        let Some((callback, mut stream)) = open else {
+            if late {
+                self.event_failed(delivery, &why);
+            } else {
+                let now = self.now_ms();
+                lock(&self.inner).deliveries.missed(delivery, now);
+                self.wake_late_events();
+            }
+            return None;
+        };
+        let _ = stream.set_nodelay(true);
+        let Some((seq, body)) = self.wording(&delivery) else {
+            lock(&self.inner).deliveries.skip(&delivery);
+            return None;
+        };
+        let request = gena::build_notify(callback, &delivery.sid, seq, &body);
+        if let Err(e) = write_by(&mut stream, request.as_bytes(), Instant::now() + wait) {
+            let why = format!("{}: {:?}", delivery.address, e.kind());
+            self.event_failed(delivery, &why);
+            return None;
+        }
+        let mut exchange = Exchange {
+            delivery,
+            stream,
+            head: Vec::new(),
+            started,
+        };
+        match exchange.answer(Instant::now() + NOTIFY_SOON) {
+            Answer::Awaited => Some(exchange),
+            answer => {
+                self.event_ended(exchange, answer);
+                None
+            }
+        }
+    }
+
+    /// What came of a message that was written.
+    fn event_ended(&self, exchange: Exchange, answer: Answer) {
+        let delivery = exchange.delivery;
+        let why = match answer {
+            Answer::Taken => None,
+            Answer::Forgotten => {
+                // 412: the subscriber does not know the SID any more.
+                let mut inner = lock(&self.inner);
+                let now = self.now_ms();
+                if let Some(r) = inner.renderers.get_mut(&delivery.device) {
+                    let _ = r.subs[service_index(delivery.service)].unsubscribe(&delivery.sid, now);
+                }
+                inner.deliveries.forget(&delivery.sid);
+                drop(inner);
+                (self.log)(&format!(
+                    "upnp subscription dropped sid={} reason=\"the subscriber answered 412\"",
+                    delivery.sid
+                ));
+                None
+            }
+            Answer::Refused(why) => Some(why),
+            Answer::Awaited => Some("no answer".to_string()),
+        };
+        if let Some(why) = why {
+            let why = format!("{}: {}", delivery.address, why);
+            self.event_failed(delivery, &why);
+            return;
+        }
+        let soon = exchange.started.elapsed() <= 2 * NOTIFY_SOON;
+        let now = self.now_ms();
+        if lock(&self.inner).deliveries.answered(&delivery, soon, now) {
+            (self.log)(&format!(
+                "upnp subscriber answering again address={}",
+                delivery.address
+            ));
+        }
+    }
+
+    /// A message was abandoned: said once, however often it goes on failing.
+    fn event_failed(&self, delivery: Delivery, why: &str) {
+        let now = self.now_ms();
+        let said = format!(
+            "upnp subscriber not answering sid={} reason=\"{}\"",
+            delivery.sid, why
+        );
+        if lock(&self.inner).deliveries.failed(delivery, now) {
+            (self.log)(&said);
+        }
+        self.wake_late_events();
     }
 
     /// When the event thread should next look, at the latest.
@@ -1865,117 +1983,145 @@ impl Renderers {
             }
         }
         match due {
-            Some(at) => Duration::from_millis(at.saturating_sub(now).clamp(1, 200)),
-            None => Duration::from_millis(200),
+            Some(at) => Duration::from_millis(at.saturating_sub(now).max(1)).min(EVENTS_IDLE),
+            None => EVENTS_IDLE,
         }
-    }
-
-    fn delivery_failed(&self, sid: &str, forgotten: Option<(&str, Service)>) {
-        let mut inner = lock(&self.inner);
-        let now = self.now_ms();
-        if let Some((key, service)) = forgotten {
-            // 412: the subscriber does not know the SID any more.
-            if let Some(r) = inner.renderers.get_mut(key) {
-                let _ = r.subs[service_index(service)].unsubscribe(sid, now);
-            }
-            inner.queues.remove(sid);
-            return;
-        }
-        let queue = inner.queues.entry(sid.to_string()).or_default();
-        queue.jobs.clear();
-        queue.suspect_until_ms = Some(now + SUSPECT_FOR_MS);
     }
 }
 
-// ----- the event thread ---------------------------------------------------------
+// ----- the event threads ---------------------------------------------------------
 
-enum Delivery {
-    Done,
+/// What a subscriber said to a message.
+enum Answer {
+    /// 2xx.
+    Taken,
+    /// 412: it does not know the subscription.
     Forgotten,
-    Failed(String),
+    /// Nothing so far.
+    Awaited,
+    /// Anything else.
+    Refused(String),
 }
 
-/// One NOTIFY to the first delivery URL that takes it (UDA11 section 4.1.2:
-/// the URLs are tried "in order until one succeeds").
-fn deliver(sid: &str, job: &Job) -> Delivery {
-    let mut last = String::from("no delivery URL");
-    for callback in &job.callbacks {
-        let address = SocketAddr::new(callback.addr, callback.port);
-        let mut stream = match TcpStream::connect_timeout(&address, NOTIFY_CONNECT_TIMEOUT) {
-            Ok(s) => s,
-            Err(e) => {
-                last = format!("{}: {:?}", address, e.kind());
-                continue;
+/// A message that was written, and as much of the answer's first line as has
+/// come; the rest of an answer is not read.
+struct Exchange {
+    delivery: Delivery,
+    stream: TcpStream,
+    head: Vec<u8>,
+    started: Instant,
+}
+
+impl Exchange {
+    /// Look for the answer until `until`, once at least.
+    fn answer(&mut self, until: Instant) -> Answer {
+        while self.head.len() < 64 && !self.head.ends_with(b"\n") {
+            let left = until.saturating_duration_since(Instant::now());
+            let _ = self
+                .stream
+                .set_read_timeout(Some(left.max(Duration::from_millis(1))));
+            let mut byte = [0u8; 1];
+            match self.stream.read(&mut byte) {
+                Ok(1) => self.head.push(byte[0]),
+                // It hung up without a word. It has the message, as far as
+                // can be told, and would only be told the same again.
+                Ok(_) if self.head.is_empty() => return Answer::Taken,
+                Ok(_) => break,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    if Instant::now() >= until {
+                        return Answer::Awaited;
+                    }
+                }
+                Err(e) => return Answer::Refused(format!("{:?}", e.kind())),
             }
-        };
-        let _ = stream.set_write_timeout(Some(NOTIFY_IO_TIMEOUT));
-        let _ = stream.set_read_timeout(Some(NOTIFY_IO_TIMEOUT));
-        let _ = stream.set_nodelay(true);
-        let request = gena::build_notify(callback, sid, job.seq, &job.body);
-        if let Err(e) = stream.write_all(request.as_bytes()) {
-            last = format!("{}: {:?}", address, e.kind());
-            continue;
         }
-        // The status line is all that is read of the answer.
-        let mut head = Vec::new();
-        let mut byte = [0u8; 1];
-        while head.len() < 64 && !head.ends_with(b"\n") {
-            match stream.read(&mut byte) {
-                Ok(1) => head.push(byte[0]),
-                _ => break,
-            }
-        }
-        let status = String::from_utf8_lossy(&head)
+        let status = String::from_utf8_lossy(&self.head)
             .split_whitespace()
             .nth(1)
             .and_then(|s| s.parse::<u16>().ok());
         match status {
-            Some(200..=299) => return Delivery::Done,
-            Some(412) => return Delivery::Forgotten,
-            Some(other) => last = format!("{}: status {}", address, other),
-            None => last = format!("{}: no answer", address),
+            Some(200..=299) => Answer::Taken,
+            Some(412) => Answer::Forgotten,
+            Some(other) => Answer::Refused(format!("status {}", other)),
+            None => Answer::Refused("not an HTTP answer".to_string()),
         }
     }
-    Delivery::Failed(last)
 }
 
+/// Write all of `bytes` before `until`, however slowly they are taken.
+fn write_by(stream: &mut TcpStream, mut bytes: &[u8], until: Instant) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_write_timeout(Some(left))?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Sleep until woken, `wait` at most.
+fn doze(wake: &Receiver<()>, wait: Duration) {
+    match wake.recv_timeout(wait) {
+        Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+        Err(RecvTimeoutError::Disconnected) => thread::sleep(POLL),
+    }
+}
+
+/// `upnp-events`: makes the messages, and sends those of every subscriber
+/// that answers in time.
 fn run_events(shared: &Renderers, wake: &Receiver<()>, keep: &AtomicBool) {
     while keep.load(Ordering::SeqCst) {
-        let jobs = shared.take_due();
-        let mut failed: Vec<String> = Vec::new();
-        for (sid, job) in &jobs {
-            if failed.contains(sid) {
+        shared.collect_events();
+        let Some(delivery) = shared.next_delivery(false) else {
+            doze(wake, shared.next_event_due());
+            continue;
+        };
+        if let Some(exchange) = shared.send_event(delivery, false) {
+            let mut inner = lock(&shared.inner);
+            let now = shared.now_ms();
+            inner.deliveries.unanswered(&exchange.delivery, now);
+            inner.unanswered.push(exchange);
+            drop(inner);
+            shared.wake_late_events();
+        }
+    }
+}
+
+/// `upnp-late-events`: the subscribers that did not. It blocks for a
+/// connection and never for an answer, so one that takes the connection and
+/// says nothing (an app the phone has frozen) keeps nobody waiting.
+fn run_late_events(shared: &Renderers, wake: &Receiver<()>, keep: &AtomicBool) {
+    let mut open: Vec<Exchange> = Vec::new();
+    while keep.load(Ordering::SeqCst) {
+        open.append(&mut lock(&shared.inner).unanswered);
+        let mut i = 0;
+        while i < open.len() {
+            match open[i].answer(Instant::now()) {
+                Answer::Awaited if open[i].started.elapsed() < NOTIFY_ANSWER => i += 1,
+                answer => shared.event_ended(open.swap_remove(i), answer),
+            }
+        }
+        if open.len() < NOTIFY_OPEN {
+            if let Some(delivery) = shared.next_delivery(true) {
+                open.extend(shared.send_event(delivery, true));
                 continue;
             }
-            match deliver(sid, job) {
-                Delivery::Done => {}
-                Delivery::Forgotten => {
-                    failed.push(sid.clone());
-                    shared.delivery_failed(sid, Some((&job.udn, job.service)));
-                    (shared.log)(&format!(
-                        "upnp subscription dropped sid={} reason=\"the subscriber answered 412\"",
-                        sid
-                    ));
-                }
-                Delivery::Failed(why) => {
-                    failed.push(sid.clone());
-                    shared.delivery_failed(sid, None);
-                    (shared.log)(&format!(
-                        "upnp event abandoned sid={} seq={} reason=\"{}\" retry_ms={}",
-                        sid, job.seq, why, SUSPECT_FOR_MS
-                    ));
-                }
-            }
         }
-        let wait = shared.next_event_due().min(if jobs.is_empty() {
-            Duration::from_millis(200)
-        } else {
-            Duration::from_millis(1)
-        });
-        match wake.recv_timeout(wait) {
-            Ok(()) | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => thread::sleep(POLL),
-        }
+        doze(wake, if open.is_empty() { EVENTS_IDLE } else { POLL });
     }
 }
 
@@ -2378,7 +2524,7 @@ fn write_reply(
 /// What to do once the response is written: the initial event of a new
 /// subscription (UDA11 section 4.1.2: only after the subscriber has the
 /// response).
-type After = Option<(String, Service, String)>;
+type After = Option<Delivery>;
 
 impl Renderers {
     fn control(&self, key: &str, service: Service, request: &Request) -> Reply {
@@ -2486,11 +2632,11 @@ impl Renderers {
                 let Some(r) = inner.renderers.get_mut(key) else {
                     return refuse(404);
                 };
-                match r.subs[service_index(service)].subscribe(sid.clone(), allowed, timeout_s, now)
-                {
+                let subs = &mut r.subs[service_index(service)];
+                match subs.subscribe(sid.clone(), allowed.clone(), timeout_s, now) {
                     Ok(seconds) => (
                         granted(&sid, seconds),
-                        Some((key.to_string(), service, sid)),
+                        delivery_to(key, service, sid, allowed, Message::State),
                     ),
                     Err(refusal) => refuse(refusal.status()),
                 }
@@ -2510,7 +2656,7 @@ impl Renderers {
         };
         match r.subs[service_index(service)].unsubscribe(&sid, now) {
             Ok(()) => {
-                inner.queues.remove(&sid);
+                inner.deliveries.forget(&sid);
                 Reply::empty(200, "OK")
             }
             Err(refusal) => Reply::empty(refusal.status(), reason_of(refusal.status())),
@@ -2580,8 +2726,8 @@ impl Renderers {
         };
         let written = write_reply(&mut stream, http10, &self.server, &reply);
         let _ = stream.shutdown(std::net::Shutdown::Write);
-        if let (Ok(()), Some((key, service, sid))) = (written, after) {
-            self.queue_initial(&key, service, &sid);
+        if let (Ok(()), Some(initial)) = (written, after) {
+            self.queue_initial(initial);
         }
     }
 }
@@ -2634,6 +2780,7 @@ pub struct Upnp {
     workers: usize,
     reports: Receiver<PlayerReport>,
     wake: Receiver<()>,
+    wake_late: Receiver<()>,
 }
 
 impl Upnp {
@@ -2666,6 +2813,7 @@ impl Upnp {
             subnets = on_link_subnets();
         }
         let (wake_events, wake) = mpsc::sync_channel(1);
+        let (wake_late_events, wake_late) = mpsc::sync_channel(1);
         let session_log: Arc<dyn Fn(&str) + Send + Sync> = Arc::from(log);
         let shared = Arc::new(Renderers {
             settings: Settings {
@@ -2682,6 +2830,7 @@ impl Upnp {
             next_base: AtomicU64::new(1),
             server: server_token(),
             wake_events,
+            wake_late_events,
             input_kind,
             log: Box::new(move |line: &str| session_log(line)),
         });
@@ -2691,6 +2840,7 @@ impl Upnp {
             workers: flags.workers,
             reports,
             wake,
+            wake_late,
         }
     }
 
@@ -2724,9 +2874,10 @@ impl Upnp {
     }
 
     /// Create every thread the renderers will ever run: `upnp-ssdp`,
-    /// `upnp-acceptor`, `upnp-worker-<i>` for each worker, `upnp-events` and
-    /// `upnp-manager`. Each registers itself as an ordinary thread and sends
-    /// one unit down `ready`, as every thread of the population does.
+    /// `upnp-acceptor`, `upnp-worker-<i>` for each worker, `upnp-events`,
+    /// `upnp-late-events` and `upnp-manager`. Each registers itself as an
+    /// ordinary thread and sends one unit down `ready`, as every thread of
+    /// the population does.
     /// Returns how many threads were created and the supervisor's end of a
     /// clean stop.
     pub fn spawn(
@@ -2741,6 +2892,7 @@ impl Upnp {
             workers,
             reports,
             wake,
+            wake_late,
         } = self;
         let Sockets {
             listener,
@@ -2836,12 +2988,19 @@ impl Upnp {
         {
             let (shared, keep) = (Arc::clone(&shared), Arc::clone(keep));
             start(
+                "upnp-late-events".to_string(),
+                Box::new(move || run_late_events(&shared, &wake_late, &keep)),
+            );
+        }
+        {
+            let (shared, keep) = (Arc::clone(&shared), Arc::clone(keep));
+            start(
                 "upnp-manager".to_string(),
                 Box::new(move || run_manager(&shared, &reports, &keep)),
             );
         }
         (
-            workers + 4,
+            workers + 5,
             Farewell {
                 keep: Arc::clone(keep),
                 done,

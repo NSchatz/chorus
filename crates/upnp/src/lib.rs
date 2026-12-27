@@ -18,6 +18,8 @@
 //!   responses and the UPnPError fault.
 //! - [`gena`]: eventing: SUBSCRIBE and UNSUBSCRIBE, the callback rule, the
 //!   subscription table, NOTIFY.
+//! - [`delivery`]: which event message goes to whom next, and what a
+//!   subscriber that does not answer is owed.
 //! - [`lastchange`]: the LastChange event documents and their moderation.
 //! - [`didl`]: tolerant DIDL-Lite metadata parsing.
 //! - [`avtransport`]: the AVTransport state machine.
@@ -63,6 +65,7 @@ pub mod avtransport;
 pub mod base64;
 pub mod client;
 pub mod connmgr;
+pub mod delivery;
 pub mod description;
 pub mod didl;
 pub mod gena;

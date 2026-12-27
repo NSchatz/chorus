@@ -305,8 +305,8 @@ queries and changes nothing that plays. This is ohPipeline's rule
 Plain GENA property sets, one property per variable, no `LastChange` (ohNet
 `OpenHome/Net/Device/DviSubscription.cpp`): the initial event carries every
 evented variable, each later event only the ones that changed. Booleans are
-`1` and `0`. The events leave from the one `upnp-events` thread; no thread
-was added for OpenHome.
+`1` and `0`. The events leave from the same threads as UPnP AV's; none was
+added for OpenHome.
 
 ### What is not offered
 
@@ -374,14 +374,20 @@ interfaces is announced on one. IPv4 only.
 
 ## Threads and shutdown
 
-`4 + W` threads, made at start with the rest and never after:
-`upnp-ssdp`, `upnp-acceptor`, `upnp-events`, `upnp-manager` and
-`upnp-worker-0` to `upnp-worker-<W-1>` (`docs/control-plane.md`, "The thread
-population"). One thread sends every event, so a subscriber that has gone
-away without unsubscribing costs the others one connect timeout (1 second)
-when it is first found dead, and its events are then dropped for 30 seconds
-at a time while its subscription runs out; subscribers that answer are
-served first.
+`5 + W` threads, made at start with the rest and never after:
+`upnp-ssdp`, `upnp-acceptor`, `upnp-events`, `upnp-late-events`,
+`upnp-manager` and `upnp-worker-0` to `upnp-worker-<W-1>`
+(`docs/control-plane.md`, "The thread population").
+
+`upnp-events` gives a subscriber a quarter of a second to take the connection
+and another to answer. One that needs longer (the phone is asleep, it left the
+network, its app was closed) is served by `upnp-late-events` from then on, so
+it holds the others up that long once and not again. It misses nothing that
+still holds: after a message that could not be delivered it is sent every
+evented variable as it is by then. That is tried at once, again after 1, 2 and
+5 seconds, and then every 5 seconds until its subscription runs out. An answer
+is waited for for 30 seconds, as UDA 1.1 asks, and a subscriber that answers
+in time again is served with the others again.
 
 When the server ends by itself it says byebye for every renderer. A killed
 process says nothing; control points drop its renderers when their

@@ -986,9 +986,10 @@ fn the_mqtt_publisher_is_one_declared_thread_with_its_flag_and_none_without() {
     );
 }
 
-/// (goal 16) `--upnp` is `4 + W` more declared, ordinary threads (`upnp-ssdp`,
-/// `upnp-acceptor`, `upnp-events`, `upnp-manager` and one `upnp-worker-<i>`
-/// per `--upnp-workers` W), created with the rest, and none without the flag.
+/// (goal 16) `--upnp` is `5 + W` more declared, ordinary threads (`upnp-ssdp`,
+/// `upnp-acceptor`, `upnp-events`, `upnp-late-events`, `upnp-manager` and one
+/// `upnp-worker-<i>` per `--upnp-workers` W), created with the rest, and none
+/// without the flag.
 /// A control point that searches, reads a description, calls an action and
 /// subscribes makes no thread: the event to its listener goes out on
 /// `upnp-events`, which exists already.
@@ -1048,7 +1049,13 @@ fn the_upnp_renderers_are_declared_threads_with_their_flag_and_none_without() {
             .filter(|r| r.starts_with("upnp-"))
             .collect();
         if upnp {
-            let mut wanted = vec!["upnp-acceptor", "upnp-events", "upnp-manager", "upnp-ssdp"];
+            let mut wanted = vec![
+                "upnp-acceptor",
+                "upnp-events",
+                "upnp-late-events",
+                "upnp-manager",
+                "upnp-ssdp",
+            ];
             let workers: Vec<String> = (0..WORKERS).map(|i| format!("upnp-worker-{i}")).collect();
             wanted.extend(workers.iter().map(String::as_str));
             let mut got = roles.clone();
@@ -1061,7 +1068,7 @@ fn the_upnp_renderers_are_declared_threads_with_their_flag_and_none_without() {
         // 1 for the TV relay (`--slots`), 1 for the player.
         assert_eq!(
             threads.len(),
-            population(MAX_CLIENTS, 2) + 2 + if upnp { 4 + WORKERS } else { 0 },
+            population(MAX_CLIENTS, 2) + 2 + if upnp { 5 + WORKERS } else { 0 },
             "upnp={} runs {} threads: {:?}",
             upnp,
             threads.len(),
@@ -1134,9 +1141,9 @@ fn the_upnp_renderers_are_declared_threads_with_their_flag_and_none_without() {
         threads.len()
     };
     let (off, on) = (shape(false), shape(true));
-    assert_eq!(on, off + 4 + WORKERS);
+    assert_eq!(on, off + 5 + WORKERS);
     println!(
-        "population without --upnp: {} threads; with it and --upnp-workers {}: {} (4 + W more)",
+        "population without --upnp: {} threads; with it and --upnp-workers {}: {} (5 + W more)",
         off, WORKERS, on
     );
     let _ = std::fs::remove_dir_all(&dir);

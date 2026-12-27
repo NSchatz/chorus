@@ -999,7 +999,7 @@ fn fifty_changes_in_100_ms_are_moderated_and_keys_go_up_by_one() {
         let sid = gena::sid_from_random([i as u8 + 1; 16]);
         subs.subscribe(sid.clone(), callback(port), None, 0)
             .unwrap();
-        assert_eq!(subs.initial(&sid).unwrap().seq, 0);
+        assert_eq!(subs.next(&sid, 0).unwrap().seq, 0);
     }
     // (time, sid, seq, volume in the event)
     let mut sent: Vec<(u64, String, u32, String)> = Vec::new();

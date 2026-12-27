@@ -420,6 +420,83 @@ impl Notified {
     }
 }
 
+/// Read one event message from a connection the server opened; `None` when it
+/// closes before the head is whole.
+pub fn read_notify(stream: &mut TcpStream) -> Option<Notified> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut raw = Vec::new();
+    let mut scratch = [0u8; 4096];
+    let (head_end, length) = loop {
+        if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&raw[..end]).to_string();
+            let (_, headers) = Headers::parse(&head);
+            let length: usize = headers
+                .get("CONTENT-LENGTH")
+                .and_then(|l| l.parse().ok())
+                .unwrap_or(0);
+            break (end, length);
+        }
+        match stream.read(&mut scratch) {
+            Ok(n) if n > 0 => raw.extend_from_slice(&scratch[..n]),
+            _ => return None,
+        }
+    };
+    while raw.len() < head_end + 4 + length {
+        match stream.read(&mut scratch) {
+            Ok(n) if n > 0 => raw.extend_from_slice(&scratch[..n]),
+            _ => break,
+        }
+    }
+    let at = Instant::now();
+    let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+    let (start, headers) = Headers::parse(&head);
+    let body = String::from_utf8_lossy(&raw[head_end + 4..]).to_string();
+    assert!(start.starts_with("NOTIFY "), "{start}");
+    assert_eq!(headers.get("NT"), Some("upnp:event"));
+    assert_eq!(headers.get("NTS"), Some("upnp:propchange"));
+    Some(Notified {
+        path: start.split(' ').nth(1).unwrap_or("").to_string(),
+        sid: headers.get("SID").unwrap_or("").to_string(),
+        seq: headers
+            .get("SEQ")
+            .and_then(|s| s.parse().ok())
+            .expect("a SEQ"),
+        at,
+        vars: client::parse_propertyset(&body).expect("a propertyset"),
+    })
+}
+
+/// Answer an event message and close the connection.
+pub fn answer_notify(mut stream: TcpStream, status: &str) {
+    let _ = stream.write_all(
+        format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+    );
+}
+
+/// A subscriber whose every answer is the test's to give, one message at a
+/// time.
+pub struct Scripted(TcpListener);
+
+impl Scripted {
+    pub fn start() -> Scripted {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        Scripted(listener)
+    }
+
+    pub fn callback(&self) -> String {
+        format!("http://{}/scripted", self.0.local_addr().unwrap())
+    }
+
+    /// The next message, and the connection it is to be answered on.
+    pub fn next_message(&self) -> (Notified, TcpStream) {
+        let (mut stream, _) = wait("the next event message", || self.0.accept().ok());
+        stream.set_nonblocking(false).unwrap();
+        let message = read_notify(&mut stream).expect("a NOTIFY");
+        (message, stream)
+    }
+}
+
 /// The NOTIFY listener of the control point.
 pub struct Events {
     pub address: String,
@@ -436,53 +513,11 @@ impl Events {
             thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { return };
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    let mut raw = Vec::new();
-                    let mut scratch = [0u8; 4096];
-                    let (head_end, length) = loop {
-                        if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                            let head = String::from_utf8_lossy(&raw[..end]).to_string();
-                            let (_, headers) = Headers::parse(&head);
-                            let length: usize = headers
-                                .get("CONTENT-LENGTH")
-                                .and_then(|l| l.parse().ok())
-                                .unwrap_or(0);
-                            break (end, length);
-                        }
-                        match stream.read(&mut scratch) {
-                            Ok(n) if n > 0 => raw.extend_from_slice(&scratch[..n]),
-                            _ => break (0, 0),
-                        }
-                    };
-                    if head_end == 0 {
+                    let Some(message) = read_notify(&mut stream) else {
                         continue;
-                    }
-                    while raw.len() < head_end + 4 + length {
-                        match stream.read(&mut scratch) {
-                            Ok(n) if n > 0 => raw.extend_from_slice(&scratch[..n]),
-                            _ => break,
-                        }
-                    }
-                    let at = Instant::now();
-                    let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
-                    let (start, headers) = Headers::parse(&head);
-                    let body = String::from_utf8_lossy(&raw[head_end + 4..]).to_string();
-                    assert!(start.starts_with("NOTIFY "), "{start}");
-                    assert_eq!(headers.get("NT"), Some("upnp:event"));
-                    assert_eq!(headers.get("NTS"), Some("upnp:propchange"));
-                    log.lock().unwrap().push(Notified {
-                        path: start.split(' ').nth(1).unwrap_or("").to_string(),
-                        sid: headers.get("SID").unwrap_or("").to_string(),
-                        seq: headers
-                            .get("SEQ")
-                            .and_then(|s| s.parse().ok())
-                            .expect("a SEQ"),
-                        at,
-                        vars: client::parse_propertyset(&body).expect("a propertyset"),
-                    });
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
+                    };
+                    log.lock().unwrap().push(message);
+                    answer_notify(stream, "200 OK");
                 }
             });
         }

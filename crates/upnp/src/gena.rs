@@ -499,7 +499,7 @@ impl Subscriptions {
     /// ([`sid_from_random`]) and delivery URLs it has checked
     /// ([`callback_allowed`]); returns the granted duration in seconds. The
     /// caller answers 200, flushes the answer, and only then sends the
-    /// initial event ([`Subscriptions::initial`]): "The device MUST insure
+    /// initial event ([`Subscriptions::next`]): "The device MUST insure
     /// that the control point has received the response to the subscription
     /// request before sending the initial event message" (UDA11 section
     /// 4.1.2).
@@ -579,14 +579,22 @@ impl Subscriptions {
         self.subs.iter().map(|s| s.expires_ms).min()
     }
 
-    /// The initial event message of a subscription just accepted: key 0
-    /// (UDA11 section 4.3.2). `None` when the SID is not in the table, or
-    /// when its initial event was already taken.
-    pub fn initial(&mut self, sid: &str) -> Option<Notify> {
-        let sub = self.subs.iter_mut().find(|s| s.sid == sid)?;
-        if sub.next_seq != 0 {
-            return None;
-        }
+    /// Whether the subscription is in the table and has not expired.
+    pub fn holds(&self, sid: &str, now_ms: u64) -> bool {
+        self.subs
+            .iter()
+            .any(|s| s.sid == sid && now_ms < s.expires_ms)
+    }
+
+    /// The next message of one subscription alone: its initial event message,
+    /// key 0 (UDA11 section 4.3.2), or later one that says the whole state
+    /// after a message was lost ([`crate::delivery`]). `None` when the
+    /// subscription has ended.
+    pub fn next(&mut self, sid: &str, now_ms: u64) -> Option<Notify> {
+        let sub = self
+            .subs
+            .iter_mut()
+            .find(|s| s.sid == sid && now_ms < s.expires_ms)?;
         Some(Notify {
             sid: sub.sid.clone(),
             seq: sub.take_seq(),
@@ -1002,18 +1010,19 @@ mod tests {
         t.subscribe("uuid:a".into(), cb(), None, 0).unwrap();
         // Before the initial event is taken, no later event is made for it.
         assert!(t.event(0).is_empty());
-        let first = t.initial("uuid:a").unwrap();
+        let first = t.next("uuid:a", 0).unwrap();
         assert_eq!(first.seq, 0);
-        assert!(t.initial("uuid:a").is_none(), "one initial event");
-        assert!(t.initial("uuid:zzz").is_none());
-        for expected in 1..=50u32 {
+        // A message to it alone takes the key that follows, like any other.
+        assert_eq!(t.next("uuid:a", 0).unwrap().seq, 1);
+        assert!(t.next("uuid:zzz", 0).is_none());
+        for expected in 2..=50u32 {
             let n = t.event(0);
             assert_eq!(n.len(), 1);
             assert_eq!(n[0].seq, expected);
         }
         // A second subscriber has its own key; a renewal keeps the first's.
         t.subscribe("uuid:b".into(), cb(), None, 0).unwrap();
-        assert_eq!(t.initial("uuid:b").unwrap().seq, 0);
+        assert_eq!(t.next("uuid:b", 0).unwrap().seq, 0);
         t.renew("uuid:a", None, 5).unwrap();
         let n = t.event(5);
         assert_eq!(
@@ -1034,6 +1043,8 @@ mod tests {
         assert_eq!(s.take_seq(), 1);
         assert_eq!(s.take_seq(), 2);
         // An expired subscription gets no event.
+        assert!(t.holds("uuid:a", 1_800_000) && !t.holds("uuid:b", 1_800_000));
+        assert!(t.next("uuid:b", 1_800_000).is_none());
         assert!(t.event(u64::MAX).is_empty());
     }
 

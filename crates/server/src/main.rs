@@ -92,9 +92,10 @@
 //!   players' reports are taken by the conductor, on the thread it already
 //!   is, when there is no `--upnp`, and by `upnp-manager` when there is;
 //! - with `--upnp` (goal 16, and it needs the control plane, `--slots` and
-//!   `--players`), the UPnP AV media renderers' `4 + W` threads
+//!   `--players`), the UPnP AV media renderers' `5 + W` threads
 //!   (`chorus_server::upnp`): `upnp-ssdp`, `upnp-acceptor`, `upnp-events`,
-//!   `upnp-manager` and one `upnp-worker-<i>` per `--upnp-workers` W.
+//!   `upnp-late-events`, `upnp-manager` and one `upnp-worker-<i>` per
+//!   `--upnp-workers` W.
 //!   Without the flag there is none;
 //! - with `--soloist-receivers R` (goal 17, and it needs the control plane
 //!   and `--slots`), `R + 1` threads: one **soloist-reader-<i>** per
@@ -107,7 +108,7 @@
 //! So the population is `3 + 2N` without the control plane and
 //! `6 + 2N + M` with it, plus one for the advertiser, one for the TV
 //! relay with `--slots`, one for the MQTT publisher with
-//! `--mqtt-broker`, P for `--players P`, `4 + W` for `--upnp` and `R + 1` for
+//! `--mqtt-broker`, P for `--players P`, `5 + W` for `--upnp` and `R + 1` for
 //! `--soloist-receivers R`, and NOT ONE of those
 //! numbers is a function of how many endpoints or browsers are switched on,
 //! of how many streams are playing, nor of `--slots`: every stream slot is
@@ -1034,7 +1035,7 @@ fn main() -> ExitCode {
         );
     }
 
-    // (goal 16) The UPnP AV media renderers: `4 + W` more ordinary threads,
+    // (goal 16) The UPnP AV media renderers: `5 + W` more ordinary threads,
     // only with `--upnp`, created here with the rest and counted below.
     // `_upnp_farewell` is dropped when this function returns, however it
     // returns: that stops them and gives the discovery thread a bounded

@@ -737,6 +737,86 @@ fn volume_is_clamped_by_the_room_limit_and_the_real_value_is_evented() {
     );
 }
 
+fn set_volume(home: &Home, device: &Device, volume: &str) {
+    let args = [
+        ("InstanceID", "0"),
+        ("Channel", "Master"),
+        ("DesiredVolume", volume),
+    ];
+    home.ok(device, RCS, "SetVolume", &args);
+}
+
+/// UDA 1.1 section 4.3.2: a message that cannot be delivered may be abandoned,
+/// but the subscriber is sent "future event messages" all the same. What it
+/// missed is said again although nothing else changes: before, an app that
+/// missed "STOPPED" waited for it for ever.
+#[test]
+fn a_subscriber_that_missed_a_message_is_sent_the_state() {
+    let home = Home::start(&["kitchen"]);
+    let kitchen = wait("the kitchen", || home.devices().into_iter().next());
+    let phone = Scripted::start();
+    home.subscribe(&kitchen, RCS, &phone.callback());
+    let (initial, connection) = phone.next_message();
+    assert_eq!(initial.seq, 0);
+    answer_notify(connection, "200 OK");
+
+    set_volume(&home, &kitchen, "40");
+    let (missed, connection) = phone.next_message();
+    assert_eq!(missed.var("Volume").as_deref(), Some("40"));
+    assert_eq!(missed.var("Mute"), None, "only what changed");
+    answer_notify(connection, "503 Service Unavailable");
+
+    // From here on nothing changes.
+    let (state, connection) = phone.next_message();
+    assert_eq!(state.seq, missed.seq + 1);
+    assert_eq!(state.var("Volume").as_deref(), Some("40"));
+    assert_eq!(state.var("Mute").as_deref(), Some("0"), "the whole state");
+    answer_notify(connection, "200 OK");
+
+    // A change after that is an ordinary event.
+    set_volume(&home, &kitchen, "41");
+    let (next, connection) = phone.next_message();
+    assert_eq!(next.seq, state.seq + 1);
+    assert_eq!(next.var("Volume").as_deref(), Some("41"));
+    assert_eq!(next.var("Mute"), None, "only what changed");
+    answer_notify(connection, "200 OK");
+}
+
+/// A subscriber that takes the connection and says nothing (a phone freezes
+/// an app it is not showing) holds up nobody else, and has lost nothing when
+/// it answers after all.
+#[test]
+fn a_subscriber_that_does_not_answer_holds_up_nobody() {
+    let home = Home::start(&["kitchen"]);
+    let kitchen = wait("the kitchen", || home.devices().into_iter().next());
+    let frozen = Scripted::start();
+    home.subscribe(&kitchen, RCS, &frozen.callback());
+    let (_, connection) = frozen.next_message();
+    answer_notify(connection, "200 OK");
+    let other = Events::start();
+    let sid = home.subscribe(&kitchen, RCS, &other.callback("rcs"));
+
+    set_volume(&home, &kitchen, "40");
+    let (message, held) = frozen.next_message();
+    assert_eq!(message.var("Volume").as_deref(), Some("40"));
+    set_volume(&home, &kitchen, "41");
+    other.until(&sid, 0, "Volume", "41");
+    // Whether the server still waits for the first subscriber is asked of the
+    // connection, not of a clock: had it given up, it would have closed it.
+    held.set_nonblocking(true).unwrap();
+    let still = held.peek(&mut [0u8; 1]);
+    assert!(
+        matches!(&still, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the other subscriber was told only once this one was given up on: {still:?}"
+    );
+
+    answer_notify(held, "200 OK");
+    let (next, connection) = frozen.next_message();
+    assert_eq!(next.seq, message.seq + 1);
+    assert_eq!(next.var("Volume").as_deref(), Some("41"));
+    answer_notify(connection, "200 OK");
+}
+
 #[test]
 fn media_urls_obey_the_fetch_rule() {
     let mut home = Home::start(&["kitchen"]);

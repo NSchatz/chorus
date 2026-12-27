@@ -1,0 +1,2 @@
+- A phone app that plays to a room shows the right state again as soon as the phone can be reached: a message it missed, asleep or out of range, is made up for. Before, the app could go on showing the old state, or never send its next track, until something else changed.
+- A phone that left the network without saying so no longer delays what other phones' apps show.

@@ -1,6 +1,7 @@
 # 0125: every room, saved group and live group is a UPnP AV media renderer on one HTTP port and a fixed set of threads; targets follow the control fanout; identities are UUID version 5 over the server's persisted key; play takes the room through a pooled player; the gapless boundary stays PLAYING; volume goes through the control plane's clamps
 
-- Status: accepted (goal 16, 2026-10-03)
+- Status: accepted (goal 16, 2026-10-03); "Eventing on one thread" replaced by the note of
+  2026-12-24 at the end
 - Decided by: the goal (program section 20, acceptance line C) inside the coordinator's goal-16
   design envelope ("Renderer (track R)"), track `chorus-g16/upnp-renderer`, part R2; every number
   below not cited is ASSUMED
@@ -69,8 +70,8 @@ services). All of them are served on one HTTP listener, `--upnp-listen`, disting
 UUID in the path (`/upnp/<uuid>/...`, the core's `description::route`). An unknown or vanished
 UUID is 404.
 
-`--upnp` creates `4 + W` ordinary threads with the rest of the population, before the
-scheduling report, and none later:
+`--upnp` creates `4 + W` ordinary threads (`5 + W` since the note of 2026-12-24) with the rest of
+the population, before the scheduling report, and none later:
 
 - `upnp-ssdp`: the discovery socket. Alive on appearance and on the core's `Announcer`
   schedule, byebye on vanishing and on the run's end, M-SEARCH answers through
@@ -250,6 +251,8 @@ first. The host firewall rule follows it (P6).
 
 ### Eventing on one thread
 
+(Replaced: see the note of 2026-12-24 at the end.)
+
 Events are queued per subscriber. Each round delivers to the subscribers in good standing
 first. A delivery that fails (no connection within 1 s, no answer within 2 s, a status that is
 not 2xx) marks the subscriber for 30 s, during which its messages are abandoned (UDA 1.1
@@ -278,7 +281,8 @@ SEARCHPORT route with a real control point.
   by the envelope. The cost is the caveat above.
 - **A thread per subscriber, or non-blocking connects.** The first breaks the thread contract;
   `std` has no non-blocking connect. The cost: a dead subscriber delays the others by at most
-  one connect timeout per 30 s.
+  one connect timeout per 30 s. (Per subscription, in fact, of which one phone holds up to eight
+  per renderer: the note of 2026-12-24.)
 - **`PlayerSessions::play` as it was** (take, load and start in one; release at the end).
   AVTransport loads at SetAVTransportURI and starts at Play, and a Stop is usually followed by
   a Play; see "The player pool".
@@ -294,7 +298,7 @@ SEARCHPORT route with a real control point.
 - The homelab firewall needs TCP 4030 (the owner's step, goal 17, P6).
 - The SSDP port on a host with another SSDP program (above).
 - One events thread (above). A second lane for suspect subscribers would remove the one-timeout
-  delay at the cost of a thread.
+  delay at the cost of a thread. (Taken: the note of 2026-12-24.)
 - BOOTID repeats if the server restarts within one wall-clock second.
 - A subscription is always granted 1800 s (`TimeoutPolicy::STANDARD`).
 - The audio port is in the fetch policy only when it is configured (the policy is built before
@@ -308,3 +312,52 @@ SEARCHPORT route with a real control point.
 The tests that listen to no audio and assert no time are now in
 `crates/server/tests/upnp_protocol.rs`, outside the `wall-clock` group (ADR 0112, its note of the
 same day). The header of `upnp_control_point.rs` still maps every step of the plan to its test.
+
+## Note, 2026-12-24: what a subscriber that does not answer is owed
+
+"Eventing on one thread" quotes half a sentence of UDA 1.1 section 4.3.2 and rests on that half.
+The whole of it: "If a subscriber does not respond within 30 seconds, or if the publisher is unable
+to connect to the subscription URL, the publisher SHOULD abandon sending this message to the
+subscriber but MUST keep the subscription active and send future event messages to the subscriber
+until the subscription expires or is cancelled." Section 4.3.1 says the same: "the publisher MUST
+send all event messages to the subscriber until the subscription expires even when the subscriber
+fails to respond." One message may be abandoned; dropping everything for 30 s after it was against
+both.
+
+What it did: an app that missed one message went on showing the old state, for 30 s and then until
+something else changed, and one that waits for STOPPED to send its next track waited for ever. And
+because the mark was kept by subscription, a phone that had left the network cost the other
+subscribers a timeout for each of its subscriptions, up to eight on one renderer.
+
+Decided:
+
+1. **Two event threads.** `upnp-events` gives a subscriber 250 ms to take the connection and
+   250 ms to answer. From the first message that needs longer its address is served by
+   `upnp-late-events` alone, until it answers within that time again. A phone that has gone costs
+   the others that half second once.
+2. **The mark is kept by address and port**, not by subscription, in a table with no socket and no
+   clock (`crates/upnp/src/delivery.rs`), which also keeps one address to one message at a time, so
+   that keys arrive in order.
+3. **After a message that was lost the subscriber is owed the state**: one message per
+   subscription with every evented variable, as an initial event has, read when there is a
+   connection to write it on. It is tried at once, after 1, 2 and 5 s, and every 5 s until the
+   subscription ends. What changes meanwhile is in it, so nothing is replayed.
+4. **An answer is awaited for 30 s, without blocking**: an app that a phone has frozen takes the
+   connection and says nothing, and is found again the moment it goes on. What changed meanwhile
+   follows in order; nothing is said twice.
+5. A subscriber that reads a message and closes the connection without a word is taken to have it.
+
+The numbers are ASSUMED; none is a timing claim about audio.
+
+Not chosen: one thread with shorter timeouts (a phone that dozes needs more time than the others
+should wait); sending the lost message itself again (it is old by then, and what counts is the
+state); trying at every change (a volume slider would try a phone that has gone five times a
+second).
+
+Tests: `crates/upnp/src/delivery.rs` (which thread serves an address, the retries, the order of
+keys) and, against the real server, `a_subscriber_that_missed_a_message_is_sent_the_state` and
+`a_subscriber_that_does_not_answer_holds_up_nobody` in `crates/server/tests/upnp_protocol.rs`. Not
+tested: a real phone, and a network that loses packets.
+
+Read for this note, on 2026-12-24: UPnP Device Architecture 1.1, sections 4.1.2 and 4.3.1 to 4.3.2
+(https://openconnectivity.org/upnp-specs/UPnP-arch-DeviceArchitecture-v1.1.pdf).
