@@ -51,6 +51,11 @@ pub enum Verdict {
     Adopted,
     /// The id and key match the pin. Proceed.
     Known,
+    /// This is not an id ([`id_problem`]). Refuse; nothing is pinned to it.
+    NotAnId {
+        /// What is wrong with it.
+        problem: &'static str,
+    },
     /// The id is pinned to another key. Refuse and surface.
     KeyChanged {
         /// The key pinned at adoption.
@@ -60,11 +65,6 @@ pub enum Verdict {
     },
     /// The owner removed this id. Refuse.
     Removed,
-    /// This is not an id ([`id_problem`]). Refuse; nothing is pinned to it.
-    NotAnId {
-        /// What is wrong with it.
-        problem: &'static str,
-    },
 }
 
 impl Verdict {
@@ -101,7 +101,8 @@ enum Entry {
     Removed([u8; KEY_LEN]),
 }
 
-/// Why a store's text could not be read.
+/// Why a store's text could not be read. It is shown to whoever starts the
+/// program, so it also says what to do about the line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     /// 1-based line.
@@ -112,7 +113,13 @@ pub struct ParseError {
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}: {}", self.line, self.reason)
+        write!(
+            f,
+            "line {}: {}. Each line keeps the key of one speaker or server, so none is skipped: \
+             correct this one, or delete it to have the one it names adopted afresh, then start \
+             again",
+            self.line, self.reason
+        )
     }
 }
 
@@ -133,10 +140,11 @@ impl PinStore {
 
     /// Check a handshake's id and key, pinning the key when the id is new.
     ///
+    /// The handshake has held the id to [`id_problem`]. The store does so too,
+    /// so that whatever it pins comes back from its text form as it was.
+    ///
     /// A key change is also recorded in [`PinStore::key_changes`], so a caller
-    /// that only polls the store still sees it. The handshake has already held
-    /// the id to [`id_problem`]; the store does so again, so that whatever it
-    /// pins comes back from its text form as it was.
+    /// that only polls the store still sees it.
     pub fn check(&mut self, id: &str, key: &[u8; KEY_LEN]) -> Verdict {
         if let Some(problem) = id_problem(id) {
             return Verdict::NotAnId { problem };

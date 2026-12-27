@@ -332,6 +332,7 @@ where
     let peer_id = parse_id(&payload).map_err(|p| refuse_id(stream, "endpoint", p))?;
     let verdict = check(&peer_id, &transport.remote_static);
     match &verdict {
+        Verdict::NotAnId { problem } => return Err(refuse_id(stream, "endpoint", problem)),
         Verdict::KeyChanged { pinned, offered } => {
             let change = KeyChange {
                 id: peer_id,
@@ -349,7 +350,6 @@ where
             );
             return Err(SessionError::Removed { id: peer_id });
         }
-        Verdict::NotAnId { problem } => return Err(refuse_id(stream, "endpoint", problem)),
         Verdict::Adopted | Verdict::Known => {}
     }
     Ok(Established {
@@ -420,6 +420,7 @@ where
     let server_key = initiator.remote_static().ok_or(NoiseError::OutOfOrder)?;
     let verdict = check(&server_id, &server_key);
     match &verdict {
+        Verdict::NotAnId { problem } => return Err(refuse_id(stream, "server", problem)),
         Verdict::KeyChanged { pinned, offered } => {
             let change = KeyChange {
                 id: server_id,
@@ -437,7 +438,6 @@ where
             );
             return Err(SessionError::Removed { id: server_id });
         }
-        Verdict::NotAnId { problem } => return Err(refuse_id(stream, "server", problem)),
         Verdict::Adopted | Verdict::Known => {}
     }
     let (message3, transport) = initiator.write_message3(&id_payload(&me.id)?)?;

@@ -155,15 +155,9 @@ impl EndpointIdentity {
             load_or_create_key(&key_path).map_err(|e| format!("{}: {}", key_path.display(), e))?;
         let pins_path = dir.join(PINS_FILE);
         let pins = match fs::read_to_string(&pins_path) {
-            Ok(text) => PinStore::from_text(&text).map_err(|e| {
-                format!(
-                    "{}: {}. Each line keeps one server's key, so none is skipped: correct \
-                     this one, or delete it and its server is pinned afresh when this endpoint \
-                     next meets it, then start again",
-                    pins_path.display(),
-                    e
-                )
-            })?,
+            Ok(text) => {
+                PinStore::from_text(&text).map_err(|e| format!("{}: {}", pins_path.display(), e))?
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => PinStore::new(),
             Err(e) => return Err(format!("{}: {}", pins_path.display(), e)),
         };

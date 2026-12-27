@@ -522,8 +522,8 @@ const REFUSALS: &[Refusal] = &[
         args: "--identity-dir {dir}/bad-pins",
         stopped: IDENTITY_REFUSED,
         phrase: "the server identity could not be loaded: {dir}/bad-pins/adopted-endpoints: \
-                 line 1: a key is 64 hex digits. Each line keeps one speaker's key, so none is \
-                 skipped: correct this one, or delete it and",
+                 line 1: a key is 64 hex digits. Each line keeps the key of one speaker or \
+                 server, so none is skipped: correct this one, or delete it",
         leaves: "bad-pins/server.key",
         ..ARGUMENT
     },
