@@ -1028,6 +1028,63 @@ fn a_volume_from_the_app_is_clamped_by_the_room_limit_and_a_chorus_volume_reache
     assert_eq!(volume_of(&server, "kitchen"), "0.300");
 }
 
+/// The first song. Soloist takes over the volume of the PipeWire stream it
+/// has just opened and reports it as if somebody had asked for it (issue 23
+/// of spotify/soloist): the room stays as quiet as it was, the app's slider
+/// is brought back, and turning the music down is obeyed at once.
+#[test]
+fn the_first_song_leaves_the_room_as_quiet_as_it_was() {
+    let bench = Bench::new();
+    bench.fake(0, &[("FAKE_SOLOIST_STREAM_VOLUME", "100")]);
+    let mut server = bench.server(&["kitchen"], 1, &[]);
+    let _supervisors = bench.supervisors(1);
+    running(&server, &["r0"]);
+    server.applied(r#"{"v":1,"t":"volume","zone":"kitchen","volume":0.200}"#);
+    bench.app(0, "login");
+    wait_for("the receiver is told the room's volume", || {
+        bench.commands(0) == ["set_volume 20"]
+    });
+    bench.app(0, "play spotify:track:6rqhFgbbKwnb9MLmUQDhG6");
+    server.wait_for("soloist receiver=r0 volume=100 unasked, target=room:kitchen stays at 20");
+    wait_for(
+        "the app's slider is brought back to the room's volume",
+        || bench.commands(0) == ["set_volume 20", "set_volume 20"],
+    );
+    assert_eq!(volume_of(&server, "kitchen"), "0.200");
+    bench.app(0, "volume 10");
+    wait_for("the room is turned down from the app", || {
+        volume_of(&server, "kitchen") == "0.100"
+    });
+}
+
+/// A receiver that takes a volume at the nearest of 16 steps (issue 50 of
+/// spotify/soloist) gives back another number than it was sent. That is its
+/// echo and nobody's change: the room keeps its volume, and the receiver is
+/// not told it over and over.
+#[test]
+fn a_receiver_with_coarser_steps_does_not_move_the_room() {
+    let bench = Bench::new();
+    bench.fake(0, &[("FAKE_SOLOIST_VOLUME_STEPS", "16")]);
+    let server = bench.server(&["kitchen"], 1, &[]);
+    let _supervisors = bench.supervisors(1);
+    running(&server, &["r0"]);
+    server.applied(r#"{"v":1,"t":"volume","zone":"kitchen","volume":0.420}"#);
+    bench.app(0, "login");
+    wait_for("the receiver is told the room's volume", || {
+        bench.commands(0) == ["set_volume 42"]
+    });
+    // It answers 44, and 50 to the next.
+    server.applied(r#"{"v":1,"t":"volume","zone":"kitchen","volume":0.470}"#);
+    wait_for("the receiver is told the next volume", || {
+        bench.commands(0) == ["set_volume 42", "set_volume 47"]
+    });
+    // Neither moves the room or is argued with. (A fixed wait, to show
+    // nothing happens.)
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(bench.commands(0), ["set_volume 42", "set_volume 47"]);
+    assert_eq!(volume_of(&server, "kitchen"), "0.470");
+}
+
 /// Volume, the other mapping (`--soloist-volume receiver`): Soloist's own
 /// volume is the gain, chorus leaves its volumes alone and only clamps.
 #[test]
@@ -1150,11 +1207,14 @@ fn the_spotify_alarm_source_is_off_by_default_and_rings_the_chime() {
 
 /// With `--soloist-alarms`: the alarm sends `play` with the stored URI to
 /// its room's receiver, the room plays the receiver and hears that URI's
-/// signal, and stopping the alarm pauses the receiver.
+/// signal, and stopping the alarm pauses the receiver. The volume Soloist
+/// starts its first song at neither ends the alarm nor becomes the room's.
 #[test]
 fn with_soloist_alarms_an_alarm_plays_its_stored_uri_and_the_room_hears_it() {
     let bench = Bench::new();
+    bench.fake(0, &[("FAKE_SOLOIST_STREAM_VOLUME", "100")]);
     let mut server = alarm_server(&bench, &["--soloist-alarms"]);
+    server.applied(r#"{"v":1,"t":"volume","zone":"kitchen","volume":0.200}"#);
     let _supervisors = bench.supervisors(1);
     let kitchen = listen(&server, "kitchen");
     set_alarm(&server);
@@ -1191,6 +1251,7 @@ fn with_soloist_alarms_an_alarm_plays_its_stored_uri_and_the_room_hears_it() {
     wait_for("the room is restored", || {
         playing_in(&server, "kitchen").1 == "stream" && !ringing(&server, "wake")
     });
+    assert_eq!(volume_of(&server, "kitchen"), "0.200");
     wait_for("the receiver is paused", || {
         bench.commands(0).iter().any(|c| c == "pause")
     });

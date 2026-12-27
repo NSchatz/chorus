@@ -29,6 +29,9 @@ pub const VERSION: u32 = 1;
 /// included.
 pub const MAX_LINE: usize = 64 * 1024;
 
+/// The one word of an `assign`'s optional `volume`: chorus applies it.
+const VOLUME_HELD: &str = "chorus";
+
 /// The longest `version` text a `build` message carries, in characters.
 pub const MAX_VERSION_CHARS: usize = 200;
 
@@ -149,6 +152,11 @@ pub enum ToSupervisor {
         target: String,
         /// The Spotify Connect device name.
         name: String,
+        /// Whether Soloist's volume is to be kept off its audio, because
+        /// chorus applies the volume itself (`--soloist-volume chorus`): the
+        /// member `volume` with the word `chorus`. Without the member
+        /// Soloist's volume acts, as it did before there was one.
+        volume_held: bool,
     },
     /// Stop Soloist and go idle.
     Release {
@@ -380,12 +388,19 @@ impl ToSupervisor {
                 generation,
                 target,
                 name,
-            } => obj(vec![
-                ("t", Value::text("assign")),
-                ("generation", num(*generation)),
-                ("target", Value::text(target)),
-                ("name", Value::text(name)),
-            ]),
+                volume_held,
+            } => {
+                let mut members = vec![
+                    ("t", Value::text("assign")),
+                    ("generation", num(*generation)),
+                    ("target", Value::text(target)),
+                    ("name", Value::text(name)),
+                ];
+                if *volume_held {
+                    members.push(("volume", Value::text(VOLUME_HELD)));
+                }
+                obj(members)
+            }
             ToSupervisor::Release { generation } => obj(vec![
                 ("t", Value::text("release")),
                 ("generation", num(*generation)),
@@ -417,6 +432,11 @@ impl ToSupervisor {
                 generation: f.number("generation")?,
                 target: f.text("target")?,
                 name: f.text("name")?,
+                volume_held: match f.value.get("volume") {
+                    None => false,
+                    Some(word) if word.as_str() == Some(VOLUME_HELD) => true,
+                    Some(_) => return Err(f.missing("volume")),
+                },
             },
             "release" => ToSupervisor::Release {
                 generation: f.number("generation")?,
@@ -524,6 +544,13 @@ mod tests {
                 generation: 1,
                 target: "room:kitchen".into(),
                 name: "Kitchen".into(),
+                volume_held: false,
+            },
+            ToSupervisor::Assign {
+                generation: 1,
+                target: "room:kitchen".into(),
+                name: "Kitchen".into(),
+                volume_held: true,
             },
             ToSupervisor::Release { generation: 2 },
             ToSupervisor::Command {

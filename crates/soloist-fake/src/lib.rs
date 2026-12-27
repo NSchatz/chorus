@@ -56,13 +56,25 @@
 //! - **The API key** is not checked. It is written to stderr once, on
 //!   purpose: the supervisor's redaction is tested against it.
 //!
+//! # What users report (issues of the public `spotify/soloist` repository, read 2026-12-24)
+//!
+//! Off unless a test turns it on:
+//!
+//! - **The first song's volume** (issue 23, `FAKE_SOLOIST_STREAM_VOLUME`):
+//!   when Soloist first plays after a start it takes over the volume of the
+//!   PipeWire stream it has just opened, and reports it unasked as
+//!   `volume_changed` right after `playing`, whatever volume it was given.
+//! - **Volume steps** (issue 50, `FAKE_SOLOIST_VOLUME_STEPS`): a volume is
+//!   taken at the nearest of so many steps, and that is what is reported.
+//!
 //! # Test controls (environment, or `KEY=VALUE` lines of the file
 //! `FAKE_SOLOIST_CONF`, which win and are read at every start)
 //!
 //! `FAKE_SOLOIST_VERSION`, `FAKE_SOLOIST_EXPIRED=1` (exit 10),
 //! `FAKE_SOLOIST_FAIL=1` (exit 1), `FAKE_SOLOIST_NO_WS=1`,
 //! `FAKE_SOLOIST_PIPE_DIR`, `FAKE_SOLOIST_ARGV_LOG` (a file that gets one
-//! JSON array of the arguments per start), `FAKE_SOLOIST_COMMAND_LOG` (a
+//! JSON array of the arguments per start), `FAKE_SOLOIST_STREAM_VOLUME=<n>`
+//! and `FAKE_SOLOIST_VOLUME_STEPS=<n>` (above), `FAKE_SOLOIST_COMMAND_LOG` (a
 //! file that gets every accepted WebSocket control command, one a line in
 //! the order accepted: its name, then its `uri` or `volume`), and `FAKE_SOLOIST_CONTROL`: a
 //! Unix socket on which a test plays "the Spotify app", one command a line
@@ -174,6 +186,10 @@ impl Settings {
     fn on(&self, key: &str) -> bool {
         self.get(key) == Some("1")
     }
+
+    fn number<T: std::str::FromStr>(&self, key: &str) -> Option<T> {
+        self.get(key)?.parse().ok()
+    }
 }
 
 #[derive(Default)]
@@ -254,6 +270,10 @@ struct Player {
     command_log: Option<PathBuf>,
     /// The test control `stall`: a `play` is accepted and nothing plays.
     stalled: bool,
+    /// `FAKE_SOLOIST_STREAM_VOLUME`, until the first `playing` reports it.
+    stream_volume: Option<u8>,
+    /// `FAKE_SOLOIST_VOLUME_STEPS`.
+    volume_steps: Option<u32>,
 }
 
 type Shared = Arc<Mutex<Player>>;
@@ -494,10 +514,18 @@ impl Player {
             ]));
         }
         self.set_status("playing");
+        if let Some(volume) = self.stream_volume.take() {
+            self.set_volume(volume);
+        }
     }
 
     fn set_volume(&mut self, volume: u8) {
         self.volume = volume.min(100);
+        if let Some(steps) = self.volume_steps {
+            let step = (u32::from(self.volume) * steps + 50) / 100;
+            // At most 100, since a step is at most `steps`.
+            self.volume = ((step * 100 + steps / 2) / steps) as u8;
+        }
         self.broadcast(&obj(vec![
             ("type", Value::text("volume_changed")),
             ("volume", Value::int(i64::from(self.volume))),
@@ -985,6 +1013,10 @@ pub fn run(arguments: Vec<String>) -> i32 {
         session_file,
         command_log: settings.get("FAKE_SOLOIST_COMMAND_LOG").map(PathBuf::from),
         stalled: false,
+        stream_volume: settings.number("FAKE_SOLOIST_STREAM_VOLUME"),
+        volume_steps: settings
+            .number("FAKE_SOLOIST_VOLUME_STEPS")
+            .filter(|steps| *steps > 0),
     }));
     if let Err(e) = sys::catch_termination() {
         return fail(&format!("signals: {e}"));
@@ -1104,6 +1136,8 @@ mod tests {
             session_file: PathBuf::from("/nonexistent/fake-session"),
             command_log: None,
             stalled: false,
+            stream_volume: None,
+            volume_steps: None,
         }
     }
 

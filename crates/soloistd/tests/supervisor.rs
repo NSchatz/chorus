@@ -283,10 +283,15 @@ impl Server {
     }
 
     fn assign(&mut self, generation: u64, target: &str, name: &str) {
+        self.assign_with(generation, target, name, true);
+    }
+
+    fn assign_with(&mut self, generation: u64, target: &str, name: &str, volume_held: bool) {
         self.send(&ToSupervisor::Assign {
             generation,
             target: target.into(),
             name: name.into(),
+            volume_held,
         });
     }
 
@@ -750,6 +755,26 @@ fn a_second_assign_restarts_soloist_under_another_directory_and_name_and_release
         (refused.target.as_str(), refused.generation),
         ("room:kitchen", 6)
     );
+}
+
+/// Soloist reads at its start whether its volume acts on its audio, so a
+/// server that decides otherwise restarts it.
+#[test]
+fn an_assign_with_another_volume_restarts_soloist() {
+    let bench = Bench::new();
+    let _supervisor = bench.supervisor(&[]);
+    let mut server = bench.server(0);
+    server.greeting();
+    for (generation, held, starts) in [(1, false, 1), (2, true, 2), (3, true, 2), (4, false, 3)] {
+        server.assign_with(generation, "room:kitchen", "Kitchen", held);
+        server.until("running for this assignment", |m| match m {
+            FromSupervisor::Status(s) => {
+                (s.state == State::Running && s.generation == generation).then_some(())
+            }
+            _ => None,
+        });
+        assert_eq!(bench.starts().len(), starts, "generation {generation}");
+    }
 }
 
 #[test]

@@ -412,6 +412,16 @@ fn protocol(f: &mut Fixtures) {
                 generation: 12,
                 target: "live:den+kitchen".into(),
                 name: "Kitchen + Den".into(),
+                volume_held: false,
+            },
+        ),
+        (
+            "protocol-assign-volume-held.line",
+            ToSupervisor::Assign {
+                generation: 12,
+                target: "live:den+kitchen".into(),
+                name: "Kitchen + Den".into(),
+                volume_held: true,
             },
         ),
         (

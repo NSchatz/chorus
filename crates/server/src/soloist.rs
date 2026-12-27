@@ -115,11 +115,43 @@ const ECHO_REMEMBERED: usize = 16;
 /// `PAUSE_SETTLE` for a report already on its way.
 const ECHO_WINDOW: Duration = Duration::from_secs(3);
 
-/// The volumes the manager sent a receiver and has not seen echoed, oldest
-/// first, each with when it was sent (the monotonic clock).
+/// How far from a volume sent a report may be and still be about it: a
+/// receiver that knows only 16 steps gives back the nearest, at most 3
+/// points away (reported of Soloist, `docs/soloist.md`, "Volume"). ASSUMED.
+const ECHO_ROUNDING: u8 = 3;
+
+/// How long after a receiver starts, logs in, becomes the active device or
+/// begins to play a volume above its target's is taken for the receiver's
+/// own and not for a person's wish. Soloist takes over the volume of the
+/// PipeWire stream it has just opened, 100, and says so about 100 ms after
+/// `playing` (reported, `docs/soloist.md`, "Volume"). ASSUMED: 2 s, many
+/// times that and still before a person who heard the music has reached for
+/// the slider.
+const UNASKED_WINDOW: Duration = Duration::from_secs(2);
+
+/// A volume the manager sent a receiver.
+#[derive(Debug)]
+struct Sent {
+    volume: u8,
+    /// When, on the monotonic clock.
+    at: Instant,
+    /// Its report has come, or a later one's.
+    echoed: bool,
+}
+
+impl Sent {
+    fn lately(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.at) <= ECHO_WINDOW
+    }
+}
+
+/// The volumes the manager sent a receiver lately, oldest first.
 #[derive(Debug, Default)]
 struct SentVolumes {
-    sent: VecDeque<(u8, Instant)>,
+    sent: VecDeque<Sent>,
+    /// The receiver has since said it is at another volume, or could not
+    /// have taken the last one yet: it is worth sending again.
+    lapsed: bool,
 }
 
 impl SentVolumes {
@@ -128,12 +160,24 @@ impl SentVolumes {
         if self.sent.len() == ECHO_REMEMBERED {
             self.sent.pop_front();
         }
-        self.sent.push_back((volume, now));
+        self.sent.push_back(Sent {
+            volume,
+            at: now,
+            echoed: false,
+        });
+        self.lapsed = false;
     }
 
-    /// The volume sent last, while it is not echoed.
+    /// The volume sent last, while it is not echoed and has not lapsed.
     fn latest(&self) -> Option<u8> {
-        self.sent.back().map(|&(volume, _)| volume)
+        let last = self.sent.back()?;
+        (!last.echoed && !self.lapsed).then_some(last.volume)
+    }
+
+    /// The volume sent last did not hold. What was sent stays known, since
+    /// its echo may still come.
+    fn lapse(&mut self) {
+        self.lapsed = true;
     }
 
     /// Whether a reported volume is the echo of one sent within the window.
@@ -142,37 +186,64 @@ impl SentVolumes {
     /// oldest matching send that is answered, so a value sent twice (28, 30,
     /// 28) keeps the later sends awaited.
     fn echo(&mut self, volume: u8, now: Instant) -> bool {
-        let found = self.sent.iter().position(|&(sent, at)| {
-            sent == volume && now.saturating_duration_since(at) <= ECHO_WINDOW
-        });
+        let found = self
+            .sent
+            .iter()
+            .position(|s| !s.echoed && s.volume == volume && s.lately(now));
         match found {
             Some(at) => {
-                self.sent.drain(..=at);
+                self.sent.range_mut(..=at).for_each(|s| s.echoed = true);
                 true
             }
             None => false,
         }
     }
 
+    /// The volume sent within the window that a report, no echo, is a
+    /// rounding of: the last one near enough. The receiver is there as
+    /// nearly as it can be. One already echoed counts too, since the report
+    /// of a neighbour may have answered for it (26 and 25 both come back as
+    /// 25), but not for its very own number, which is a person's then.
+    fn rounded(&self, volume: u8, now: Instant) -> Option<u8> {
+        let near = |s: &&Sent| {
+            let off = s.volume.abs_diff(volume);
+            s.lately(now) && off <= ECHO_ROUNDING && !(s.echoed && off == 0)
+        };
+        self.sent.iter().rev().find(near).map(|s| s.volume)
+    }
+
+    /// A person moved the volume: what was echoed before that explains no
+    /// report after it.
+    fn forget_echoed(&mut self) {
+        self.sent.retain(|s| !s.echoed);
+    }
+
     fn clear(&mut self) {
         self.sent.clear();
+        self.lapsed = false;
     }
+}
+
+/// A volume in the catalog's thousandths as Soloist's 0 to 100.
+fn percent(thousandths: u16) -> u8 {
+    ((u32::from(thousandths) + 5) / 10).min(100) as u8
 }
 
 /// Which gain stage a Spotify volume drives (K77; P7 leaves it to the
 /// owner's build, so both are built behind one switch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VolumeMapping {
-    /// The default. Soloist's audio is taken to arrive untouched (it is
-    /// started at volume 100): a volume the Spotify app sets becomes the
-    /// target's volume in chorus, through the catalog's own commands so the
-    /// room limits clamp it, and a chorus volume change is sent back with
-    /// `set_volume` so the app's slider follows.
+    /// The default. Soloist's audio arrives untouched (the supervisor holds
+    /// its PipeWire stream at full volume): a volume the Spotify app sets
+    /// becomes the target's volume in chorus, through the catalog's own
+    /// commands so the room limits clamp it, and a chorus volume change is
+    /// sent back with `set_volume` so the app's slider follows.
     #[default]
     Chorus,
-    /// Soloist's volume is taken to act on its audio: it IS the target's
-    /// group gain, chorus leaves its own volumes alone, and only clamps: a
-    /// volume above the target's limit is set back to the limit.
+    /// Soloist's volume acts on its audio (`assign` tells the supervisor):
+    /// it IS the target's group gain, chorus leaves its own volumes alone,
+    /// and only clamps: a volume above the target's limit is set back to the
+    /// limit.
     Receiver,
 }
 
@@ -564,8 +635,11 @@ struct Receiver {
     active: bool,
     playing: Option<Status>,
     volume: Option<u8>,
-    /// The volumes the manager sent and has not seen echoed.
+    /// The volumes the manager sent lately.
     sent_volumes: SentVolumes,
+    /// Until when a louder volume is the receiver's own and not a person's
+    /// ([`UNASKED_WINDOW`]).
+    unasked_until: Option<Instant>,
     item: Option<Entity>,
     /// Until when a `playing` report is left alone after the manager's own
     /// `pause`.
@@ -596,6 +670,7 @@ impl Receiver {
             playing: None,
             volume: None,
             sent_volumes: SentVolumes::default(),
+            unasked_until: None,
             item: None,
             settle_until: None,
             take_retry: None,
@@ -617,7 +692,25 @@ impl Receiver {
         self.playing = None;
         self.volume = None;
         self.sent_volumes.clear();
+        self.unasked_until = None;
         self.item = None;
+    }
+
+    /// The receiver has just started, logged in, become active or begun to
+    /// play, and may now say a volume nobody asked for.
+    fn may_speak_unasked(&mut self, now: Instant) {
+        self.unasked_until = Some(now + UNASKED_WINDOW);
+    }
+
+    /// Whether this is the account's active device. A volume sent to one
+    /// that is not yet active is reported to have no effect, so the last is
+    /// worth sending again when it becomes active.
+    fn set_active(&mut self, active: bool, now: Instant) {
+        if active && !self.active {
+            self.sent_volumes.lapse();
+            self.may_speak_unasked(now);
+        }
+        self.active = active;
     }
 
     fn drop_connection(&mut self, now: Instant, why: &str) {
@@ -889,6 +982,7 @@ impl Manager {
                         generation: rx.generation,
                         target: key.clone(),
                         name: name.clone(),
+                        volume_held: self.settings.volume == VolumeMapping::Chorus,
                     }
                 }
                 None => {
@@ -947,10 +1041,12 @@ impl Manager {
                     );
                     return;
                 }
-                let running = status.state == State::Running && status.generation == rx.generation;
+                let was = rx.running();
                 rx.status = Some(status);
-                if !running {
+                if !rx.running() {
                     rx.forget_session();
+                } else if !was {
+                    rx.may_speak_unasked(now);
                 }
                 self.dirty = true;
             }
@@ -975,8 +1071,9 @@ impl Manager {
             } => {
                 let was = rx.logged_in;
                 rx.logged_in = logged_in;
-                rx.active = is_active.unwrap_or(false);
+                rx.set_active(is_active.unwrap_or(false), now);
                 if logged_in && !was {
+                    rx.may_speak_unasked(now);
                     println!("chorus-server: soloist receiver={} logged-in", rx.id());
                     rx.command(&Api::GetState, now);
                 } else if !logged_in {
@@ -988,13 +1085,13 @@ impl Manager {
             }
             Event::PlaybackState(snapshot) => {
                 if let Some(active) = snapshot.is_active {
-                    rx.active = active;
+                    rx.set_active(active, now);
                 }
                 if snapshot.item.is_some() {
                     rx.item = snapshot.item.clone();
                 }
                 if let Some(status) = snapshot.status.clone() {
-                    self.status(index, status);
+                    self.status(index, status, now);
                 }
                 if let Some(volume) = snapshot.volume {
                     // A snapshot says what the volume IS, not that a person
@@ -1005,11 +1102,13 @@ impl Manager {
             Event::TrackChanged { item } => rx.item = item,
             Event::PlaybackChanged {
                 status: Some(status),
-            } => self.status(index, status),
+            } => self.status(index, status, now),
             Event::VolumeChanged {
                 volume: Some(volume),
             } => self.volume_from_receiver(index, volume, true, now),
-            Event::DeviceChanged { is_active, .. } => rx.active = is_active.unwrap_or(rx.active),
+            Event::DeviceChanged { is_active, .. } => {
+                rx.set_active(is_active.unwrap_or(rx.active), now)
+            }
             Event::CommandResult { command } => {
                 // A `play` on a receiver that was already playing may change
                 // no status: ask, so an alarm waiting for `playing` sees it.
@@ -1026,12 +1125,15 @@ impl Manager {
         }
     }
 
-    fn status(&mut self, index: usize, status: Status) {
+    fn status(&mut self, index: usize, status: Status, now: Instant) {
         let rx = &mut self.receivers[index];
         if !status.is_playing() {
             rx.settle_until = None;
         }
         if rx.playing.as_ref() != Some(&status) {
+            if !matches!(status, Status::Idle | Status::Paused) {
+                rx.may_speak_unasked(now);
+            }
             println!(
                 "chorus-server: soloist receiver={} playback={}",
                 rx.id(),
@@ -1088,9 +1190,12 @@ impl Manager {
 
     /// The receiver's volume, as it reports it: `changed` when the Spotify
     /// app (or Soloist itself) moved it, not when a snapshot merely states
-    /// it. Under the `chorus` mapping only a change becomes the target's
-    /// volume (a snapshot's value is corrected by `follow_volume`); under
-    /// the `receiver` mapping either is clamped to the target's limit.
+    /// it. Under the `chorus` mapping only a person's change becomes the
+    /// target's volume; what a snapshot says, and a louder volume the
+    /// receiver comes up with by itself ([`UNASKED_WINDOW`]), is corrected
+    /// by `follow_volume`. A quieter one is applied at any time: whoever
+    /// turns the music down is obeyed. Under the `receiver` mapping either
+    /// is clamped to the target's limit.
     fn volume_from_receiver(&mut self, index: usize, volume: u8, changed: bool, now: Instant) {
         let volume = volume.min(100);
         let rx = &mut self.receivers[index];
@@ -1099,18 +1204,42 @@ impl Manager {
             // The echo of what this manager set: not a person's change.
             return;
         }
+        if let Some(sent) = rx.sent_volumes.rounded(volume, now) {
+            // Nor is this, and asking again would bring it no nearer.
+            rx.volume = Some(sent);
+            return;
+        }
+        if changed {
+            rx.sent_volumes.lapse();
+        }
+        let unasked = rx.unasked_until.is_some_and(|t| now < t);
         let Some(spec) = self.spec_of(index) else {
             return;
         };
+        let id = receiver_id(index);
         match self.settings.volume {
-            VolumeMapping::Chorus if !changed => {}
+            // The volume the target has is nobody's change of it.
+            VolumeMapping::Chorus if !changed || volume == percent(spec.volume) => {}
+            VolumeMapping::Chorus if unasked && volume > percent(spec.volume) => println!(
+                "chorus-server: soloist receiver={} volume={} unasked, target={} stays at {}",
+                id,
+                volume,
+                spec.key,
+                percent(spec.volume)
+            ),
             VolumeMapping::Chorus => {
-                let id = receiver_id(index);
+                self.receivers[index].sent_volumes.forget_echoed();
                 match self.set_target_volume(&spec, u16::from(volume) * 10) {
-                    Ok(()) => println!(
-                        "chorus-server: soloist receiver={} volume={} applied target={}",
-                        id, volume, spec.key
-                    ),
+                    Ok(()) => {
+                        println!(
+                            "chorus-server: soloist receiver={} volume={} applied target={}",
+                            id, volume, spec.key
+                        );
+                        // A slider moved up and back again reports both at
+                        // once: the second is held to what the first made.
+                        let state = self.state.encoded_state();
+                        self.sync(&state);
+                    }
                     Err(why) => println!(
                         "chorus-server: soloist receiver={} volume={} refused=\"{}\"",
                         id, volume, why
@@ -1125,10 +1254,7 @@ impl Manager {
                     let rx = &mut self.receivers[index];
                     println!(
                         "chorus-server: soloist receiver={} volume={} clamped={} target={}",
-                        rx.id(),
-                        volume,
-                        limit,
-                        spec.key
+                        id, volume, limit, spec.key
                     );
                     rx.sent_volumes.sent(limit, now);
                     rx.command(&Api::SetVolume { volume: limit }, now);
@@ -1151,7 +1277,7 @@ impl Manager {
             let (Some(have), Some(spec)) = (rx.volume, self.spec_of(index)) else {
                 continue;
             };
-            let want = ((u32::from(spec.volume) + 5) / 10).min(100) as u8;
+            let want = percent(spec.volume);
             if want == have || rx.sent_volumes.latest() == Some(want) {
                 continue;
             }
@@ -1729,6 +1855,92 @@ mod tests {
         assert!(sent.echo(1, start));
         sent.clear();
         assert_eq!(sent.latest(), None);
+    }
+
+    /// Issue 50 of spotify/soloist: volumes move in 16 steps, sixteenths or
+    /// fifteenths of the scale. Whatever is sent, one volume or a whole
+    /// ramp, and however far the reports are behind, none is a person's.
+    #[test]
+    fn a_receiver_with_16_steps_reports_nothing_that_looks_like_a_person() {
+        let start = Instant::now();
+        for steps in [15u32, 16] {
+            let nearest = |volume: u8| {
+                let step = (u32::from(volume) * steps + 50) / 100;
+                ((step * 100 + steps / 2) / steps) as u8
+            };
+            for behind in 0..ECHO_REMEMBERED as u8 {
+                let mut sent = SentVolumes::default();
+                for volume in 0..=100 {
+                    sent.sent(volume, start);
+                    let Some(about) = volume.checked_sub(behind) else {
+                        continue;
+                    };
+                    let reported = nearest(about);
+                    assert!(
+                        sent.echo(reported, start) || sent.rounded(reported, start).is_some(),
+                        "{about} in {steps} steps comes back as {reported} after {volume} was sent"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_report_near_a_volume_sent_lately_is_its_rounding_until_a_person_moves_it() {
+        let start = Instant::now();
+        let mut sent = SentVolumes::default();
+        for volume in [28, 42, 60] {
+            sent.sent(volume, start);
+        }
+        assert_eq!(sent.rounded(44, start), Some(42));
+        assert_eq!(sent.rounded(50, start), None, "near none: a person's");
+        assert_eq!(sent.latest(), Some(60), "still awaited");
+        let late = start + ECHO_WINDOW + Duration::from_millis(1);
+        assert_eq!(sent.rounded(44, late), None, "too late to be about it");
+        assert!(sent.echo(42, start));
+        assert_eq!(sent.rounded(43, start), Some(42), "another report of it");
+        assert_eq!(sent.rounded(42, start), None, "a second 42 is a person's");
+        sent.forget_echoed();
+        assert_eq!(sent.rounded(43, start), None, "so 43 is one too now");
+        assert_eq!(sent.rounded(62, start), Some(60));
+    }
+
+    #[test]
+    fn a_volume_that_did_not_hold_is_sent_again_and_its_echo_is_still_known() {
+        let start = Instant::now();
+        let mut sent = SentVolumes::default();
+        sent.sent(20, start);
+        assert_eq!(sent.latest(), Some(20), "awaited: not sent twice");
+        sent.lapse();
+        assert_eq!(sent.latest(), None, "worth sending again");
+        sent.sent(20, start);
+        assert_eq!(sent.latest(), Some(20));
+        assert!(sent.echo(20, start), "the first one's echo");
+        assert!(sent.echo(20, start), "and the second's");
+        assert!(!sent.echo(20, start));
+    }
+
+    #[test]
+    fn a_receiver_may_speak_unasked_for_a_while_after_it_becomes_active() {
+        let start = Instant::now();
+        let mut rx = Receiver::new(0, Path::new("/nowhere"), start);
+        rx.sent_volumes.sent(20, start);
+        rx.set_active(true, start);
+        assert_eq!(rx.sent_volumes.latest(), None, "sent before it could act");
+        assert_eq!(rx.unasked_until, Some(start + UNASKED_WINDOW));
+        // Saying so again opens no new window.
+        rx.set_active(true, start + UNASKED_WINDOW);
+        assert_eq!(rx.unasked_until, Some(start + UNASKED_WINDOW));
+        rx.forget_session();
+        assert_eq!(rx.unasked_until, None);
+    }
+
+    #[test]
+    fn a_volume_in_thousandths_is_the_nearest_percent() {
+        assert_eq!(
+            [0, 4, 5, 204, 205, 1000].map(percent),
+            [0, 0, 1, 20, 21, 100]
+        );
     }
 
     #[test]

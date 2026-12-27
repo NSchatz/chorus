@@ -97,27 +97,42 @@ pub fn sink_fragment(fifo: &Path, node: &str) -> String {
 }
 
 /// The configuration of a PipeWire client in the container (Soloist).
-pub const CLIENT_CONF: &str = "\
-context.properties = {
-    support.dbus    = false
-    mem.allow-mlock = false
-    mem.warn-mlock  = false
+///
+/// Soloist turns its music down through the volume of its PipeWire stream.
+/// Where chorus applies the room's volume itself, both together would play a
+/// room at 20 % almost silent, so `volume_held` keeps the stream at full
+/// volume: PipeWire clamps what it applies to the two limits below and still
+/// reports the volume Soloist set, so the slider of the Spotify app keeps
+/// working (`docs/soloist.md`, "Volume").
+pub fn client_conf(volume_held: bool) -> String {
+    let held = if volume_held {
+        "\x20   channelmix.min-volume = 1.0\n\
+         \x20   channelmix.max-volume = 1.0\n"
+    } else {
+        ""
+    };
+    format!(
+        "context.properties = {{\n\
+         \x20   support.dbus    = false\n\
+         \x20   mem.allow-mlock = false\n\
+         \x20   mem.warn-mlock  = false\n\
+         }}\n\
+         context.spa-libs = {{\n\
+         \x20   audio.convert.* = audioconvert/libspa-audioconvert\n\
+         \x20   support.*       = support/libspa-support\n\
+         }}\n\
+         context.modules = [\n\
+         \x20   {{ name = libpipewire-module-protocol-native }}\n\
+         \x20   {{ name = libpipewire-module-client-node }}\n\
+         \x20   {{ name = libpipewire-module-adapter }}\n\
+         \x20   {{ name = libpipewire-module-metadata }}\n\
+         \x20   {{ name = libpipewire-module-session-manager }}\n\
+         ]\n\
+         stream.properties = {{\n\
+         \x20   resample.quality = 4\n\
+         {held}}}\n"
+    )
 }
-context.spa-libs = {
-    audio.convert.* = audioconvert/libspa-audioconvert
-    support.*       = support/libspa-support
-}
-context.modules = [
-    { name = libpipewire-module-protocol-native }
-    { name = libpipewire-module-client-node }
-    { name = libpipewire-module-adapter }
-    { name = libpipewire-module-metadata }
-    { name = libpipewire-module-session-manager }
-]
-stream.properties = {
-    resample.quality = 4
-}
-";
 
 /// The WirePlumber profile: linking policy only, no device monitors, no
 /// D-Bus, no saved state.
@@ -166,7 +181,7 @@ impl Layout {
         let fragments = self.pipewire_config.join("pipewire.conf.d");
         fs::create_dir_all(&fragments)?;
         fs::write(self.pipewire_config.join("pipewire.conf"), daemon_conf())?;
-        fs::write(self.pipewire_config.join("client.conf"), CLIENT_CONF)?;
+        self.write_client(false)?;
         fs::write(
             fragments.join("10-chorus-receiver.conf"),
             sink_fragment(fifo, node),
@@ -176,6 +191,15 @@ impl Layout {
         fs::write(
             wireplumber.join("10-chorus-receiver.conf"),
             wireplumber_fragment(),
+        )
+    }
+
+    /// Write the client configuration alone, which Soloist reads when it
+    /// starts ([`client_conf`]).
+    pub fn write_client(&self, volume_held: bool) -> io::Result<()> {
+        fs::write(
+            self.pipewire_config.join("client.conf"),
+            client_conf(volume_held),
         )
     }
 
@@ -240,6 +264,25 @@ mod tests {
     }
 
     #[test]
+    fn soloists_stream_is_held_at_full_volume_where_chorus_applies_the_volume() {
+        let held = client_conf(true);
+        let own = client_conf(false);
+        for limit in [
+            "\n    channelmix.min-volume = 1.0\n",
+            "\n    channelmix.max-volume = 1.0\n",
+        ] {
+            assert!(held.contains(limit), "{limit:?} in\n{held}");
+        }
+        assert!(!own.contains("volume"), "{own}");
+        for text in [&held, &own] {
+            assert!(text.contains("\n    resample.quality = 4\n"), "{text}");
+            assert!(text.ends_with("\n}\n"), "{text}");
+            assert_eq!(text.matches('{').count(), text.matches('}').count());
+            assert_eq!(text.matches('[').count(), text.matches(']').count());
+        }
+    }
+
+    #[test]
     fn the_layout_is_written_under_a_private_runtime_directory() {
         let root = std::env::temp_dir().join(format!("chorus-soloistd-pw-{}", std::process::id()));
         let layout = Layout::under(&root);
@@ -254,6 +297,10 @@ mod tests {
         ] {
             assert!(root.join(file).is_file(), "{file}");
         }
+        let client = || fs::read_to_string(root.join("conf/client.conf")).unwrap();
+        assert_eq!(client(), client_conf(false));
+        layout.write_client(true).unwrap();
+        assert_eq!(client(), client_conf(true));
         let env = layout.environment(Path::new("/usr/share/wireplumber"));
         assert_eq!(env[0], ("XDG_RUNTIME_DIR", root.display().to_string()));
         assert_eq!(

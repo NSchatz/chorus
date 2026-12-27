@@ -322,9 +322,11 @@ fn human(delay: Duration) -> String {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Assignment {
     target: String,
     name: String,
+    volume_held: bool,
 }
 
 struct Run {
@@ -652,7 +654,15 @@ impl Supervisor {
                 generation,
                 target,
                 name,
-            }) => self.on_assign(generation, target, name),
+                volume_held,
+            }) => {
+                let assignment = Assignment {
+                    target,
+                    name,
+                    volume_held,
+                };
+                self.on_assign(generation, assignment)
+            }
             Ok(ToSupervisor::Release { generation }) => self.on_release(generation),
             Ok(ToSupervisor::Command {
                 generation,
@@ -691,20 +701,17 @@ impl Supervisor {
 
     // ---- assignments --------------------------------------------------
 
-    fn on_assign(&mut self, generation: u64, target: String, name: String) {
-        if let Err(e) = keydir::dir_name(&target) {
+    fn on_assign(&mut self, generation: u64, assignment: Assignment) {
+        let Assignment { target, name, .. } = &assignment;
+        if let Err(e) = keydir::dir_name(target) {
             return self.remark(&format!("assign refused: target {target:?}: {e}"));
         }
         if name.is_empty() || name.chars().any(char::is_control) {
             return self
                 .remark("assign refused: the device name is empty or has a control character");
         }
-        let same = self
-            .assignment
-            .as_ref()
-            .is_some_and(|a| a.target == target && a.name == name);
         self.generation = generation;
-        if same {
+        if self.assignment.as_ref() == Some(&assignment) {
             // The same target under the same name: Soloist carries on, and
             // so does an expiry or a retry schedule (only `restart` clears
             // those; a server that reconnects and assigns again must not
@@ -714,7 +721,7 @@ impl Supervisor {
         self.log.line(&format!(
             "assigned {target} as {name:?} (generation {generation})"
         ));
-        self.assignment = Some(Assignment { target, name });
+        self.assignment = Some(assignment);
         self.failures = 0;
         self.retry_at = None;
         self.restart_soloist();
@@ -793,6 +800,7 @@ impl Supervisor {
             return self.set_state(State::Idle, "");
         };
         let (target, name) = (assignment.target.clone(), assignment.name.clone());
+        let volume_held = assignment.volume_held;
         self.retry_at = None;
         if self.layout.is_some() && self.helpers.is_none() {
             return self.fail(State::Failed, "PipeWire is not running");
@@ -832,6 +840,14 @@ impl Supervisor {
         for dir in [&data_dir, &cache_dir] {
             if let Err(e) = fs::create_dir_all(dir) {
                 return self.fail(State::Failed, &format!("{}: {e}", dir.display()));
+            }
+        }
+        if let Some(layout) = &self.layout {
+            if let Err(e) = layout.write_client(volume_held) {
+                return self.fail(
+                    State::Failed,
+                    &format!("the PipeWire client configuration: {e}"),
+                );
             }
         }
         // A port file left by a Soloist that was killed would be read as

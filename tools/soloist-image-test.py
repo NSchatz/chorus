@@ -14,8 +14,13 @@ over the image's PipeWire and WirePlumber, with the fake Soloist as its
    `chorus-r0` and reads the FIFO r0.pcm: every frame that arrives must be a
    frame of the signal, bit for bit and in order. The fake Soloist has no
    PipeWire client (it writes a FIFO itself, which is off here), so pw-cat is
-   the PipeWire client in its place;
-4. `release`, then SIGTERM: no child left, the health check unhealthy (the shell
+   the PipeWire client in its place. It sets its stream's volume to a fifth, as
+   Soloist does when the Spotify app turns it down: the client configuration the
+   supervisor wrote holds what is applied at 1, since chorus applies the volume;
+4. `assign` without the `"volume":"chorus"` of step 2 (`--soloist-volume receiver`),
+   and the same play again: now the signal must arrive at a fifth. This is also
+   what shows that step 3's volume acts when nothing holds it;
+5. `release`, then SIGTERM: no child left, the health check unhealthy (the shell
    that started the supervisor checks its exit code, 0).
 
 A quantum lost to a busy host (the PipeWire probe saw them without real-time
@@ -37,6 +42,8 @@ import time
 RATE = 44100
 SECONDS = 2
 FRAMES = RATE * SECONDS
+# The volume pw-cat gives its stream. The signal reaches 0.5, so at this volume 0.1.
+VOLUME = 0.2
 
 
 def fail(why):
@@ -169,7 +176,8 @@ def main():
         fail("hello or build is not what the fake gives: %s %s" % (hello, build))
     print("soloist-image test: r0.sock: hello v%s receiver %s, build %r expires_epoch %s"
           % (hello.get("v"), hello.get("receiver"), build.get("version"), build.get("expires_epoch")))
-    server.send({"t": "assign", "generation": 1, "target": "room:kitchen", "name": "Kitchen"})
+    server.send({"t": "assign", "generation": 1, "target": "room:kitchen", "name": "Kitchen",
+                 "volume": "chorus"})
     server.expect("status running", lambda m: m.get("t") == "status" and m.get("state") == "running"
                   and m.get("target") == "room:kitchen" and m.get("generation") == 1)
     control = run_dir + "/app.sock"
@@ -186,12 +194,13 @@ def main():
     # The PipeWire half: the image's pw-cat into the sink, the FIFO read back.
     clip = b"".join(struct.pack("<ff", *signal_frame(n)) for n in range(FRAMES))
     env = dict(os.environ, XDG_RUNTIME_DIR=runtime, PIPEWIRE_CONFIG_DIR=runtime + "/conf")
-    best = None
-    for attempt in (1, 2, 3):
+
+    def play():
+        """One play of the clip at VOLUME: every sample the FIFO delivered."""
         del captured[:]
         played = subprocess.run(
             [pw_cat, "-p", "--target", "chorus-r0", "--rate", str(RATE), "--channels", "2",
-             "--format", "f32", "--raw", "-"],
+             "--format", "f32", "--volume", str(VOLUME), "--raw", "-"],
             input=clip, env=env, capture_output=True, timeout=60)
         if played.returncode != 0:
             fail("pw-cat exited %d: %s" % (played.returncode, played.stderr.decode(errors="replace")[-400:]))
@@ -201,7 +210,11 @@ def main():
             if len(captured) != size:
                 quiet, size = time.monotonic() + 1.0, len(captured)
         data = bytes(captured[: len(captured) // 8 * 8])
-        frames = struct.unpack("<%df" % (len(data) // 4), data)
+        return struct.unpack("<%df" % (len(data) // 4), data)
+
+    best = None
+    for attempt in (1, 2, 3):
+        frames = play()
         zeros = arrived = gaps = 0
         last = -1
         for i in range(0, len(frames), 2):
@@ -228,13 +241,33 @@ def main():
         fail("pw-cat played %d frames into chorus-r0 and only %d reached r0.pcm in three plays" % (FRAMES, arrived))
     whole = "all of them, bit for bit" if arrived == FRAMES else (
         "every one bit for bit and in order, %d missing in %d gaps (quanta lost on a busy host)" % (FRAMES - arrived, gaps))
-    print("soloist-image test: pw-cat -> chorus-r0 -> r0.pcm (float32, 44100 Hz, stereo): %d of %d frames arrived, %s; %d zero frames of padding; play %d"
-          % (arrived, FRAMES, whole, zeros, attempt))
+    print("soloist-image test: pw-cat at volume %s -> chorus-r0 -> r0.pcm (float32, 44100 Hz, stereo): %d of %d frames arrived, %s; %d zero frames of padding; play %d"
+          % (VOLUME, arrived, FRAMES, whole, zeros, attempt))
+
+    # The other mapping, where the stream's own volume is the gain. pw-cat sets its volume once
+    # its stream runs, so the second half of what arrived is looked at: a whole ramp of it.
+    server.send({"t": "assign", "generation": 2, "target": "room:kitchen", "name": "Kitchen"})
+    server.expect("status running with its own volume", lambda m: m.get("t") == "status"
+                  and m.get("state") == "running" and m.get("generation") == 2)
+    for attempt in (1, 2, 3):
+        left = [sample for sample in play()[::2] if sample != 0.0]
+        left = left[len(left) // 2:]
+        if len(left) >= 8192:
+            break
+    else:
+        fail("pw-cat played %d frames and only %d of the second half reached r0.pcm in three plays"
+             % (FRAMES, len(left)))
+    peak = max(abs(sample) for sample in left)
+    if not 0.9 * 0.5 * VOLUME < peak < 1.1 * 0.5 * VOLUME:
+        fail("with nothing holding it pw-cat's volume %s gives a peak of %.4f, not %.4f"
+             % (VOLUME, peak, 0.5 * VOLUME))
+    print("soloist-image test: with nothing holding the volume the same play arrives at a peak of %.4f, %s of the signal's 0.5"
+          % (peak, VOLUME))
 
     # Release and stop.
-    server.send({"t": "release", "generation": 2})
+    server.send({"t": "release", "generation": 3})
     server.expect("status idle after release", lambda m: m.get("t") == "status" and m.get("state") == "idle"
-                  and m.get("generation") == 2)
+                  and m.get("generation") == 3)
     children = children_of(supervisor)
     if len(children) < 2:
         fail("the supervisor has %d children, not PipeWire and WirePlumber" % len(children))
