@@ -45,6 +45,12 @@
  * section 3.2.5, a code 3 packet of up to 120 ms). */
 #define CHORUS_CODEC_OPUS_MAX_FRAMES 5760
 
+/* The most a decode takes from its caller's stack, opening the decoder included.
+ * The samples are not in it: they are in the decoder's own buffers. Measured by
+ * firmware/tests/test_codec.c over the fixtures and every packet length; a host's
+ * figure (x86-64, -O2), rounded up, until a board's high-water mark replaces it. */
+#define CHORUS_CODEC_STACK_BYTES 20480
+
 typedef enum {
     CHORUS_CODEC_OK = 0,
     /* The stream_format cannot be decoded here (codec, format, rate, channels

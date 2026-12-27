@@ -13,12 +13,17 @@
  * one libopus 1.6.1 as chorus builds it gives (`decode_fnv1a64`), which is what
  * keeps this decoder and the Linux client's, the same code, from drifting.
  *
+ * The vectors' packets are short, so every length a packet can have (up to 120 ms)
+ * is decoded as well and held to libopus's own calls, and what a decode takes
+ * from its caller's stack is measured against CHORUS_CODEC_STACK_BYTES.
+ *
  * Usage: test_codec <opus_compare> [--bench]. CHORUS_CODEC_OUT names the
  * directory the Opus decodes are written to for opus_compare. --bench prints
  * the host decode cost per second of audio (docs/measurements/, source host). */
 
 #include <dirent.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +33,7 @@
 
 #include "chorus/codec.h"
 #include "harness.h"
+#include "opus.h"
 
 #define MAX_CHUNKS 4096
 
@@ -409,6 +415,276 @@ static int check_opus(const fixture_t *fx, const char *compare, const char *out_
     return ranges_ok && exact && quality && same;
 }
 
+/* --- what a decode takes from its caller's stack ----------------------------- */
+
+/* The tasks that decode are given their stack once, at boot, so the figure they
+ * are given is held here: the work runs on a painted stack, less what an empty
+ * thread uses of it. A sanitizer pads every frame, so its build only prints. */
+#if defined(__SANITIZE_ADDRESS__)
+#define STACK_BOUND ((size_t)-1)
+#else
+#define STACK_BOUND ((size_t)CHORUS_CODEC_STACK_BYTES)
+#endif
+
+static size_t painted_use(void *(*work)(void *), void *arg)
+{
+    static _Alignas(64) uint8_t lane[1024 * 1024];
+    memset(lane, 0xa5, sizeof(lane));
+    pthread_attr_t attr;
+    pthread_t thread;
+    if (pthread_attr_init(&attr) != 0 || pthread_attr_setstack(&attr, lane, sizeof(lane)) != 0 ||
+        pthread_create(&thread, &attr, work, arg) != 0) {
+        return sizeof(lane);
+    }
+    pthread_join(thread, NULL);
+    pthread_attr_destroy(&attr);
+    size_t untouched = 0;
+    while (untouched < sizeof(lane) && lane[untouched] == 0xa5) {
+        untouched++;
+    }
+    return sizeof(lane) - untouched;
+}
+
+static void *nothing(void *arg)
+{
+    return arg;
+}
+
+static size_t stack_taken(void *(*work)(void *), void *arg)
+{
+    size_t idle = painted_use(nothing, NULL);
+    size_t used = painted_use(work, arg);
+    return used > idle ? used - idle : 0;
+}
+
+typedef struct {
+    const fixture_t *fx;
+    uint8_t sample_format;
+} whole_stream_t;
+
+static void *decode_whole_stream(void *arg)
+{
+    const whole_stream_t *w = arg;
+    size_t len, ranges;
+    int failed;
+    free(decode_all(w->fx, w->sample_format, &len, &ranges, &failed));
+    return NULL;
+}
+
+static void check_stack(const fixture_t *fx)
+{
+    static const uint8_t formats[2] = {CHORUS_CODEC_S16, CHORUS_CODEC_S24};
+    for (size_t i = 0; i < 2; i++) {
+        whole_stream_t w = {fx, formats[i]};
+        size_t used = stack_taken(decode_whole_stream, &w);
+        chorus_check(used <= STACK_BOUND, "%s: decoded to %u bits with %zu bytes of stack (%d)",
+                     fx->name, formats[i] == CHORUS_CODEC_S16 ? 16u : 24u, used,
+                     CHORUS_CODEC_STACK_BYTES);
+    }
+}
+
+/* --- every packet length ------------------------------------------------------
+ *
+ * An Opus packet is one to 48 equal frames of 2.5 to 60 ms, at most 120 ms (RFC
+ * 6716 sections 3.1 and 3.2.5). All 32 configurations are decoded here at every
+ * frame count that fits, one stream after the other as a session would, and each
+ * packet's PCM is libopus's own: its 16-bit call's samples, and its 24-bit call's
+ * held to 24 bits. The frames are a fixed pseudo-random sequence. Any bytes are a
+ * frame that decodes, and these are loud enough to pass full scale. */
+
+#define FRAME_BYTES 40
+#define PACKET_BYTES (2 + 48 * FRAME_BYTES)
+#define PACKETS 512
+
+typedef struct {
+    uint8_t channels;
+    uint8_t sample_format;
+    size_t count;
+    uint8_t (*packet)[PACKET_BYTES];
+    size_t length[PACKETS];
+    uint32_t frames[PACKETS];
+    /* Each packet's PCM, one after the other. */
+    uint8_t *pcm;
+    size_t pcm_len;
+    chorus_codec_status_t status[PACKETS];
+    char detail[256];
+} lengths_t;
+
+static uint32_t opus_frame_size(unsigned config)
+{
+    static const uint32_t silk[4] = {480, 960, 1920, 2880};
+    if (config < 12) {
+        return silk[config & 3];
+    }
+    if (config < 16) {
+        return (config & 1) ? 960 : 480;
+    }
+    return 120u << (config & 3);
+}
+
+/* A code 3 packet of `count` equal frames: the TOC, the count, the frames. */
+static size_t build_packet(unsigned config, uint8_t channels, unsigned count, uint32_t *seed,
+                           uint8_t *out)
+{
+    out[0] = (uint8_t)((config << 3) | (channels == 2 ? 4u : 0u) | 3u);
+    out[1] = (uint8_t)count;
+    size_t len = 2 + (size_t)count * FRAME_BYTES;
+    for (size_t i = 2; i < len; i++) {
+        *seed = *seed * 1664525u + 1013904223u;
+        out[i] = (uint8_t)(*seed >> 24);
+    }
+    return len;
+}
+
+static chorus_codec_stream_t opus_stream(uint8_t channels, uint8_t sample_format, uint8_t head[19])
+{
+    /* RFC 7845 section 5.1: version 1, no pre-skip, no gain, mapping family 0. */
+    memset(head, 0, 19);
+    memcpy(head, "OpusHead", 8);
+    head[8] = 1;
+    head[9] = channels;
+    chorus_codec_stream_t s = {CHORUS_CODEC_OPUS, sample_format, 48000, channels, head, 19};
+    return s;
+}
+
+static void *decode_lengths(void *arg)
+{
+    lengths_t *l = arg;
+    uint8_t head[19];
+    chorus_codec_stream_t s = opus_stream(l->channels, l->sample_format, head);
+    chorus_decoder_t *d = NULL;
+    if (chorus_codec_open(&d, &s, l->detail, sizeof(l->detail)) != CHORUS_CODEC_OK) {
+        return NULL;
+    }
+    size_t at = 0;
+    for (size_t i = 0; i < l->count; i++) {
+        uint32_t got = 0;
+        l->status[i] =
+            chorus_codec_decode(d, l->packet[i], l->length[i], l->frames[i], l->pcm + at,
+                                l->pcm_len - at, &got, l->detail, sizeof(l->detail));
+        if (l->status[i] != CHORUS_CODEC_OK) {
+            break;
+        }
+        at += (size_t)l->frames[i] * chorus_codec_frame_bytes(d);
+    }
+    chorus_codec_close(d);
+    return NULL;
+}
+
+/* Whether `pcm` is the packet as libopus's own call for this format decodes it. */
+static int as_libopus(OpusDecoder *own, const lengths_t *l, size_t i, const uint8_t *pcm,
+                      int *full_scale)
+{
+    static opus_int16 s16[CHORUS_CODEC_OPUS_MAX_FRAMES * 2];
+    static opus_int32 s24[CHORUS_CODEC_OPUS_MAX_FRAMES * 2];
+    int wide = l->sample_format == CHORUS_CODEC_S24;
+    int n = wide ? opus_decode24(own, l->packet[i], (opus_int32)l->length[i], s24,
+                                 CHORUS_CODEC_OPUS_MAX_FRAMES, 0)
+                 : opus_decode(own, l->packet[i], (opus_int32)l->length[i], s16,
+                               CHORUS_CODEC_OPUS_MAX_FRAMES, 0);
+    int same = n == (int)l->frames[i];
+    for (int k = 0; same && k < n * l->channels; k++) {
+        int32_t top = wide ? 8388607 : 32767;
+        int32_t v = wide ? s24[k] : s16[k];
+        v = v > top ? top : (v < -top - 1 ? -top - 1 : v);
+        *full_scale += v == top || v == -top - 1;
+        size_t bytes = wide ? 3 : 2;
+        for (size_t b = 0; same && b < bytes; b++) {
+            same = pcm[(size_t)k * bytes + b] == (uint8_t)((uint32_t)v >> (8 * b));
+        }
+    }
+    return same;
+}
+
+static void check_lengths(uint8_t channels, uint8_t sample_format)
+{
+    static lengths_t l;
+    memset(&l, 0, sizeof(l));
+    l.channels = channels;
+    l.sample_format = sample_format;
+    l.packet = calloc(PACKETS, sizeof(*l.packet));
+    uint32_t seed = 1;
+    size_t total = 0;
+    for (unsigned config = 0; config < 32 && l.packet != NULL; config++) {
+        uint32_t size = opus_frame_size(config);
+        for (unsigned count = 1; count * size <= CHORUS_CODEC_OPUS_MAX_FRAMES; count++) {
+            l.length[l.count] = build_packet(config, channels, count, &seed, l.packet[l.count]);
+            l.frames[l.count] = count * size;
+            total += count * size;
+            l.count++;
+        }
+    }
+    size_t frame_bytes = (size_t)channels * (sample_format == CHORUS_CODEC_S16 ? 2u : 3u);
+    l.pcm_len = total * frame_bytes;
+    l.pcm = malloc(l.pcm_len > 0 ? l.pcm_len : 1);
+    int error = OPUS_OK;
+    OpusDecoder *own = opus_decoder_create(48000, channels, &error);
+    if (l.packet == NULL || l.pcm == NULL || own == NULL) {
+        chorus_check(0, "memory for every packet length");
+        return;
+    }
+    size_t used = stack_taken(decode_lengths, &l);
+    size_t good = 0, at = 0;
+    int full_scale = 0;
+    while (good < l.count && l.status[good] == CHORUS_CODEC_OK &&
+           as_libopus(own, &l, good, l.pcm + at, &full_scale)) {
+        at += (size_t)l.frames[good] * frame_bytes;
+        good++;
+    }
+    unsigned bits = sample_format == CHORUS_CODEC_S16 ? 16 : 24;
+    chorus_check(good == l.count && full_scale > 0,
+                 "%u channels, %u bits: %zu of %zu packets of 2.5 to 120 ms decode to libopus's "
+                 "own samples, %d of them at full scale%s%s",
+                 (unsigned)channels, bits, good, l.count, full_scale, good == l.count ? "" : ": ",
+                 good == l.count ? "" : l.detail);
+    chorus_check(used <= STACK_BOUND, "%u channels, %u bits: with %zu bytes of stack (%d)",
+                 (unsigned)channels, bits, used, CHORUS_CODEC_STACK_BYTES);
+    opus_decoder_destroy(own);
+    free(l.pcm);
+    free(l.packet);
+}
+
+/* A packet that is not as long as its chunk says is refused by name, a longer and
+ * a shorter one, and so is one longer than a packet can be; the next one plays. */
+static void check_length_refusals(uint8_t sample_format)
+{
+    static uint8_t pcm[CHORUS_CODEC_OPUS_MAX_FRAMES * 2 * 3];
+    static const struct {
+        unsigned count; /* 20 ms frames in the packet */
+        uint32_t says;  /* the chunk's `frames` */
+        const char *why;
+    } table[] = {
+        {6, 960, "the chunk says it decodes to 960 frames and it decoded to 5760"},
+        {1, 5760, "the chunk says it decodes to 5760 frames and it decoded to 960"},
+        {6, 5761, "the chunk claims 5761 frames and this stream's most is 5760"},
+        {7, 5760, "libopus refused a packet of 282 bytes"},
+        {0, 960, "libopus refused a packet of 2 bytes"},
+    };
+    uint8_t head[19], packet[PACKET_BYTES];
+    char detail[256] = "";
+    chorus_codec_stream_t s = opus_stream(2, sample_format, head);
+    chorus_decoder_t *d = NULL;
+    if (chorus_codec_open(&d, &s, detail, sizeof(detail)) != CHORUS_CODEC_OK) {
+        chorus_check(0, "open for the length refusals: %s", detail);
+        return;
+    }
+    uint32_t seed = 7, got = 0;
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        size_t len = build_packet(31, 2, table[i].count, &seed, packet);
+        chorus_codec_status_t st = chorus_codec_decode(d, packet, len, table[i].says, pcm,
+                                                       sizeof(pcm), &got, detail, sizeof(detail));
+        chorus_check(st == CHORUS_CODEC_BAD_CHUNK && got == 0 &&
+                         strstr(detail, table[i].why) != NULL,
+                     "refused by name: %s", detail);
+    }
+    size_t len = build_packet(31, 2, 6, &seed, packet);
+    chorus_codec_status_t st = chorus_codec_decode(d, packet, len, 5760, pcm, sizeof(pcm), &got,
+                                                   detail, sizeof(detail));
+    chorus_check(st == CHORUS_CODEC_OK && got == 5760, "the packet after them decodes (%u frames)",
+                 (unsigned)got);
+    chorus_codec_close(d);
+}
+
 /* --- refusals and recovery --------------------------------------------------- */
 
 static void check_refusals(const fixture_t *flac, const fixture_t *opus)
@@ -579,6 +855,7 @@ int main(int argc, char **argv)
             opus_ok += check_opus(fx, argv[1], out_dir);
             an_opus = an_opus != NULL ? an_opus : fx;
         }
+        check_stack(fx);
     }
     if (bench_only) {
         return 0;
@@ -588,6 +865,13 @@ int main(int argc, char **argv)
     if (a_flac != NULL && an_opus != NULL) {
         check_refusals(a_flac, an_opus);
     }
+    chorus_section("every Opus packet length");
+    for (uint8_t channels = 1; channels <= 2; channels++) {
+        check_lengths(channels, CHORUS_CODEC_S16);
+        check_lengths(channels, CHORUS_CODEC_S24);
+    }
+    check_length_refusals(CHORUS_CODEC_S16);
+    check_length_refusals(CHORUS_CODEC_S24);
     printf("\ncodec fixtures: flac %d of %d bit-exact and MD5, opus %d of %d final-range, exact "
            "and opus_compare pass\n",
            flac_ok, flac_total, opus_ok, opus_total);
