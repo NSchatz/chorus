@@ -55,7 +55,9 @@ pub struct Resampler {
     table: Vec<f32>,
     /// Input frames not yet consumed. Frame `start` is input frame
     /// `position - half + 1`; before the first input that is silence.
-    buf: Vec<f32>,
+    buf: Vec<f64>,
+    /// The interpolated taps of the output in the making.
+    between: Vec<f64>,
     start: usize,
     /// The phase of the next output, in `1/l` of an input frame.
     frac: u64,
@@ -142,6 +144,7 @@ impl Resampler {
             rows,
             table,
             buf: Vec::new(),
+            between: Vec::with_capacity(taps),
             start: 0,
             frac: 0,
             position: 0,
@@ -175,7 +178,7 @@ impl Resampler {
             out.extend_from_slice(input);
             return;
         }
-        self.buf.extend_from_slice(input);
+        self.buf.extend(input.iter().map(|x| f64::from(*x)));
         self.taken += (whole / self.channels) as u64;
         self.run(out, u64::MAX);
     }
@@ -205,47 +208,143 @@ impl Resampler {
     /// Emits outputs while their whole window is buffered and they fall in an
     /// input frame before `end`.
     fn run(&mut self, out: &mut Vec<f32>, end: u64) {
+        match self.channels {
+            1 => self.run_of::<1>(out, end),
+            2 => self.run_of::<2>(out, end),
+            6 => self.run_of::<6>(out, end),
+            8 => self.run_of::<8>(out, end),
+            _ => self.run_any(out, end),
+        }
+        // Forget the input no output needs any more.
+        let consumed = self.start.min(self.buf.len() / self.channels);
+        self.buf.drain(..consumed * self.channels);
+        self.start -= consumed;
+    }
+
+    /// The next output's window (its first frame) and phase, and the step past
+    /// it; `None` when its whole window is not buffered yet or it falls in an
+    /// input frame at or after `end`.
+    fn next(&mut self, end: u64) -> Option<(usize, u64)> {
+        if self.position >= end || self.buf.len() / self.channels - self.start < 2 * self.half {
+            return None;
+        }
+        let at = (self.start, self.frac);
+        self.frac += self.m;
+        let advance = self.frac / self.l;
+        self.frac %= self.l;
+        self.position += advance;
+        self.start += advance as usize;
+        Some(at)
+    }
+
+    /// Between two stored phases: the taps interpolated linearly.
+    fn between(&self, frac: u64) -> impl Iterator<Item = f64> + '_ {
+        let taps = 2 * self.half;
+        let scaled = frac * self.rows as u64;
+        let index = (scaled / self.l) as usize;
+        let weight = (scaled % self.l) as f64 / self.l as f64;
+        let lower = &self.table[index * taps..][..taps];
+        let upper = &self.table[(index + 1) * taps..][..taps];
+        lower
+            .iter()
+            .zip(upper)
+            .map(move |(a, b)| f64::from(*a) + weight * (f64::from(*b) - f64::from(*a)))
+    }
+
+    /// [`Resampler::run`] for the channel counts a house plays. A sum of
+    /// floats cannot be reordered without changing its last bits, so each
+    /// stays in tap order; what goes side by side is whole sums, a frame's
+    /// channels and, at an exact ratio, four outputs.
+    fn run_of<const C: usize>(&mut self, out: &mut Vec<f32>, end: u64) {
+        let taps = 2 * self.half;
+        let exact = self.rows as u64 == self.l;
+        let mut between = std::mem::take(&mut self.between);
+        while let Some(first) = self.next(end) {
+            let mut at = [first; 4];
+            let mut n = 1;
+            while exact && n < at.len() {
+                match self.next(end) {
+                    Some(next) => at[n] = next,
+                    None => break,
+                }
+                n += 1;
+            }
+            let window = |start: usize| self.buf[start * C..(start + taps) * C].as_chunks().0;
+            let row = |frac: u64| &self.table[frac as usize * taps..][..taps];
+            if n == at.len() {
+                let sums = four::<C>(at.map(|(s, _)| window(s)), at.map(|(_, f)| row(f)));
+                out.extend(sums.as_flattened().iter().map(|x| *x as f32));
+            } else if exact {
+                for (start, frac) in &at[..n] {
+                    out.extend(one::<C, _>(window(*start), row(*frac)).map(|x| x as f32));
+                }
+            } else {
+                between.clear();
+                between.extend(self.between(first.1));
+                out.extend(one::<C, _>(window(first.0), &between).map(|x| x as f32));
+            }
+        }
+        self.between = between;
+    }
+
+    /// [`Resampler::run`] for any other channel count.
+    fn run_any(&mut self, out: &mut Vec<f32>, end: u64) {
         let ch = self.channels;
         let taps = 2 * self.half;
         let exact = self.rows as u64 == self.l;
-        while self.position < end && self.buf.len() / ch - self.start >= taps {
-            let window = &self.buf[self.start * ch..(self.start + taps) * ch];
+        let mut row = std::mem::take(&mut self.between);
+        while let Some((start, frac)) = self.next(end) {
+            row.clear();
             if exact {
-                let row = &self.table[self.frac as usize * taps..][..taps];
-                for c in 0..ch {
-                    let mut acc = 0.0f64;
-                    for (frame, h) in window.chunks_exact(ch).zip(row) {
-                        acc += f64::from(frame[c]) * f64::from(*h);
-                    }
-                    out.push(acc as f32);
-                }
+                let stored = &self.table[frac as usize * taps..][..taps];
+                row.extend(stored.iter().map(|h| f64::from(*h)));
             } else {
-                // Between two stored phases: interpolate the taps linearly.
-                let scaled = self.frac * self.rows as u64;
-                let index = (scaled / self.l) as usize;
-                let weight = (scaled % self.l) as f64 / self.l as f64;
-                let lower = &self.table[index * taps..][..taps];
-                let upper = &self.table[(index + 1) * taps..][..taps];
-                for c in 0..ch {
-                    let mut acc = 0.0f64;
-                    for ((frame, a), b) in window.chunks_exact(ch).zip(lower).zip(upper) {
-                        let h = f64::from(*a) + weight * (f64::from(*b) - f64::from(*a));
-                        acc += f64::from(frame[c]) * h;
-                    }
-                    out.push(acc as f32);
-                }
+                row.extend(self.between(frac));
             }
-            self.frac += self.m;
-            let advance = self.frac / self.l;
-            self.frac %= self.l;
-            self.position += advance;
-            self.start += advance as usize;
+            let window = &self.buf[start * ch..(start + taps) * ch];
+            for c in 0..ch {
+                let mut acc = 0.0f64;
+                for (frame, h) in window.chunks_exact(ch).zip(&row) {
+                    acc += frame[c] * h;
+                }
+                out.push(acc as f32);
+            }
         }
-        // Forget the input no output needs any more.
-        let consumed = self.start.min(self.buf.len() / ch);
-        self.buf.drain(..consumed * ch);
-        self.start -= consumed;
+        self.between = row;
     }
+}
+
+/// One tap added to a frame's sums.
+#[inline(always)]
+fn add<const C: usize>(mut acc: [f64; C], frame: &[f64; C], h: f64) -> [f64; C] {
+    for (acc, x) in acc.iter_mut().zip(frame) {
+        *acc += x * h;
+    }
+    acc
+}
+
+/// The windowed sums of one output frame.
+fn one<const C: usize, H: Copy + Into<f64>>(window: &[[f64; C]], row: &[H]) -> [f64; C] {
+    window
+        .iter()
+        .zip(row)
+        .fold([0.0; C], |acc, (frame, h)| add(acc, frame, (*h).into()))
+}
+
+/// The windowed sums of four output frames, each over its own window and row,
+/// all of one length.
+fn four<const C: usize>(window: [&[[f64; C]]; 4], row: [&[f32]; 4]) -> [[f64; C]; 4] {
+    let taps = row[0].len();
+    let [w0, w1, w2, w3] = window.map(|w| &w[..taps]);
+    let [r0, r1, r2, r3] = row.map(|r| &r[..taps]);
+    let [mut a, mut b, mut c, mut d] = [[0.0; C]; 4];
+    for t in 0..taps {
+        a = add(a, &w0[t], f64::from(r0[t]));
+        b = add(b, &w1[t], f64::from(r1[t]));
+        c = add(c, &w2[t], f64::from(r2[t]));
+        d = add(d, &w3[t], f64::from(r3[t]));
+    }
+    [a, b, c, d]
 }
 
 fn gcd(mut a: u64, mut b: u64) -> u64 {
@@ -328,6 +427,71 @@ mod tests {
                 }
                 r.flush(&mut chunked);
                 assert_eq!(chunked, whole, "{from} to {to}, {frames} frames, chunked");
+            }
+        }
+    }
+
+    /// Several outputs and all of a frame's channels are summed side by side.
+    /// Each stays the sum of its own window in tap order: here it is worked
+    /// out that way, one output and one channel at a time, and the bits are
+    /// the same, for the channel counts with a loop of their own and others.
+    #[test]
+    fn every_output_is_its_own_window_summed_in_order() {
+        for (from, to) in [
+            (44_100, 48_000),
+            (96_000, 48_000),
+            (48_000, 44_100),
+            (44_100, 47_999),
+        ] {
+            for channels in [1usize, 2, 3, 6, 8] {
+                let frames = 700;
+                let mut seed = 1u32;
+                let input: Vec<f32> = (0..frames * channels)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        seed as i32 as f32 / 2_147_483_648.0
+                    })
+                    .collect();
+                let mut r = Resampler::new(from, to, channels as u16);
+                let mut got = Vec::new();
+                for chunk in input.chunks(97 * channels) {
+                    r.process(chunk, &mut got);
+                }
+                r.flush(&mut got);
+
+                let taps = 2 * r.half;
+                let mut want = Vec::new();
+                for k in 0.. {
+                    let (position, phase) = (k * r.m / r.l, k * r.m % r.l);
+                    if position >= frames as u64 {
+                        break;
+                    }
+                    let scaled = phase * r.rows as u64;
+                    let row = (scaled / r.l) as usize * taps;
+                    let weight = (scaled % r.l) as f64 / r.l as f64;
+                    for c in 0..channels {
+                        let mut acc = 0.0f64;
+                        for j in 0..taps {
+                            // Outside the input there is silence.
+                            let x = (position as usize + j + 1)
+                                .checked_sub(r.half)
+                                .and_then(|frame| input.get(frame * channels + c))
+                                .map_or(0.0, |x| f64::from(*x));
+                            let lower = f64::from(r.table[row + j]);
+                            let upper = f64::from(r.table[row + taps + j]);
+                            acc += x * (lower + weight * (upper - lower));
+                        }
+                        want.push(acc as f32);
+                    }
+                }
+                assert_eq!(got.len(), want.len(), "{from} to {to}, {channels} channels");
+                for (i, (got, want)) in got.iter().zip(&want).enumerate() {
+                    assert_eq!(
+                        got.to_bits(),
+                        want.to_bits(),
+                        "{from} to {to}, {channels} channels, sample {i}"
+                    );
+                }
             }
         }
     }

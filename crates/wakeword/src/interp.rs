@@ -178,6 +178,9 @@ enum Step {
 }
 
 struct Graph {
+    /// A convolution's sums in the making, one per output channel; as long as
+    /// the widest one needs.
+    acc: Vec<i32>,
     tensors: Vec<Tensor>,
     steps: Vec<Step>,
     inputs: Vec<usize>,
@@ -442,6 +445,7 @@ impl<'a> Loader<'a> {
             outputs: ids(sub.i32s(2)?, n)?,
             tensors,
             steps: Vec::new(),
+            acc: Vec::new(),
         };
         for op in sub.tables(3)? {
             let code = *self
@@ -772,6 +776,9 @@ impl<'a> Loader<'a> {
                     }
                     check_bias(&g.tensors, bias, oc)?;
                     let act = activation_range(o.i8(3 + k, 0)?, to)?;
+                    if g.acc.len() < oc {
+                        g.acc.resize(oc, 0);
+                    }
                     g.steps.push(Step::Conv(Conv {
                         input: i,
                         filter: f,
@@ -916,9 +923,50 @@ fn check_bias(tensors: &[Tensor], bias: Option<usize>, channels: usize) -> Resul
     }
 }
 
+/// `offset` as an i16, when it and every 8-bit value added to it is one: then
+/// a product below is of two 16-bit numbers, which a processor multiplies
+/// many at a time.
+fn small(offset: i32) -> Option<i16> {
+    i16::try_from(offset)
+        .ok()
+        .filter(|o| (-32_000..=32_000).contains(o))
+}
+
+/// The sum of `(x + offset) * w`, wrapping.
+fn dot(x: &[i8], w: &[i8], offset: i32) -> i32 {
+    let pairs = x.iter().zip(w);
+    match small(offset) {
+        Some(offset) => pairs.fold(0i32, |acc, (x, w)| {
+            acc.wrapping_add(i32::from(i16::from(*x) + offset) * i32::from(*w))
+        }),
+        None => pairs.fold(0i32, |acc, (x, w)| {
+            acc.wrapping_add((i32::from(*x).wrapping_add(offset)).wrapping_mul(i32::from(*w)))
+        }),
+    }
+}
+
+/// `acc += (x + offset) * w`, element by element, wrapping.
+fn add_products(acc: &mut [i32], x: &[i8], w: &[i8], offset: i32) {
+    let all = acc.iter_mut().zip(x).zip(w);
+    match small(offset) {
+        Some(offset) => all.for_each(|((acc, x), w)| {
+            *acc = acc.wrapping_add(i32::from(i16::from(*x) + offset) * i32::from(*w));
+        }),
+        None => all.for_each(|((acc, x), w)| {
+            *acc =
+                acc.wrapping_add((i32::from(*x).wrapping_add(offset)).wrapping_mul(i32::from(*w)));
+        }),
+    }
+}
+
 impl Graph {
     fn run(&mut self, vars: &mut [Vec<i8>]) {
-        let Graph { tensors, steps, .. } = self;
+        let Graph {
+            tensors,
+            steps,
+            acc,
+            ..
+        } = self;
         for step in steps.iter() {
             match step {
                 Step::Read { var, output } => tensors[*output].data.copy_from_slice(&vars[*var]),
@@ -1037,11 +1085,15 @@ impl Graph {
                     let width = input.len();
                     for (unit, o) in out.iter_mut().enumerate() {
                         let mut acc = fc.bias.map_or(0, |b| tensors[b].ints[unit]);
-                        for (x, w) in input.iter().zip(&filter[unit * width..(unit + 1) * width]) {
-                            acc = acc.wrapping_add(
-                                (i32::from(*x) + fc.input_offset)
-                                    * (i32::from(*w) + fc.filter_offset),
-                            );
+                        let w = &filter[unit * width..(unit + 1) * width];
+                        acc = acc.wrapping_add(dot(input, w, fc.input_offset));
+                        if fc.filter_offset != 0 {
+                            for x in input {
+                                acc = acc.wrapping_add(
+                                    (i32::from(*x) + fc.input_offset)
+                                        .wrapping_mul(fc.filter_offset),
+                                );
+                            }
                         }
                         let v = multiply_by_quantized_multiplier(acc, fc.multiplier, fc.shift)
                             .saturating_add(fc.output_offset);
@@ -1055,56 +1107,59 @@ impl Graph {
                     let (ih, iw, ic) = (ti.shape[1], ti.shape[2], ti.shape[3]);
                     let (kh, kw, fc) = (tf.shape[1], tf.shape[2], tf.shape[3]);
                     let (oh, ow, oc) = (to.shape[1], to.shape[2], to.shape[3]);
+                    let bias = c.bias.map(|b| tensors[b].ints.as_slice());
                     for oy in 0..oh {
                         for ox in 0..ow {
-                            for ch in 0..oc {
-                                let mut acc = c.bias.map_or(0, |b| tensors[b].ints[ch]);
-                                for ky in 0..kh {
-                                    // A tap in the padding contributes nothing: there the input is its zero point.
-                                    let Some(iy) = (oy * c.stride.0 + ky * c.dilation.0)
+                            // The taps inside the input, as (its place in the input, its place in
+                            // the kernel). One in the padding contributes nothing: there the input
+                            // is its zero point.
+                            let taps = (0..kh).flat_map(|ky| {
+                                (0..kw).filter_map(move |kx| {
+                                    let iy = (oy * c.stride.0 + ky * c.dilation.0)
                                         .checked_sub(c.pad.0)
-                                        .filter(|y| *y < ih)
-                                    else {
-                                        continue;
-                                    };
-                                    for kx in 0..kw {
-                                        let Some(ix) = (ox * c.stride.1 + kx * c.dilation.1)
-                                            .checked_sub(c.pad.1)
-                                            .filter(|x| *x < iw)
-                                        else {
-                                            continue;
-                                        };
-                                        let at = (iy * iw + ix) * ic;
-                                        match c.depthwise {
-                                            Some(m) => {
-                                                let x = i32::from(ti.data[at + ch / m])
-                                                    + c.input_offset;
-                                                acc = acc.wrapping_add(
-                                                    x * i32::from(
-                                                        tf.data[(ky * kw + kx) * fc + ch],
-                                                    ),
-                                                );
-                                            }
-                                            None => {
-                                                let w = &tf.data[((ch * kh + ky) * kw + kx) * fc..]
-                                                    [..ic];
-                                                for (x, w) in ti.data[at..at + ic].iter().zip(w) {
-                                                    acc = acc.wrapping_add(
-                                                        (i32::from(*x) + c.input_offset)
-                                                            * i32::from(*w),
-                                                    );
-                                                }
-                                            }
+                                        .filter(|y| *y < ih)?;
+                                    let ix = (ox * c.stride.1 + kx * c.dilation.1)
+                                        .checked_sub(c.pad.1)
+                                        .filter(|x| *x < iw)?;
+                                    Some(((iy * iw + ix) * ic, ky * kw + kx))
+                                })
+                            });
+                            match bias {
+                                Some(bias) => acc[..oc].copy_from_slice(bias),
+                                None => acc[..oc].fill(0),
+                            }
+                            // Every sum wraps, so the order it is taken in does not change it.
+                            for (at, tap) in taps {
+                                let x = &ti.data[at..at + ic];
+                                match c.depthwise {
+                                    Some(1) => {
+                                        let w = &tf.data[tap * fc..][..oc];
+                                        add_products(&mut acc[..oc], x, w, c.input_offset);
+                                    }
+                                    Some(m) => {
+                                        let w = &tf.data[tap * fc..][..oc];
+                                        for (ch, (acc, w)) in acc.iter_mut().zip(w).enumerate() {
+                                            let x = i32::from(x[ch / m]) + c.input_offset;
+                                            *acc = acc.wrapping_add(x.wrapping_mul(i32::from(*w)));
+                                        }
+                                    }
+                                    None => {
+                                        for (ch, acc) in acc[..oc].iter_mut().enumerate() {
+                                            let w = &tf.data[(ch * kh * kw + tap) * fc..][..ic];
+                                            *acc = acc.wrapping_add(dot(x, w, c.input_offset));
                                         }
                                     }
                                 }
+                            }
+                            let row = &mut out[(oy * ow + ox) * oc..][..oc];
+                            for (ch, (o, acc)) in row.iter_mut().zip(acc.iter()).enumerate() {
                                 let v = multiply_by_quantized_multiplier(
-                                    acc,
+                                    *acc,
                                     c.multiplier[ch],
                                     c.shift[ch],
                                 )
                                 .saturating_add(c.output_offset);
-                                out[(oy * ow + ox) * oc + ch] = v.clamp(c.act.0, c.act.1) as i8;
+                                *o = v.clamp(c.act.0, c.act.1) as i8;
                             }
                         }
                     }
@@ -1158,6 +1213,7 @@ impl Model {
             .into_iter()
             .map(|g| {
                 g.unwrap_or(Graph {
+                    acc: Vec::new(),
                     tensors: Vec::new(),
                     steps: Vec::new(),
                     inputs: Vec::new(),
@@ -1253,6 +1309,43 @@ mod tests {
             assert!((0.5..1.0).contains(&f), "{x}: {f}");
             // In two steps, so a subnormal's exponent does not underflow on the way.
             assert_eq!(f * 2f64.powi(e / 2) * 2f64.powi(e - e / 2), x);
+        }
+    }
+
+    /// The 16-bit way and the 32-bit way are one sum: either side of the limit
+    /// between them, at every extreme and at every length a vector is cut to.
+    #[test]
+    fn the_sums_are_the_products_whatever_the_offset() {
+        let mut seed = 1u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            match seed >> 29 {
+                0 => i8::MIN,
+                1 => i8::MAX,
+                _ => (seed >> 16) as i8,
+            }
+        };
+        for offset in [0, 128, -127, 32_000, 32_001, -32_000, -32_001, i32::MAX] {
+            for len in 0..70 {
+                let x: Vec<i8> = (0..len).map(|_| next()).collect();
+                let w: Vec<i8> = (0..len).map(|_| next()).collect();
+                let products: Vec<i32> = x
+                    .iter()
+                    .zip(&w)
+                    .map(|(x, w)| ((i64::from(*x) + i64::from(offset)) * i64::from(*w)) as i32)
+                    .collect();
+                let sum = products.iter().fold(0i32, |a, p| a.wrapping_add(*p));
+                assert_eq!(dot(&x, &w, offset), sum, "{len} at {offset}");
+                let start: Vec<i32> = (0..len).map(|i| i32::MAX - i).collect();
+                let mut acc = start.clone();
+                add_products(&mut acc, &x, &w, offset);
+                let want: Vec<i32> = start
+                    .iter()
+                    .zip(&products)
+                    .map(|(a, p)| a.wrapping_add(*p))
+                    .collect();
+                assert_eq!(acc, want, "{len} at {offset}");
+            }
         }
     }
 
