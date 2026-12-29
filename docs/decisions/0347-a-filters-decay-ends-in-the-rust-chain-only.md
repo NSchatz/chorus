@@ -1,4 +1,4 @@
-# 0000: the Rust sound chain ends a filter's decay at 1e-20, and the C chain does not; the shared fixtures hold the two to each other down to 1e-12
+# 0347: the Rust sound chain ends a filter's decay at 1e-20, and the C chain does not; the shared fixtures hold the two to each other down to 1e-12
 
 - Status: proposed (2026-12-29). It asks for an exception to conventions rule 9, so it waits for the
   owner

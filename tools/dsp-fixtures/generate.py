@@ -510,7 +510,7 @@ Half a second of music and half a second of silence through every filter of
 the chain. What it plays at the end is silence: at most 1e-12, 120 dB below the
 last bit of a 24-bit slot. Below that the two cores are not held to each other:
 crates/dsp ends a filter's decay at 1e-20, and firmware/src/dsp.c lets it run on
-(docs/decisions/0000-a-filters-decay-ends-in-the-rust-chain-only.md).
+(docs/decisions/0347-a-filters-decay-ends-in-the-rust-chain-only.md).
 """, [("kind", "chain"), ("source", "docs/dsp.md"), ("read", "2026-12-29"), ("rate_hz", 48000),
           ("channel_map", "1 2"), ("frames", 48000), ("room_gain", 0.3), ("limit_gain", 1),
           ("bass_db", 4), ("treble_db", -3), ("loudness", 1), ("night", 1), ("speech", 1),
