@@ -47,7 +47,9 @@ pinned Espressif emulator, counted over 960 frames from its instruction trace.
 | tone at +10 dB, loud: the limiter reduces all the time | 2,227.5 | 1,783.2 |
 
 A count of instructions is a lower bound on cycles: it holds no cache miss, no flash wait and no
-stall. The busy limiter is the worst case, so a budget for the chip is made on the second row.
+stall. The limiter's own worst case is the second row, a loud room that is always searched. It is
+not the dearest path: with every sound setting on, noise took 3,451.6 instructions before this
+change, and what it takes after it was not counted alone.
 
 ## Same samples
 

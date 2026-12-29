@@ -33,8 +33,9 @@
 //! falls below [`RELEASE_SNAP`] (so a chain that once limited is bit-exact
 //! again once it has released).
 //!
-//! The cost is `L + 1` multiply-adds per frame; at the ASSUMED 2 ms look-ahead
-//! that is 97 at 48 kHz.
+//! The cost is at most `L + 1` multiply-adds per frame (at the ASSUMED 2 ms
+//! look-ahead 97 at 48 kHz), and none of them while no kept frame needs less
+//! than unity.
 
 use crate::delay::Delay;
 use crate::DspError;
