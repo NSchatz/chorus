@@ -358,11 +358,12 @@ firmware_ota_qemu() {
 }
 
 # What an image is, from its own build log, into the summary: the target, the board and its ASSUMED
-# status with the Needs item, the link, and the safety scan's verdict for that target.
+# status with the Needs item, the link, the safety scan's verdict for that target and what the
+# image leaves a running speaker of its internal RAM.
 image_summary() {
     sed -n -e 's/^  board: *\(.*\)/  board \1/p' -e 's/^  needs item: *\(.*\)/  needs item \1/p' \
         -e 's/^chorus: image built: \(.*\)/  built: \1/p' \
-        -e 's/^\(safety scan: .*\)/  \1/p' "$LOG/$1.log" |
+        -e 's/^\(safety scan: .*\)/  \1/p' -e 's/^\(internal RAM: .*\)/  \1/p' "$LOG/$1.log" |
         sed "s/^/gate: $1 /" | tee -a "$LOG/summary.txt"
 }
 
