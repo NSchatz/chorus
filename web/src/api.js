@@ -530,11 +530,18 @@ export function createClient({ fetch = globalThis.fetch.bind(globalThis), base =
         abort.signal.addEventListener("abort", () => reader.cancel().catch(() => {}));
         const decoder = new TextDecoder();
         let pending = "";
+        // Whether the text so far ends in a CR, which has ended its line: an
+        // LF that opens the next chunk is the rest of that same line end.
+        let afterCr = false;
         for (;;) {
           const { done, value } = await reader.read();
           if (done || closed || abort.signal.aborted) break;
           heard();
-          pending += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
+          let text = decoder.decode(value, { stream: true });
+          if (text === "") continue;
+          if (afterCr && text.startsWith("\n")) text = text.slice(1);
+          afterCr = text.endsWith("\r");
+          pending += text.replace(/\r\n?/g, "\n");
           let end;
           while ((end = pending.indexOf("\n\n")) !== -1) {
             deliver(pending.slice(0, end));

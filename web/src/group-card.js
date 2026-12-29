@@ -206,6 +206,8 @@ export class ChorusGroupCard extends LitElement {
   _onSliderChange(event) {
     this._dragged = null;
     this._ask(groupVolumeCommand(this.group.id, Number(event.target.value)));
+    // Back to the server's volume: a state that says the same paints nothing.
+    this.requestUpdate();
   }
 
   // Form a saved group: `take` on it moves every one of its rooms into it.

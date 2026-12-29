@@ -12,6 +12,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 
 import { placeOf, placesFor } from "./grouping.js";
+import { keep } from "./keep.js";
 import { roomNameSubject } from "./room-card.js";
 
 export class ChorusRooms extends LitElement {
@@ -78,6 +79,8 @@ export class ChorusRooms extends LitElement {
     this.groups = [];
     this.moving = null;
     this.over = null;
+    // Each room's places, kept while they say the same (keep.js).
+    this._places = new Map();
   }
 
   // What the connection line says. Live says nothing: the rooms are the
@@ -97,6 +100,7 @@ export class ChorusRooms extends LitElement {
   render() {
     const rooms = this.rooms;
     const groups = this.groups ?? [];
+    this._places = keep(this._places, new Map((rooms ?? []).map((room) => [room.id, placesFor(room, rooms, groups)])));
     const over = this.over;
     return html`
       <p role="status" data-status=${this.status}>${this._statusText()}</p>
@@ -122,7 +126,7 @@ export class ChorusRooms extends LitElement {
                 .inputs=${this.inputs}
                 .refusal=${this.refusals[room.id] ?? ""}
                 .nameRefusal=${this.refusals[roomNameSubject(room.id)] ?? ""}
-                .places=${placesFor(room, rooms, groups)}
+                .places=${this._places.get(room.id)}
                 .place=${placeOf(room, groups)}
               ></chorus-room-card>
             </li>`,

@@ -141,6 +141,27 @@ test("the event stream delivers each state message, however its bytes are cut", 
   close();
 });
 
+test("a line end cut in two between chunks is one line end, whichever kind it is", async () => {
+  // One state over several data lines, so a line end taken twice is a blank
+  // line in the middle of the event and ends it early.
+  const lines = JSON.stringify(stateOf(1, [zone("kitchen")]), null, 1).split("\n");
+  for (const end of ["\r\n", "\n", "\r"]) {
+    const event = `${lines.map((line) => `data: ${line}`).join(end)}${end}${end}`;
+    for (let cut = 1; cut < event.length; cut += 1) {
+      const server = fakeServer();
+      const seen = [];
+      const close = clientOf(server).events({ onState: (state) => seen.push(state.serial) });
+      await settle();
+      server.write(event.slice(0, cut));
+      await settle();
+      server.write(event.slice(cut));
+      await settle();
+      close();
+      assert.deepEqual(seen, [1], `${JSON.stringify(end)} cut at ${cut}: ${JSON.stringify(event.slice(cut - 4, cut + 4))}`);
+    }
+  }
+});
+
 test("a stream the server closes is reported lost and opened again", async () => {
   const server = fakeServer();
   const timers = fakeTimers();

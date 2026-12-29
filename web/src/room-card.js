@@ -271,6 +271,8 @@ export class ChorusRoomCard extends LitElement {
   _onSliderChange(event) {
     this._dragged = null;
     this._ask(volumeCommand(this.room.id, Number(event.target.value)));
+    // Back to the server's volume: a state that says the same paints nothing.
+    this.requestUpdate();
   }
 
   get _list() {
