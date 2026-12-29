@@ -194,6 +194,7 @@ typedef struct {
     uint32_t channels;
     uint32_t len; /* lookahead + 1 */
     uint32_t newest;
+    uint32_t unity_frames; /* the newest frames in a row at unity, at most len */
     float gain;
     float gap;
     float release;
