@@ -66,6 +66,9 @@ pub fn release_coefficient(release_ms: f64, rate_hz: f64) -> Result<f32, DspErro
 pub struct Limiter {
     lines: Vec<Delay>,
     required: Vec<f32>,
+    /// How many of `required` are below 1: none while nothing nears the
+    /// ceiling, and then no kept frame can pull the gain down.
+    pulling: usize,
     reciprocal: Vec<f32>,
     newest: usize,
     gain: f32,
@@ -94,6 +97,7 @@ impl Limiter {
         Ok(Limiter {
             lines,
             required: vec![1.0; lookahead_frames + 1],
+            pulling: 0,
             reciprocal: (0..=lookahead_frames)
                 .map(|d| 1.0f32 / (d as f32 + 1.0))
                 .collect(),
@@ -130,6 +134,7 @@ impl Limiter {
     pub fn reset(&mut self) {
         self.lines.iter_mut().for_each(Delay::reset);
         self.required.iter_mut().for_each(|r| *r = 1.0);
+        self.pulling = 0;
         self.newest = 0;
         self.gain = 1.0;
         self.gap = 0.0;
@@ -152,7 +157,9 @@ impl Limiter {
         if self.newest == len {
             self.newest = 0;
         }
-        self.required[self.newest] = r;
+        let forgotten = std::mem::replace(&mut self.required[self.newest], r);
+        self.pulling += usize::from(r < 1.0);
+        self.pulling -= usize::from(forgotten < 1.0);
 
         let previous = self.gain;
         // The release moves the distance below unity, kept as its own state:
@@ -174,18 +181,18 @@ impl Limiter {
         if self.required[idx] < g {
             g = self.required[idx];
         }
-        for d in 1..len {
-            idx += 1;
-            if idx == len {
-                idx = 0;
-            }
-            let r = self.required[idx];
-            if r < previous {
-                let term = previous + (r - previous) * self.reciprocal[d];
-                if term < g {
-                    g = term;
-                }
-            }
+        if self.pulling > 0 {
+            // d = 1.. runs to the end of the ring, then from its start to the
+            // newest frame.
+            let (wrapped, ahead) = if idx == 0 {
+                (&self.required[1..], &[][..])
+            } else {
+                (&self.required[idx + 1..], &self.required[..idx])
+            };
+            let (near, far) = self.reciprocal[1..].split_at(wrapped.len());
+            g = g
+                .min(pull(previous, wrapped, near))
+                .min(pull(previous, ahead, far));
         }
         self.gain = g;
         self.gap = if g < release { 1.0 - g } else { gap };
@@ -204,9 +211,128 @@ impl Limiter {
     }
 }
 
+/// The lowest gain any of the kept frames asks for now: `previous` moved
+/// towards each required gain below it by its ramp. Infinity when none is
+/// below it. Taken a few frames side by side; a minimum does not depend on
+/// the order, so the result is the one a frame at a time gives.
+fn pull(previous: f32, required: &[f32], reciprocal: &[f32]) -> f32 {
+    const SIDE_BY_SIDE: usize = 8;
+    let term = |r: f32, k: f32| {
+        if r < previous {
+            previous + (r - previous) * k
+        } else {
+            f32::INFINITY
+        }
+    };
+    let lower = |a: f32, b: f32| if a < b { a } else { b };
+    let (r8, r_rest) = required.as_chunks::<SIDE_BY_SIDE>();
+    let (k8, k_rest) = reciprocal.as_chunks::<SIDE_BY_SIDE>();
+    let mut low = [f32::INFINITY; SIDE_BY_SIDE];
+    for (r, k) in r8.iter().zip(k8) {
+        for i in 0..SIDE_BY_SIDE {
+            low[i] = lower(term(r[i], k[i]), low[i]);
+        }
+    }
+    let mut lowest = f32::INFINITY;
+    for x in low {
+        lowest = lower(x, lowest);
+    }
+    for (r, k) in r_rest.iter().zip(k_rest) {
+        lowest = lower(term(*r, *k), lowest);
+    }
+    lowest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The gain's rule with nothing skipped: every kept frame looked at on
+    /// every frame, one after another.
+    struct Searched {
+        required: std::collections::VecDeque<f32>,
+        release: f32,
+        gain: f32,
+        gap: f32,
+    }
+
+    impl Searched {
+        fn new(lookahead: usize, release: f32) -> Searched {
+            Searched {
+                required: vec![1.0; lookahead + 1].into(),
+                release,
+                gain: 1.0,
+                gap: 0.0,
+            }
+        }
+
+        fn gain(&mut self, frame: &[f32], ceiling: f32) -> f32 {
+            let peak = frame.iter().fold(0.0f32, |p, x| p.max(x.abs()));
+            self.required.pop_front();
+            self.required
+                .push_back(if peak > ceiling { ceiling / peak } else { 1.0 });
+            let mut gap = self.gap * self.release;
+            if gap < RELEASE_SNAP {
+                gap = 0.0;
+            }
+            let previous = self.gain;
+            let mut g = (1.0 - gap).min(self.required[0]);
+            for (d, r) in self.required.iter().enumerate().skip(1) {
+                if *r < previous {
+                    g = g.min(previous + (r - previous) * (1.0f32 / (d as f32 + 1.0)));
+                }
+            }
+            self.gap = if g < 1.0 - gap { 1.0 - g } else { gap };
+            self.gain = g;
+            g
+        }
+    }
+
+    /// The window is searched only while a kept frame is over the ceiling: the
+    /// gain is the bits of a search on every frame, through quiet, single
+    /// peaks a window or less apart, a loud stretch, a changed ceiling, a
+    /// reset and samples that are no number. The same signal as
+    /// `test_limiter_skips_only_idle_windows` in firmware/tests/test_dsp.c.
+    #[test]
+    fn skipping_an_idle_window_changes_no_bit_of_the_gain() {
+        for lookahead in [0usize, 1, 2, 7, 8, 9, 96, 97] {
+            let mut l = Limiter::new(2, lookahead, 5.0, 48000.0).unwrap();
+            let mut all = Searched::new(lookahead, l.release);
+            let mut seed = 1u32;
+            let (mut reduced, mut idle) = (0u32, 0u32);
+            for n in 0..20_000usize {
+                if n == 15_000 {
+                    l.reset();
+                    all = Searched::new(lookahead, l.release);
+                }
+                let ceiling = if n < 12_000 { 0.5 } else { 0.25 };
+                l.set_ceiling(ceiling);
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (seed >> 16) as f32 / 65_536.0;
+                let mut frame = [noise * 0.2, -noise * 0.25];
+                match n {
+                    5_000..=5_999 => frame[1] *= 12.0,
+                    9_000 => frame[0] = f32::INFINITY,
+                    9_500 => frame[0] = f32::NAN,
+                    _ if n % 997 == 0 || n % 1_091 == 0 => frame[0] = 0.5 + noise,
+                    _ => {}
+                }
+                let want = all.gain(&frame, ceiling);
+                l.process_frame(&mut frame);
+                assert_eq!(
+                    l.gain().to_bits(),
+                    want.to_bits(),
+                    "look-ahead {lookahead}, frame {n}: {} for {want}",
+                    l.gain()
+                );
+                let pulling = l.required.iter().filter(|r| **r < 1.0).count();
+                assert_eq!(l.pulling, pulling, "look-ahead {lookahead}, frame {n}");
+                reduced += u32::from(want < 1.0);
+                idle += u32::from(pulling == 0);
+            }
+            assert!(reduced > 1_000 && idle > 1_000, "{reduced} {idle}");
+        }
+    }
 
     #[test]
     fn quiet_input_is_the_input_delayed_bit_for_bit() {
