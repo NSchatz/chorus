@@ -200,6 +200,23 @@ float chorus_dsp_biquad_process(chorus_dsp_biquad_t *q, float x)
     return y;
 }
 
+/* `frames` samples in place, `stride` floats apart: the same operations in the
+ * same order as a call per sample, with the filter held in locals. */
+static void biquad_run(chorus_dsp_biquad_t *q, float *x, uint32_t frames, uint32_t stride)
+{
+    const float b0 = q->b0, b1 = q->b1, b2 = q->b2, a1 = q->a1, a2 = q->a2;
+    float z1 = q->z1, z2 = q->z2;
+    for (; frames > 0; frames--, x += stride) {
+        float v = *x;
+        float y = b0 * v + z1;
+        z1 = b1 * v - a1 * y + z2;
+        z2 = b2 * v - a2 * y;
+        *x = y;
+    }
+    q->z1 = z1;
+    q->z2 = z2;
+}
+
 /* --- 2. LR4 -------------------------------------------------------------- */
 
 #define BUTTERWORTH_Q 0.70710678118654752440
@@ -1028,6 +1045,9 @@ static chorus_dsp_err_t apply(chorus_dsp_chain_t *c, const chorus_dsp_sound_t *s
     uint32_t outputs = c->endpoint.two_way ? 2u : base;
 
     /* 8. Delays: refused before anything changes. */
+    if (outputs > CHORUS_DSP_MAX_OUTPUTS) {
+        return CHORUS_DSP_ERR_BUFFER;
+    }
     uint32_t frames[CHORUS_DSP_MAX_OUTPUTS] = {0};
     uint64_t pool = 0;
     for (uint32_t o = 0; o < outputs; o++) {
@@ -1286,41 +1306,36 @@ static chorus_dsp_err_t update_loudness(chorus_dsp_chain_t *c, float room_gain)
     return CHORUS_DSP_OK;
 }
 
-chorus_dsp_err_t chorus_dsp_chain_process(chorus_dsp_chain_t *c, const float *in, float *out,
-                                          uint32_t frames, float room_gain, float limit_gain)
+/* One run of at most CHORUS_DSP_CHAIN_RUN_FRAMES frames. */
+static void process_run(chorus_dsp_chain_t *c, const float *in, float *out, uint32_t frames,
+                        float room_gain)
 {
     uint32_t n = c->channels;
     uint32_t outs = c->outputs;
-    chorus_dsp_err_t rc = update_loudness(c, room_gain);
-    if (rc != CHORUS_DSP_OK) {
-        return rc;
-    }
-    chorus_dsp_limiter_set_ceiling(&c->limiter, (limit_gain < 1.0f) ? limit_gain : 1.0f);
     int lfe = c->lfe;
-    float *x = c->frame;
-    for (uint32_t f = 0; f < frames; f++) {
-        memcpy(x, &in[(size_t)f * n], n * sizeof(float));
-        /* 1-3. Room EQ, tone, loudness, every channel but LFE. */
-        for (uint32_t ch = 0; ch < n; ch++) {
-            if ((int)ch == lfe) {
-                continue;
-            }
-            float v = x[ch];
-            for (uint32_t k = 0; k < c->eq_count; k++) {
-                v = chorus_dsp_biquad_process(&c->eq[ch][k], v);
-            }
-            for (int k = 0; k < 2; k++) {
-                if (c->tone_on[k]) {
-                    v = chorus_dsp_biquad_process(&c->tone[ch][k], v);
-                }
-            }
-            for (int k = 0; k < 2; k++) {
-                if (c->loud_on[k]) {
-                    v = chorus_dsp_biquad_process(&c->loud[ch][k], v);
-                }
-            }
-            x[ch] = v;
+    memcpy(c->block, in, (size_t)frames * n * sizeof(float));
+    /* 1-3. Room EQ, tone, loudness, every channel but LFE: no filter here
+     * reads another channel or a later stage, so each takes its whole run. */
+    for (uint32_t ch = 0; ch < n; ch++) {
+        if ((int)ch == lfe) {
+            continue;
         }
+        for (uint32_t k = 0; k < c->eq_count; k++) {
+            biquad_run(&c->eq[ch][k], &c->block[ch], frames, n);
+        }
+        for (int k = 0; k < 2; k++) {
+            if (c->tone_on[k]) {
+                biquad_run(&c->tone[ch][k], &c->block[ch], frames, n);
+            }
+        }
+        for (int k = 0; k < 2; k++) {
+            if (c->loud_on[k]) {
+                biquad_run(&c->loud[ch][k], &c->block[ch], frames, n);
+            }
+        }
+    }
+    for (uint32_t f = 0; f < frames; f++) {
+        float *x = &c->block[(size_t)f * n];
         /* 4. Speech. */
         if (c->sound.speech) {
             if (c->speech_mode == 1) {
@@ -1418,6 +1433,24 @@ chorus_dsp_err_t chorus_dsp_chain_process(chorus_dsp_chain_t *c, const float *in
         /* 10. Limiter. */
         chorus_dsp_limiter_process_frame(&c->limiter, c->out);
         memcpy(&out[(size_t)f * outs], c->out, outs * sizeof(float));
+    }
+}
+
+chorus_dsp_err_t chorus_dsp_chain_process(chorus_dsp_chain_t *c, const float *in, float *out,
+                                          uint32_t frames, float room_gain, float limit_gain)
+{
+    chorus_dsp_err_t rc = update_loudness(c, room_gain);
+    if (rc != CHORUS_DSP_OK) {
+        return rc;
+    }
+    chorus_dsp_limiter_set_ceiling(&c->limiter, (limit_gain < 1.0f) ? limit_gain : 1.0f);
+    while (frames > 0) {
+        uint32_t run =
+            (frames < CHORUS_DSP_CHAIN_RUN_FRAMES) ? frames : CHORUS_DSP_CHAIN_RUN_FRAMES;
+        process_run(c, in, out, run, room_gain);
+        in += (size_t)run * c->channels;
+        out += (size_t)run * c->outputs;
+        frames -= run;
     }
     return CHORUS_DSP_OK;
 }

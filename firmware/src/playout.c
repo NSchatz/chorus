@@ -273,7 +273,8 @@ static int32_t read_sample(uint8_t format, const uint8_t *s)
         if (f >= 1.0f) {
             return INT32_MAX;
         }
-        return (int32_t)((double)f * 2147483648.0);
+        /* A power of two: exact in single precision, which the S3 has in hardware. */
+        return (int32_t)(f * 2147483648.0f);
     }
     default:
         return 0;
@@ -287,6 +288,34 @@ static void write_sample(int32_t value, uint8_t bytes, uint8_t *out)
     uint32_t v = (uint32_t)value;
     for (uint8_t i = 0; i < bytes; i++) {
         out[i] = (uint8_t)(v >> (8u * (4u - bytes + i)));
+    }
+}
+
+/* `frames` frames from the wire into the ring's layout, contiguous on both
+ * sides. The stream the server sends by default, 16-bit stereo into 24-bit
+ * slots, has a loop of its own: the same bytes as the general one. */
+static void store_frames(const chorus_playout_config_t *c, uint8_t format, uint16_t channels,
+                         const uint8_t *src, uint8_t *dst, uint32_t frames)
+{
+    const uint8_t out_bytes = c->out_sample_bytes;
+    if (format == CHORUS_FMT_PCM_S16LE && channels == 2 && c->channels == 2 && out_bytes == 3) {
+        for (; frames > 0; frames--, src += 4, dst += 6) {
+            dst[0] = 0;
+            dst[1] = src[0];
+            dst[2] = src[1];
+            dst[3] = 0;
+            dst[4] = src[2];
+            dst[5] = src[3];
+        }
+        return;
+    }
+    const size_t in_bytes = chorus_sample_format_bytes(format);
+    for (; frames > 0; frames--, src += (size_t)channels * in_bytes) {
+        for (uint8_t ch = 0; ch < c->channels; ch++, dst += out_bytes) {
+            /* Mono goes to every slot. */
+            uint8_t from = (channels == 1) ? 0 : ch;
+            write_sample(read_sample(format, src + (size_t)from * in_bytes), out_bytes, dst);
+        }
     }
 }
 
@@ -372,17 +401,14 @@ chorus_playout_offer_t chorus_playout_offer(chorus_playout_t *p, uint64_t timest
     if (verdict == CHORUS_PLAYOUT_QUEUED) {
         uint32_t fb = frame_bytes(c);
         uint32_t at = (p->ring_read + p->ring_count) % c->capacity_frames;
-        for (uint32_t f = 0; f < frames; f++) {
-            const uint8_t *src = pcm + (size_t)f * channels * in_bytes;
-            uint8_t *dst = p->ring + (size_t)at * fb;
-            for (uint8_t ch = 0; ch < c->channels; ch++) {
-                /* Mono goes to every slot. */
-                uint8_t from = (channels == 1) ? 0 : ch;
-                int32_t v = read_sample(sample_format, src + (size_t)from * in_bytes);
-                write_sample(v, c->out_sample_bytes, dst + (size_t)ch * c->out_sample_bytes);
-            }
-            at = (at + 1u) % c->capacity_frames;
+        /* At most two runs: to the ring's end, and on from its start. */
+        uint32_t first = c->capacity_frames - at;
+        if (first > frames) {
+            first = frames;
         }
+        store_frames(c, sample_format, channels, pcm, p->ring + (size_t)at * fb, first);
+        store_frames(c, sample_format, channels, pcm + (size_t)first * channels * in_bytes, p->ring,
+                     frames - first);
         p->ring_count += frames;
         chorus_playout_chunk_t *d = &p->chunks[(p->chunk_read + p->chunk_count) % c->max_chunks];
         d->timestamp_ns = timestamp_ns;

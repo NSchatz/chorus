@@ -531,6 +531,31 @@ static void test_subwoofer_board(void)
     }
 }
 
+/* What the chain has room for: the library's maximums on the host build, and on
+ * the build with the image's bounds (firmware/Makefile, `endpoint-dsp`) what
+ * the board's two slots need. Past either bound a chain is refused. */
+static void test_chain_bounds(void)
+{
+    chorus_section("a chain past the build's bounds is refused");
+    static const uint8_t three[3] = {CHORUS_DSP_POS_FL, CHORUS_DSP_POS_FR, CHORUS_DSP_POS_FC};
+    chorus_dsp_sound_t s;
+    chorus_dsp_endpoint_t e;
+    chorus_dsp_sound_default(&s);
+    chorus_dsp_endpoint_default(&e);
+    chorus_dsp_chain_t *c = &dsp.chain;
+    chorus_check(chorus_dsp_chain_init(c, &s, &e, three, 3, RATE, NULL) ==
+                     ((CHORUS_DSP_MAX_OUTPUTS < 3u) ? CHORUS_DSP_ERR_BUFFER : CHORUS_DSP_OK),
+                 "three outputs, with room for %u", CHORUS_DSP_MAX_OUTPUTS);
+    chorus_check(chorus_dsp_chain_init(c, &s, &e, STEREO, 2, 96000, NULL) == CHORUS_DSP_OK,
+                 "stereo at 96 kHz, with room for a look-ahead of %u",
+                 CHORUS_DSP_LIMITER_MAX_LOOKAHEAD);
+    chorus_check(
+        chorus_dsp_chain_init(c, &s, &e, STEREO, 2, 192000, NULL) ==
+            ((CHORUS_DSP_LIMITER_MAX_LOOKAHEAD < 384u) ? CHORUS_DSP_ERR_LOOKAHEAD : CHORUS_DSP_OK),
+        "stereo at 192 kHz, a look-ahead of 384");
+    printf("chorus_endpoint_dsp_t is %zu bytes here\n", sizeof(dsp));
+}
+
 int main(void)
 {
     char detail[256];
@@ -546,5 +571,6 @@ int main(void)
     test_limiter();
     test_two_way();
     test_subwoofer_board();
+    test_chain_bounds();
     return chorus_test_report("test_endpoint_dsp");
 }

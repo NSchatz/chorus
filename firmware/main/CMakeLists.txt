@@ -185,6 +185,11 @@ idf_component_register(
 # firmware/src/monotonic.c. The endpoint's committed configuration is embedded
 # rather than read from a filesystem the board does not have.
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CHORUS_TARGET_ESP32S3=1)
+# The output stage has two I2S slots (chorus/playout.h), and 192 frames are the
+# limiter's 2 ms at 96 kHz. firmware/Makefile reads the two numbers here and runs
+# the sound chain's suite on a build with them (`endpoint-dsp`).
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    CHORUS_DSP_MAX_OUTPUTS=2u CHORUS_DSP_LIMITER_MAX_LOOKAHEAD=192u)
 if(chorus_wireless_profile)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CHORUS_PROVISIONING=1)
 endif()

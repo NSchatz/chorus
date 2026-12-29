@@ -1,0 +1,1 @@
+- An ESP32-S3 speaker does less work for every sample it plays and needs 28 KB less internal memory for its sound settings. What you hear is the same.
