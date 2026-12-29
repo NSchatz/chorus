@@ -3,9 +3,12 @@
 Date: 2026-12-29
 Source: host
 Build measured: `9a850a27b9363eb4bad4e4834466655e67d8ca88`
-Build note: "before" is the commit above, a commit of `main`. "After" is that commit with this
-report's own changes to `crates/control/src/json.rs`, `crates/decode/src/resample.rs`,
-`crates/wakeword/src/interp.rs` and `web/src`; it had no commit of its own in this history.
+Build note: "before" is the commit above, a commit of `main`. "After" for the Rust
+crates is that commit with this report's changes to `crates/control/src/json.rs`,
+`crates/decode/src/resample.rs` and `crates/wakeword/src/interp.rs`, and with changes to
+`crates/dsp` that none of these rows call. "After" for the app is that commit with `web/src/keep.js`
+and its callers, without the fix to `web/src/api.js`. Neither had a commit of its own in this
+history.
 Timing evidence: none. These are processor times and counts on a shared x86-64 development host.
 Nothing here says when a sample reaches a speaker, and only a `hardware` report is timing evidence
 (BRIEF.md section 3.1 rule 3).

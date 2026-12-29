@@ -1349,6 +1349,142 @@ mod tests {
         }
     }
 
+    fn tensor(shape: &[usize], data: Vec<i8>, ints: Vec<i32>) -> Tensor {
+        Tensor {
+            kind: Kind::I8,
+            shape: shape.to_vec(),
+            scale: vec![1.0],
+            zero_point: vec![0],
+            quant_dim: 0,
+            data,
+            ints,
+            constant: false,
+            var: None,
+        }
+    }
+
+    /// Runs one step over an input, a filter and a bias and returns its output.
+    fn run_one(step: Step, tensors: Vec<Tensor>, channels: usize) -> Vec<i8> {
+        let mut g = Graph {
+            acc: vec![-1; channels],
+            tensors,
+            steps: vec![step],
+            inputs: vec![0],
+            outputs: vec![3],
+        };
+        g.run(&mut []);
+        std::mem::take(&mut g.tensors[3].data)
+    }
+
+    /// A convolution is its definition, summed one output channel and one tap
+    /// at a time: over all channels, by channel, with two outputs a channel,
+    /// with and without a bias, and with a border of padding.
+    #[test]
+    fn a_convolution_is_its_definition() {
+        let (h, w, ic, k) = (5, 4, 3, 3);
+        let some = |n: usize, by: usize| (0..n).map(|i| (i * by % 251) as u8 as i8).collect();
+        for depthwise in [None, Some(1), Some(2)] {
+            let oc = depthwise.map_or(4, |m| m * ic);
+            let filter_shape = match depthwise {
+                None => [oc, k, k, ic],
+                Some(_) => [1, k, k, oc],
+            };
+            let x: Vec<i8> = some(h * w * ic, 37);
+            let f: Vec<i8> = some(filter_shape.iter().product(), 91);
+            let bias: Vec<i32> = (0..oc as i32).map(|c| 700 * c - 900).collect();
+            for with_bias in [false, true] {
+                let conv = Conv {
+                    input: 0,
+                    filter: 1,
+                    bias: with_bias.then_some(2),
+                    output: 3,
+                    stride: (1, 1),
+                    dilation: (1, 1),
+                    pad: (1, 1),
+                    depthwise,
+                    input_offset: 5,
+                    output_offset: -3,
+                    multiplier: vec![1 << 30; oc],
+                    shift: vec![-8; oc],
+                    act: (-128, 127),
+                };
+                let tensors = vec![
+                    tensor(&[1, h, w, ic], x.clone(), Vec::new()),
+                    tensor(&filter_shape, f.clone(), Vec::new()),
+                    tensor(&[oc], Vec::new(), bias.clone()),
+                    tensor(&[1, h, w, oc], vec![0; h * w * oc], Vec::new()),
+                ];
+                let got = run_one(Step::Conv(conv), tensors, oc);
+                let input = |y: usize, x_at: usize, c: usize| {
+                    // Moved by the padding, so what is under 1 or over the size is outside.
+                    let inside = (1..=h).contains(&y) && (1..=w).contains(&x_at);
+                    inside.then(|| i32::from(x[((y - 1) * w + x_at - 1) * ic + c]) + 5)
+                };
+                for (at, got) in got.iter().enumerate() {
+                    let (oy, ox, ch) = (at / oc / w, at / oc % w, at % oc);
+                    let mut sum = if with_bias { bias[ch] } else { 0 };
+                    for tap in 0..k * k {
+                        let (y, x_at) = (oy + tap / k, ox + tap % k);
+                        match depthwise {
+                            None => {
+                                for c in 0..ic {
+                                    let weight = i32::from(f[(ch * k * k + tap) * ic + c]);
+                                    sum += input(y, x_at, c).unwrap_or(0) * weight;
+                                }
+                            }
+                            Some(m) => {
+                                let weight = i32::from(f[tap * oc + ch]);
+                                sum += input(y, x_at, ch / m).unwrap_or(0) * weight;
+                            }
+                        }
+                    }
+                    let v = multiply_by_quantized_multiplier(sum, 1 << 30, -8) - 3;
+                    assert_eq!(
+                        i32::from(*got),
+                        v.clamp(-128, 127),
+                        "depthwise {depthwise:?}, bias {with_bias}, output {at}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A fully connected layer whose filter has a zero point of its own.
+    #[test]
+    fn a_fully_connected_layer_is_its_definition() {
+        let x: Vec<i8> = (0..9).map(|i| (i * 29 - 100) as i8).collect();
+        let f: Vec<i8> = (0..18).map(|i| (i * 13 - 111) as i8).collect();
+        for filter_offset in [0, 7, -128] {
+            let layer = FullyConnected {
+                input: 0,
+                filter: 1,
+                bias: Some(2),
+                output: 3,
+                input_offset: 11,
+                filter_offset,
+                output_offset: 2,
+                multiplier: 1 << 30,
+                shift: -9,
+                act: (-128, 127),
+            };
+            let tensors = vec![
+                tensor(&[1, 9], x.clone(), Vec::new()),
+                tensor(&[2, 9], f.clone(), Vec::new()),
+                tensor(&[2], Vec::new(), vec![40, -3000]),
+                tensor(&[1, 2], vec![0; 2], Vec::new()),
+            ];
+            let got = run_one(Step::FullyConnected(layer), tensors, 0);
+            for (unit, got) in got.iter().enumerate() {
+                let mut sum = [40, -3000][unit];
+                for (x, w) in x.iter().zip(&f[unit * 9..]) {
+                    sum += (i32::from(*x) + 11) * (i32::from(*w) + filter_offset);
+                }
+                let v = multiply_by_quantized_multiplier(sum, 1 << 30, -9) + 2;
+                assert_eq!(i32::from(*got), v.clamp(-128, 127), "{filter_offset}");
+            }
+        }
+    }
+
     #[test]
     fn the_multiplier_rounds_as_the_specification_says() {
         // 1.0 is 2^30 / 2^31 * 2^1.
