@@ -29,7 +29,7 @@ fixture says so and allows for it).
    (lowpass, highpass, bandpass with constant 0 dB peak, notch, allpass, peaking, low shelf,
    high shelf), normalised by `a0`, run as Transposed Direct Form II
    (`y = b0 x + z1; z1 = b1 x - a1 y + z2; z2 = b2 x - a2 y`). In the Rust chain
-   a decay ends: every 256 frames a filter whose states are both under 1e-20 is set to zero; the C
+   a decay ends: every 256 frames a filter whose states are both under 1e-30 is set to zero; the C
    chain lets it run on
    (`docs/decisions/0347-a-filters-decay-ends-in-the-rust-chain-only.md`). `magnitude_db(f)` and the complex
    `response(f)` evaluate a design in `f64` (fixtures, room fitting). Changing coefficients keeps

@@ -4,8 +4,8 @@ Date: 2026-12-29
 Source: host
 Build measured: `9a850a27b9363eb4bad4e4834466655e67d8ca88`
 Build note: "before" is the commit above, a commit of `main`. "After" is that commit with the change
-of ADR 0347 as it was first written: a look for a finished decay once per block of 240 frames. The
-change as committed looks every 256 frames instead and was not measured again.
+of ADR 0347 as it was first written: a look for a finished decay once per block of 240 frames, and a
+limit of 1e-20. The change as committed looks every 256 frames for 1e-30 and was not measured again.
 Timing evidence: none. These are processor times on a shared x86-64 development host. Nothing here
 says when a sample reaches a speaker, and only a `hardware` report is timing evidence (BRIEF.md
 section 3.1 rule 3).

@@ -506,10 +506,10 @@ flat").
           ("amplitude_tolerance", "1e-4")]))
 
     out.append(write("chain-silence-after-music.txt", """
-Half a second of music and half a second of silence through every filter of
-the chain. What it plays at the end is silence: at most 1e-12, 120 dB below the
+Half a second of music and half a second of silence through room EQ,
+tone, loudness, speech and night. The end is silence: at most 1e-12, 100 dB below the
 last bit of a 24-bit slot. Below that the two cores are not held to each other:
-crates/dsp ends a filter's decay at 1e-20, and firmware/src/dsp.c lets it run on
+crates/dsp ends a filter's decay at 1e-30, and firmware/src/dsp.c lets it run on
 (docs/decisions/0347-a-filters-decay-ends-in-the-rust-chain-only.md).
 """, [("kind", "chain"), ("source", "docs/dsp.md"), ("read", "2026-12-29"), ("rate_hz", 48000),
           ("channel_map", "1 2"), ("frames", 48000), ("room_gain", 0.3), ("limit_gain", 1),

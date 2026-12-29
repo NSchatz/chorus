@@ -1,4 +1,4 @@
-# 0347: the Rust sound chain ends a filter's decay at 1e-20, and the C chain does not; the shared fixtures hold the two to each other down to 1e-12
+# 0347: the Rust sound chain ends a filter's decay at 1e-30, and the C chain does not; the shared fixtures hold the two to each other down to 1e-12
 
 - Status: proposed (2026-12-29). It asks for an exception to conventions rule 9, so it waits for the
   owner
@@ -29,17 +29,21 @@ constant to the Rust core only.
 ## Decision
 
 1. **The Rust chain looks every 256 frames for a decay that is over.** A filter whose two states are
-   both under 1e-20 is set to zero, and so is the night compressor's smoothed gain (in dB). 1e-20 is
-   400 dB below full scale and 260 dB below the last bit of a 24-bit slot, and still a normal
-   `f32`. ASSUMED: both figures; anything between a 24-bit sample and 1e-38 would do.
+   both under 1e-30 is set to zero, and so is the night compressor's smoothed gain (in dB). 1e-30 is
+   600 dB below full scale and still a normal `f32`. ASSUMED. The first version said 1e-20, and
+   that can be heard by a 24-bit slot: with eight 20 Hz filters in a row at 352.8 kHz and above the
+   first is over while the last still plays (up to 2e-6 apart at 384 kHz and Q 10).
 2. **The frames are counted over the stream, not per call**, so the output does not depend on the
    block size. The shared fixtures' readers hold that bit for bit, and a version that looked once per
    call failed it.
 3. **The C chain stays as it is.** The two chains are the same operations until a state falls under
-   1e-20, and differ from then on by less than 1e-12 in what they play.
+   1e-30. What they play after that was compared as the Rust chain against itself without this step:
+   within 1e-12, and the same 24-bit samples, for four kinds of speaker at 48 kHz and for eight
+   20 Hz filters at 96 to 384 kHz. That is a set of cases, the hardest found, and not a proof.
 4. **The difference has a fixture.** `chain-silence-after-music.txt` runs half a second of music and
-   half a second of silence through every filter and holds both cores to silence within 1e-12 at the
-   end. The other fixtures' tolerances (1e-6 for the golden samples) need no change and got none.
+   half a second of silence through room EQ, tone, loudness, speech and night, and holds both cores
+   to silence within 1e-12 at the end. The other fixtures' tolerances (1e-6 for the golden samples)
+   need no change and got none.
 
 ## Not chosen
 

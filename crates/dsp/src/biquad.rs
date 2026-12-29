@@ -222,9 +222,9 @@ pub fn complex_div(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
 }
 
-/// A filter state below this is over: -400 dB of full scale, 250 dB under the
+/// A filter state below this is over: -600 dB of full scale, 460 dB under the
 /// last bit of 24-bit audio, and well above the smallest normal `f32`.
-pub const SETTLED: f32 = 1e-20;
+pub const SETTLED: f32 = 1e-30;
 
 /// One section running in `f32`: the coefficients rounded once, and the two
 /// state words of Transposed Direct Form II.
