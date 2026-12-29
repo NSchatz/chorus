@@ -12,6 +12,7 @@
 // replaces the last.
 
 import { artworkUrl } from "./api.js";
+import { keep } from "./keep.js";
 
 // Where a group's artwork is when nobody says otherwise: the server's root as
 // the page sees it (the app is served under /app/).
@@ -622,9 +623,9 @@ export function createStore(client) {
   };
   const hold = (message) => {
     state = message;
-    rooms = roomsOf(message, client.artwork);
-    groups = groupsOf(message, client.artwork);
-    inputs = inputsOf(message);
+    rooms = keep(rooms, roomsOf(message, client.artwork));
+    groups = keep(groups, groupsOf(message, client.artwork));
+    inputs = keep(inputs, inputsOf(message));
   };
 
   function start() {

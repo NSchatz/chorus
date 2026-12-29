@@ -1,0 +1,3 @@
+- The server and the Linux speaker read long messages, convert sample rates and listen for a wake word with less processor time. The sound is the same.
+- The app repaints only the rooms that changed.
+- The app no longer drops a message from the server when a proxy rewrites its line ends and one arrives in two halves.

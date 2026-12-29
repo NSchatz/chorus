@@ -144,6 +144,7 @@ impl std::error::Error for JsonError {}
 /// Read one JSON value, and require that it is the whole text.
 pub fn parse(text: &str) -> Result<Value, JsonError> {
     let mut reader = Reader {
+        text,
         bytes: text.as_bytes(),
         at: 0,
     };
@@ -225,6 +226,7 @@ fn put_string(s: &str, out: &mut String) {
 }
 
 struct Reader<'a> {
+    text: &'a str,
     bytes: &'a [u8],
     at: usize,
 }
@@ -423,12 +425,15 @@ impl<'a> Reader<'a> {
                     ))
                 }
                 _ => {
-                    // Copy one whole character, however many bytes it is.
-                    let rest = std::str::from_utf8(&self.bytes[self.at..])
-                        .map_err(|_| self.fail("a string holds bytes that are not UTF-8"))?;
-                    let c = rest.chars().next().unwrap_or('\u{fffd}');
-                    out.push(c);
-                    self.at += c.len_utf8();
+                    // Copy everything up to the next byte that means something
+                    // here. Those are all ASCII, so they never fall inside a
+                    // longer character, and the run is whole characters.
+                    let run = self.bytes[self.at..]
+                        .iter()
+                        .position(|b| matches!(b, b'"' | b'\\') || *b < 0x20)
+                        .unwrap_or(self.bytes.len() - self.at);
+                    out.push_str(&self.text[self.at..self.at + run]);
+                    self.at += run;
                 }
             }
         }
@@ -561,6 +566,43 @@ mod tests {
         // A lone surrogate does not.
         assert!(parse(r#""\ud83c""#).is_err());
         assert!(parse(r#""\udfb5""#).is_err());
+    }
+
+    /// A string is copied in runs, up to the next quote, backslash or control
+    /// character: whatever stands on either side of a run's end comes through.
+    #[test]
+    fn a_run_of_plain_text_ends_where_it_should() {
+        let plain = [
+            "",
+            "a",
+            "\u{7f}",
+            "\u{e9}",
+            "\u{2028}",
+            "\u{1f3b5}",
+            " long run ",
+        ];
+        let special = [
+            ("", ""),
+            (r#"\""#, "\""),
+            (r"\\", "\\"),
+            (r"\u0001", "\u{01}"),
+        ];
+        for before in plain {
+            for after in plain {
+                for (written, read) in special {
+                    let text = format!("[\"{before}{written}{after}\",\"{after}\"]");
+                    let want = [format!("{before}{read}{after}"), after.to_string()];
+                    let Ok(Value::Arr(got)) = parse(&text) else {
+                        panic!("{text} is JSON");
+                    };
+                    let got: Vec<_> = got.iter().map(|v| v.as_str().unwrap()).collect();
+                    assert_eq!(got, want, "{text}");
+                }
+                // Not closed, and a control character after the run: refused, never a panic.
+                assert!(parse(&format!("\"{before}{after}")).is_err());
+                assert!(parse(&format!("\"{before}\n{after}\"")).is_err());
+            }
+        }
     }
 
     #[test]

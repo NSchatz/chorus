@@ -49,6 +49,7 @@ import { ALARMS_SCREEN } from "./alarms.js";
 import { groupOfRoom, moveCommand } from "./grouping.js";
 import { AUTOPLAY_SCREEN } from "./autoplay.js";
 import "./groups.js";
+import { keep } from "./keep.js";
 import { LAYOUTS, watchLayout } from "./layout.js";
 import "./limits.js";
 import { MODES } from "./mode.js";
@@ -464,6 +465,8 @@ export class ChorusApp extends LitElement {
 
   // The home: the groups, then the rooms.
   _home() {
+    this._uses = keep(this._uses, usesOf(this._view.state));
+    this._taken = keep(this._taken, takenGroupIds(this._view.state));
     return html`
       <section
         aria-label="Groups"
@@ -476,8 +479,8 @@ export class ChorusApp extends LitElement {
           .rooms=${this._view.rooms}
           .inputs=${this._view.inputs ?? []}
           .refusals=${this._refusals}
-          .taken=${takenGroupIds(this._view.state)}
-          .uses=${usesOf(this._view.state)}
+          .taken=${this._taken}
+          .uses=${this._uses}
           .moving=${this._moving}
           .over=${this._over}
         ></chorus-groups>
