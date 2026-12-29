@@ -1,7 +1,8 @@
 //! What a decoder reads: bytes, and maybe a way to move among them.
 
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use symphonia::core::io::MediaSource;
 
@@ -54,6 +55,72 @@ pub(crate) fn read_full(media: &mut dyn Media, buf: &mut [u8]) -> io::Result<usi
     Ok(filled)
 }
 
+/// How much of a media may be read before it has to give some audio (what
+/// comes first is tags, pictures, an index, bytes to skip). The decoder renews
+/// it, [`Source`] holds every read to it, so the search for audio ends for
+/// media with and without a length alike.
+#[derive(Clone)]
+pub(crate) struct Allowance(Arc<Bytes>);
+
+struct Bytes {
+    limit: u64,
+    left: AtomicU64,
+    /// A read was refused since the last renewal.
+    spent: AtomicBool,
+}
+
+impl Allowance {
+    pub(crate) fn new(limit: u64) -> Allowance {
+        Allowance(Arc::new(Bytes {
+            limit,
+            left: AtomicU64::new(limit),
+            spent: AtomicBool::new(false),
+        }))
+    }
+
+    /// The whole limit again: audio came, and the way to the next begins.
+    pub(crate) fn renew(&self) {
+        self.set(self.0.limit);
+    }
+
+    /// No limit until the next renewal: a seek in a file with no index reads
+    /// its way to the target, however far that is, and keeps none of it.
+    pub(crate) fn lift(&self) {
+        self.set(u64::MAX);
+    }
+
+    fn set(&self, left: u64) {
+        self.0.left.store(left, Ordering::Relaxed);
+        self.0.spent.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether a read was refused since the last renewal.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.0.spent.load(Ordering::Relaxed)
+    }
+
+    /// How many of `wanted` bytes may be read now; an error when there is
+    /// none left. Its kind is not `UnexpectedEof`, which is a media's end.
+    fn grant(&self, wanted: usize) -> io::Result<usize> {
+        let left = self.0.left.load(Ordering::Relaxed);
+        if left == 0 && wanted > 0 {
+            self.0.spent.store(true, Ordering::Relaxed);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "no audio within the bytes a decoder may read for it",
+            ));
+        }
+        Ok(wanted.min(usize::try_from(left).unwrap_or(usize::MAX)))
+    }
+
+    fn took(&self, n: usize) {
+        let left = self.0.left.load(Ordering::Relaxed);
+        self.0
+            .left
+            .store(left.saturating_sub(n as u64), Ordering::Relaxed);
+    }
+}
+
 /// A [`Media`] as Symphonia's byte source. The decoder looks at the first
 /// bytes before Symphonia does (to name what it refuses); on media that cannot
 /// seek back, those bytes are replayed from `head`.
@@ -67,12 +134,14 @@ pub(crate) struct Source {
     head_pos: usize,
     seekable: bool,
     byte_len: Option<u64>,
+    allowance: Allowance,
 }
 
 impl Source {
     /// `head` is what was already read from a media that cannot seek; empty
-    /// for a seekable one (which was moved back to its start instead).
-    pub(crate) fn new(media: Box<dyn Media>, head: Vec<u8>) -> Source {
+    /// for a seekable one (which was moved back to its start instead). Every
+    /// read is held to `allowance`.
+    pub(crate) fn new(media: Box<dyn Media>, head: Vec<u8>, allowance: Allowance) -> Source {
         let seekable = media.is_seekable();
         let byte_len = media.byte_len();
         Source {
@@ -81,6 +150,7 @@ impl Source {
             head_pos: 0,
             seekable,
             byte_len,
+            allowance,
         }
     }
 
@@ -91,13 +161,18 @@ impl Source {
 
 impl Read for Source {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.head_pos < self.head.len() {
+        let granted = self.allowance.grant(buf.len())?;
+        let buf = &mut buf[..granted];
+        let n = if self.head_pos < self.head.len() {
             let n = buf.len().min(self.head.len() - self.head_pos);
             buf[..n].copy_from_slice(&self.head[self.head_pos..self.head_pos + n]);
             self.head_pos += n;
-            return Ok(n);
-        }
-        self.media().read(buf)
+            n
+        } else {
+            self.media().read(buf)?
+        };
+        self.allowance.took(n);
+        Ok(n)
     }
 }
 

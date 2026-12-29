@@ -1,0 +1,1 @@
+- A file or stream that shows no audio within 64 MiB is refused by name (`malformed: no audio in 64 MiB of the file`). Covers of tens of megabytes play as before.

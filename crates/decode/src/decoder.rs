@@ -20,7 +20,7 @@ use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTag};
 use symphonia::core::units::Timestamp;
 
-use crate::media::{read_full, Media, Source};
+use crate::media::{read_full, Allowance, Media, Source};
 
 /// What the caller knows about the media before a byte is read. Neither field
 /// decides anything alone: the bytes are sniffed, and a wrong type on bytes
@@ -132,6 +132,14 @@ impl From<io::Error> for DecodeError {
     }
 }
 
+/// What a media is refused with that gave no audio within
+/// [`MOST_WITHOUT_AUDIO_MIB`].
+fn no_audio() -> DecodeError {
+    DecodeError::Malformed(format!(
+        "no audio in {MOST_WITHOUT_AUDIO_MIB} MiB of the file"
+    ))
+}
+
 fn from_symphonia(e: SymError) -> DecodeError {
     match e {
         SymError::IoError(e) => DecodeError::Io(e),
@@ -148,6 +156,11 @@ fn from_symphonia(e: SymError) -> DecodeError {
 
 /// How many leading bytes are looked at before Symphonia's probe runs.
 const SNIFF_BYTES: usize = 4096;
+/// The most that is read of a media before it gives audio: from its start to
+/// the end of its headers, and from one packet to the next, MiB. ASSUMED: 64,
+/// several times the largest covers and booklets people keep in a file (a FLAC
+/// picture block holds at most 16 MiB) and little beside what a server has.
+const MOST_WITHOUT_AUDIO_MIB: u64 = 64;
 /// An Opus decoder needs a run-up before a seek target to converge. RFC 7845
 /// section 4 (<https://www.rfc-editor.org/rfc/rfc7845>, read 2026-10-03): "An
 /// implementation SHOULD start decoding (and discarding the output) at least
@@ -239,6 +252,8 @@ struct Demuxed {
     time_base: Option<(u32, u32)>,
     rate: u32,
     scratch: Vec<f32>,
+    /// What the reader may read on its way to the next packet.
+    allowance: Allowance,
 }
 
 struct RawL16 {
@@ -270,7 +285,20 @@ impl Decoder {
     /// calls AAC), an Opus mapping family other than 0, an MP4 whose index
     /// (`moov`) lies after its audio on media that cannot seek, and any other
     /// codec or container.
-    pub fn open(mut media: Box<dyn Media>, hint: &Hint) -> Result<Decoder, DecodeError> {
+    ///
+    /// It reads no more than 64 MiB to find out what the media is, and later
+    /// no more than that from one packet to the next; a media with no audio in
+    /// so much is [`DecodeError::Malformed`].
+    pub fn open(media: Box<dyn Media>, hint: &Hint) -> Result<Decoder, DecodeError> {
+        Decoder::open_within(media, hint, MOST_WITHOUT_AUDIO_MIB << 20)
+    }
+
+    /// [`Decoder::open`] with the most bytes read without audio given.
+    fn open_within(
+        mut media: Box<dyn Media>,
+        hint: &Hint,
+        most_without_audio: u64,
+    ) -> Result<Decoder, DecodeError> {
         let seekable = media.is_seekable();
         let mut head = vec![0u8; SNIFF_BYTES];
         let n = read_full(media.as_mut(), &mut head)?;
@@ -283,11 +311,12 @@ impl Decoder {
                 "mp4 with moov at the end on a non-seekable source".to_string(),
             ));
         }
+        let allowance = Allowance::new(most_without_audio);
         let source = if seekable {
             media.seek(SeekFrom::Start(0))?;
-            Source::new(media, Vec::new())
+            Source::new(media, Vec::new(), allowance.clone())
         } else {
-            Source::new(media, head)
+            Source::new(media, head, allowance.clone())
         };
         let stream = MediaSourceStream::new(Box::new(source), MediaSourceStreamOptions::default());
         let mut sym_hint = SymHint::new();
@@ -306,6 +335,7 @@ impl Decoder {
                 MetadataOptions::default(),
             )
             .map_err(|e| match e {
+                _ if allowance.is_spent() => no_audio(),
                 SymError::Unsupported(_) if hint_says_aac(hint) => {
                     DecodeError::Unsupported("aac".to_string())
                 }
@@ -329,6 +359,7 @@ impl Decoder {
             time_base: None,
             rate: 0,
             scratch: Vec::new(),
+            allowance,
         };
         demuxed.adopt(started.track, started.skip, &format);
         let mut decoder = Decoder {
@@ -633,9 +664,12 @@ impl Demuxed {
 
     fn read_packet(&mut self, out: &mut Vec<f32>, channels: usize) -> Result<Step, DecodeError> {
         let packet = loop {
+            self.allowance.renew();
             match self.reader.next_packet() {
                 Ok(Some(p)) if p.track_id == self.track_id => break p,
                 Ok(Some(_)) => {}
+                // Before the end: a reader may take the refused read for one.
+                _ if self.allowance.is_spent() => return Err(no_audio()),
                 Ok(None) => return Ok(Step::End),
                 Err(SymError::ResetRequired) => return Ok(Step::NewLink),
                 // Media cut short (a stream that closed, a truncated file) ends here.
@@ -730,6 +764,7 @@ impl Demuxed {
         } else {
             target
         };
+        self.allowance.lift();
         self.reader
             .seek(
                 SeekMode::Accurate,
@@ -856,6 +891,9 @@ fn hint_says_aac(hint: &Hint) -> bool {
 }
 
 #[cfg(test)]
+mod bounds;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -911,6 +949,112 @@ mod tests {
                 .as_deref(),
             Some("unsupported: opus mapping family 255")
         );
+    }
+
+    /// Media with neither a length nor a way back, as a stream from a server
+    /// that offers no ranges; it counts what was taken of it.
+    struct OneWay {
+        bytes: io::Cursor<Vec<u8>>,
+        taken: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl io::Read for OneWay {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = io::Read::read(&mut self.bytes, buf)?;
+            self.taken
+                .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+            Ok(n)
+        }
+    }
+
+    impl Media for OneWay {
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn is_seekable(&self) -> bool {
+            false
+        }
+        fn byte_len(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    fn one_way(bytes: Vec<u8>) -> (OneWay, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let taken = std::sync::Arc::default();
+        let media = OneWay {
+            bytes: io::Cursor::new(bytes),
+            taken: std::sync::Arc::clone(&taken),
+        };
+        (media, taken)
+    }
+
+    /// Every frame of `decoder`'s media.
+    fn frames_of(mut decoder: Decoder) -> Result<usize, DecodeError> {
+        let (mut frames, mut pcm) = (0, Vec::new());
+        loop {
+            pcm.clear();
+            match decoder.read(&mut pcm)? {
+                0 => return Ok(frames),
+                n => frames += n,
+            }
+        }
+    }
+
+    const KIB: usize = 1024;
+
+    #[test]
+    fn a_source_is_read_no_further_than_the_limit_to_find_its_audio() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/decode/flac-tone44-s16.flac"
+        );
+        let flac = std::fs::read(path).expect("the fixture");
+        // The marker, the STREAMINFO block (a 4-byte header, 34 bytes), then 32
+        // PADDING blocks (type 1) of 64 KiB, then the rest of the file.
+        let mut padded = flac[..42].to_vec();
+        padded[4] &= 0x7f;
+        for _ in 0..32 {
+            padded.extend_from_slice(&[1, 1, 0, 0]);
+            padded.resize(padded.len() + 64 * KIB, 0);
+        }
+        padded.extend_from_slice(&flac[42..]);
+        let whole = frames_of(
+            Decoder::open(Box::new(io::Cursor::new(flac)), &Hint::default()).expect("opens"),
+        )
+        .expect("decodes");
+
+        // 2 MiB before the audio under a limit of 4 MiB: it plays as ever.
+        let (media, _) = one_way(padded.clone());
+        let opened = Decoder::open_within(Box::new(media), &Hint::default(), 4 << 20);
+        assert_eq!(frames_of(opened.expect("opens")).expect("decodes"), whole);
+
+        // Under a limit of 512 KiB: refused, by name, and not read on.
+        let limit = 512 * KIB;
+        let (media, taken) = one_way(padded);
+        let refused = Decoder::open_within(Box::new(media), &Hint::default(), limit as u64).err();
+        assert_eq!(
+            refused.map(|e| e.to_string()).as_deref(),
+            Some("malformed: no audio in 64 MiB of the file")
+        );
+        let taken = taken.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(taken <= limit + SNIFF_BYTES, "{taken} bytes were read");
+    }
+
+    #[test]
+    fn a_file_longer_than_the_limit_plays_to_its_end() {
+        // 2 MiB of 16-bit mono samples behind a WAV head, a limit of 256 KiB.
+        let samples = 1usize << 20;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + 2 * samples as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&96_000u32.to_le_bytes());
+        wav.extend_from_slice(b"\x02\0\x10\0data");
+        wav.extend_from_slice(&(2 * samples as u32).to_le_bytes());
+        wav.resize(wav.len() + 2 * samples, 0);
+        let (media, _) = one_way(wav);
+        let opened = Decoder::open_within(Box::new(media), &Hint::default(), 256 * KIB as u64);
+        assert_eq!(frames_of(opened.expect("opens")).expect("decodes"), samples);
     }
 
     #[test]

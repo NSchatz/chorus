@@ -46,6 +46,7 @@ with the new link's tags.
 | Ogg Opus with a channel mapping family other than 0 | `unsupported: opus mapping family <n>` | Families 1 and 255 need libopus's multistream decoder, which chorus does not build (ADR 0044, decision 7). |
 | MPEG Layer I and II, AC-3, E-AC-3, anything else | `unsupported: <what>` | Outside the settled set. |
 | A seek on media that cannot seek | `unsupported: seek on a non-seekable source` | |
+| 64 MiB with no audio in them, at the start of a file (tags, pictures) or between two packets | `malformed: no audio in 64 MiB of the file` | Every source has to show its audio within this much. The count starts again at every packet, so a file may be as long as it likes. |
 
 ## How it plays
 
