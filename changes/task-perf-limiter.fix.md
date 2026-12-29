@@ -1,0 +1,1 @@
+- Speakers need less processor time to play: the limiter that holds a room to its volume limit no longer looks through its whole look-ahead on every sample when nothing in it is too loud. What you hear is the same.

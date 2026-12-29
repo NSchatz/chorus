@@ -363,6 +363,7 @@ void chorus_dsp_limiter_reset(chorus_dsp_limiter_t *l)
         l->required[d] = 1.0f;
     }
     l->newest = 0;
+    l->unity_frames = l->len;
     l->gain = 1.0f;
     l->gap = 0.0f;
 }
@@ -384,6 +385,14 @@ void chorus_dsp_limiter_process_frame(chorus_dsp_limiter_t *l, float *frame)
         l->newest = 0;
     }
     l->required[l->newest] = r;
+    /* How many of the newest frames need no reduction, up to the window: while
+     * the whole window is at unity no ramp can pull the gain down, and the gain
+     * is the release alone, so the window is not searched. */
+    if (r < 1.0f) {
+        l->unity_frames = 0;
+    } else if (l->unity_frames < len) {
+        l->unity_frames++;
+    }
 
     float previous = l->gain;
     float gap = l->gap * l->release;
@@ -392,24 +401,32 @@ void chorus_dsp_limiter_process_frame(chorus_dsp_limiter_t *l, float *frame)
     }
     float release = 1.0f - gap;
     float g = release;
-    uint32_t idx = l->newest + 1u;
-    if (idx == len) {
-        idx = 0;
-    }
-    if (l->required[idx] < g) {
-        g = l->required[idx];
-    }
-    for (uint32_t d = 1; d < len; d++) {
-        idx++;
-        if (idx == len) {
-            idx = 0;
+    if (l->unity_frames < len) {
+        uint32_t oldest = l->newest + 1u;
+        if (oldest == len) {
+            oldest = 0;
         }
-        float req = l->required[idx];
-        if (req < previous) {
-            float term = previous + (req - previous) * l->reciprocal[d];
-            if (term < g) {
-                g = term;
+        if (l->required[oldest] < g) {
+            g = l->required[oldest];
+        }
+        /* d = 1.. in two runs, to the array's end and from its start, so the
+         * inner loop has no wrap to test. */
+        const float *reciprocal = &l->reciprocal[1];
+        const float *req = &l->required[oldest + 1u];
+        const float *end = &l->required[len];
+        for (int run = 0; run < 2; run++) {
+            while (req < end) {
+                if (*req < previous) {
+                    float term = previous + (*req - previous) * *reciprocal;
+                    if (term < g) {
+                        g = term;
+                    }
+                }
+                req++;
+                reciprocal++;
             }
+            req = l->required;
+            end = &l->required[oldest];
         }
     }
     l->gain = g;
