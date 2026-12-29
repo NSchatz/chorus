@@ -222,6 +222,10 @@ pub fn complex_div(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
 }
 
+/// A filter state below this is over: -400 dB of full scale, 250 dB under the
+/// last bit of 24-bit audio, and well above the smallest normal `f32`.
+pub const SETTLED: f32 = 1e-20;
+
 /// One section running in `f32`: the coefficients rounded once, and the two
 /// state words of Transposed Direct Form II.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -271,6 +275,23 @@ impl Biquad {
     pub fn reset(&mut self) {
         self.z1 = 0.0;
         self.z2 = 0.0;
+    }
+
+    /// Ends a decay nobody can hear: a state under [`SETTLED`] becomes zero.
+    /// Left alone after the last sound, a recursion's state shrinks into the
+    /// subnormal floats and stays there for good (each step rounds back to
+    /// where it was), and an x86 processor takes a slow path for every
+    /// operation on one. For the caller to use now and then, not on every
+    /// sample.
+    pub fn settle(&mut self) {
+        if self.z1.abs() < SETTLED && self.z2.abs() < SETTLED {
+            self.reset();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> [f32; 2] {
+        [self.z1, self.z2]
     }
 
     /// The rounded coefficients `[b0, b1, b2, a1, a2]`.

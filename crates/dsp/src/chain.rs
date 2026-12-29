@@ -235,6 +235,9 @@ enum Source {
     Ambient(usize, usize),
 }
 
+/// Frames between two looks for a decay that is over: about 5 ms at 48 kHz.
+const SETTLE_EVERY: u32 = 256;
+
 /// The running chain. See the module for the order.
 #[derive(Clone, Debug)]
 pub struct Chain {
@@ -263,6 +266,9 @@ pub struct Chain {
     two_way: Option<(Lr4, [f32; 2])>,
     delays: Vec<Delay>,
     limiter: Limiter,
+    /// Frames until the next [`Chain::settle`]: counted over the stream and
+    /// not over a call, so the output does not depend on the block size.
+    until_settle: u32,
     frame: Vec<f32>,
     out: Vec<f32>,
 }
@@ -331,6 +337,7 @@ impl Chain {
             two_way: None,
             delays: Vec::new(),
             limiter: Limiter::new(0, lookahead, limiter::DEFAULT_RELEASE_MS, rate)?,
+            until_settle: SETTLE_EVERY,
             frame: vec![0.0; n],
             out: Vec::new(),
         };
@@ -807,8 +814,28 @@ impl Chain {
             // 10. Limiter.
             self.limiter.process_frame(&mut self.out);
             output[f * outs..(f + 1) * outs].copy_from_slice(&self.out);
+            self.until_settle -= 1;
+            if self.until_settle == 0 {
+                self.until_settle = SETTLE_EVERY;
+                self.settle();
+            }
         }
         Ok(frames)
+    }
+
+    /// Ends every recursion's inaudible decay ([`Biquad::settle`]).
+    fn settle(&mut self) {
+        let eq = self.eq.iter_mut().flatten();
+        let shelves = self.tone.iter_mut().chain(self.loud.iter_mut()).flatten();
+        eq.chain(shelves)
+            .chain(self.ambient.iter_mut())
+            .chain(std::iter::once(&mut self.speech))
+            .for_each(Biquad::settle);
+        self.bass.settle();
+        if let Some((split, _)) = &mut self.two_way {
+            split.settle();
+        }
+        self.night.settle();
     }
 }
 
@@ -836,6 +863,94 @@ mod tests {
         c.process(&input, &mut out, 0.7, 1.0).unwrap();
         for i in 2 * lat..2000 {
             assert_eq!(out[i].to_bits(), (input[i - 2 * lat] * 0.7).to_bits());
+        }
+    }
+
+    /// Every recursion of the chain running: room EQ, tone, loudness, speech,
+    /// night, bass management and the two-way split.
+    fn busy(two_way: bool) -> Chain {
+        let sound = SoundSettings {
+            bass_db: 6,
+            treble_db: -4,
+            loudness: true,
+            night: true,
+            speech: true,
+            ..SoundSettings::default()
+        };
+        let endpoint = EndpointDsp {
+            two_way: two_way.then(|| TwoWay {
+                crossover_hz: 2000,
+                woofer: Driver::default(),
+                tweeter: Driver::default(),
+            }),
+            ..EndpointDsp::default()
+        };
+        Chain::new(&sound, &endpoint, &[1, 2], 48000).unwrap()
+    }
+
+    fn noise(frames: usize) -> Vec<f32> {
+        let mut seed = 1u32;
+        (0..2 * frames)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                seed as i32 as f32 / 2_147_483_648.0
+            })
+            .collect()
+    }
+
+    fn states(c: &Chain) -> Vec<f32> {
+        let shelves = c.tone.iter().chain(&c.loud).flatten();
+        let mut all: Vec<f32> =
+            c.eq.iter()
+                .flatten()
+                .chain(shelves)
+                .chain(&c.ambient)
+                .chain(std::iter::once(&c.speech))
+                .flat_map(Biquad::state)
+                .collect();
+        all.extend(c.bass.states());
+        all.extend(c.two_way.iter().flat_map(|(split, _)| split.states()));
+        all.push(c.night.smoothed_db());
+        all
+    }
+
+    /// Silence after music: every state is zero, and none is left in the
+    /// subnormal floats, where it would stay for good.
+    #[test]
+    fn silence_after_music_leaves_no_state_behind() {
+        for two_way in [false, true] {
+            let mut c = busy(two_way);
+            let mut out = vec![0.0; 480];
+            for block in noise(48_000).chunks(480) {
+                c.process(block, &mut out, 0.3, 0.8).unwrap();
+            }
+            assert!(states(&c).iter().any(|z| *z != 0.0));
+            // The night mode's release is the slow one: 500 ms from 10 to 90 %.
+            for _ in 0..200 * 20 {
+                c.process(&[0.0; 480], &mut out, 0.3, 0.8).unwrap();
+            }
+            assert!(states(&c).iter().all(|z| *z == 0.0), "{:?}", states(&c));
+        }
+    }
+
+    /// Ending a decay is not heard: a chain that does it and one that never
+    /// does play the same 24-bit samples, music, silence and music again.
+    #[test]
+    fn ending_a_decay_moves_no_24_bit_sample() {
+        for two_way in [false, true] {
+            let mut input = noise(24_000);
+            input.resize(2 * 72_000, 0.0);
+            input.extend(noise(24_000));
+            let (mut ended, mut never) = (vec![0.0; input.len()], vec![0.0; input.len()]);
+            busy(two_way).process(&input, &mut ended, 0.3, 0.8).unwrap();
+            let mut c = busy(two_way);
+            c.until_settle = u32::MAX;
+            c.process(&input, &mut never, 0.3, 0.8).unwrap();
+            let slot = |x: f32| (f64::from(x) * 8_388_608.0) as i32;
+            for (n, (a, b)) in ended.iter().zip(&never).enumerate() {
+                assert!((a - b).abs() <= 1e-12, "sample {n}: {a} and {b}");
+                assert_eq!(slot(*a), slot(*b), "sample {n}");
+            }
         }
     }
 
