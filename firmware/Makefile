@@ -214,7 +214,7 @@ BINARIES := $(BUILD)/chorus-endpoint-config-check $(BUILD)/chorus-endpoint-scan 
      $(BUILD)/chorus-endpoint-session $(BUILD)/test_protocol $(BUILD)/test_protocol_v2 \
      $(BUILD)/test_noise $(BUILD)/test_lowlat $(BUILD)/test_sync $(BUILD)/test_amp $(BUILD)/test_i2s $(BUILD)/test_scan $(BUILD)/test_telemetry \
      $(BUILD)/test_wifi $(BUILD)/test_link $(BUILD)/test_console $(BUILD)/test_codec $(BUILD)/test_playout $(BUILD)/test_volume $(BUILD)/test_controls $(BUILD)/test_dsp $(BUILD)/test_endpoint_dsp \
-     $(BUILD)/test_identity $(BUILD)/test_discovery $(BUILD)/test_provision $(BUILD)/test_ota \
+     $(BUILD)/test_endpoint_dsp_image $(BUILD)/test_identity $(BUILD)/test_discovery $(BUILD)/test_provision $(BUILD)/test_ota \
      $(BUILD)/chorus-endpoint-dsp-session $(BUILD)/opus_compare
 all: $(BINARIES)
 
@@ -330,6 +330,20 @@ $(BUILD)/test_discovery: $(BUILD)/test_%: $(LIB_OBJ) $(TEST_SUPPORT_OBJ) \
 # -fwrapv: dr_flac's 32-bit prediction wraps on a damaged frame, before the CRC
 # refuses it, which C leaves undefined for a signed int (third_party/README.md).
 # The image compiles it with the same flag (main/CMakeLists.txt).
+# The sound chain's suite once more, on a library compiled with the bounds the
+# image has: main/CMakeLists.txt lowers them, and they are read from there. Every
+# object of it is compiled apart, since a bound is the size of a structure.
+IMAGE_BOUNDS := $(shell grep -o 'CHORUS_DSP_[A-Z_]*=[0-9]*u' $(FW)/main/CMakeLists.txt)
+IMAGE_OBJ := $(patsubst $(OBJ)/%,$(OBJ)/image/%,$(LIB_OBJ) $(TEST_SUPPORT_OBJ) $(OBJ)/tests/test_endpoint_dsp.o)
+
+$(OBJ)/image/%.o: $(FW)/%.c $(FW)/main/CMakeLists.txt | $(STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(addprefix -D,$(IMAGE_BOUNDS)) $(DEPFLAGS) -I$(FW)/check -I$(FW)/tests -c -o $@ $<
+
+$(BUILD)/test_endpoint_dsp_image: $(IMAGE_OBJ) $(PSA_LIB) $(VENDOR_OBJ) | $(BUILD)
+	$(if $(filter 2,$(words $(IMAGE_BOUNDS))),,$(error firmware/main/CMakeLists.txt names no two bounds of the sound chain))
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
+
 $(BUILD)/vendor/dr_flac.o: $(THIRD_PARTY)/dr_flac/dr_flac.c $(THIRD_PARTY)/dr_flac/dr_flac.h | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CC) $(VENDOR_CFLAGS) -fwrapv $(DEPFLAGS) $(DRFLAC_DEFS) -c -o $@ $<
@@ -461,9 +475,10 @@ dsp: $(BUILD)/test_dsp
 # (firmware/include/chorus/endpoint_dsp.h): the wire's sound and the sub knobs
 # as settings, when the chain is in the path, the gain inside it, the latency
 # in the device delay, bass management and the two-way at the LR4 levels, and
-# the limiter at the room's limit.
-endpoint-dsp: $(BUILD)/test_endpoint_dsp
+# the limiter at the room's limit. Then the same on the image's own bounds.
+endpoint-dsp: $(BUILD)/test_endpoint_dsp $(BUILD)/test_endpoint_dsp_image
 	$(BUILD)/test_endpoint_dsp
+	$(BUILD)/test_endpoint_dsp_image
 
 # Goal 12, done-when line C on the C endpoint: the real chorus-server, a bonded
 # 2.1 set and a two-way of real C sessions on loopback, their written frames
@@ -535,4 +550,4 @@ clean:
 # The headers each object read, recorded by its last compile (-MD -MP above).
 TEST_MAIN_OBJ := $(patsubst $(FW)/tests/%.c,$(OBJ)/tests/%.o,$(wildcard $(FW)/tests/*.c))
 -include $(patsubst %.o,%.d,$(sort $(LIB_OBJ) $(GATE_OBJ) $(SCAN_OBJ) $(OBJ)/check/main_endpoint_scan.o \
-	$(TEST_MAIN_OBJ) $(PSA_OBJ) $(VENDOR_OBJ)))
+	$(TEST_MAIN_OBJ) $(IMAGE_OBJ) $(PSA_OBJ) $(VENDOR_OBJ)))

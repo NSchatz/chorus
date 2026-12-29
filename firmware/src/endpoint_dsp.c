@@ -193,9 +193,13 @@ uint32_t chorus_endpoint_dsp_latency_frames(const chorus_endpoint_dsp_t *d)
     return d->engaged ? chorus_dsp_chain_latency_frames(&d->chain) : 0u;
 }
 
-/* One slot, left-justified in 32 bits: the playout ring's own layout. */
-static int32_t read_slot(const uint8_t *s, uint8_t bytes)
+/* One slot, left-justified in 32 bits: the playout ring's own layout. Every
+ * board's slots are 24 bits today (endpoint.conf); the others take the loop. */
+static inline int32_t read_slot(const uint8_t *s, uint8_t bytes)
 {
+    if (bytes == 3) {
+        return (int32_t)((uint32_t)s[0] << 8 | (uint32_t)s[1] << 16 | (uint32_t)s[2] << 24);
+    }
     uint32_t v = 0;
     for (uint8_t i = 0; i < bytes; i++) {
         v |= (uint32_t)s[i] << (8u * (4u - bytes + i));
@@ -203,9 +207,15 @@ static int32_t read_slot(const uint8_t *s, uint8_t bytes)
     return (int32_t)v;
 }
 
-static void write_slot(int32_t value, uint8_t bytes, uint8_t *out)
+static inline void write_slot(int32_t value, uint8_t bytes, uint8_t *out)
 {
     uint32_t v = (uint32_t)value;
+    if (bytes == 3) {
+        out[0] = (uint8_t)(v >> 8);
+        out[1] = (uint8_t)(v >> 16);
+        out[2] = (uint8_t)(v >> 24);
+        return;
+    }
     for (uint8_t i = 0; i < bytes; i++) {
         out[i] = (uint8_t)(v >> (8u * (4u - bytes + i)));
     }
@@ -225,7 +235,8 @@ static int32_t from_float(float f)
     if (f >= 1.0f) {
         return INT32_MAX;
     }
-    return (int32_t)((double)f * 2147483648.0);
+    /* A power of two: exact in single precision, which the S3 has in hardware. */
+    return (int32_t)(f * 2147483648.0f);
 }
 
 void chorus_endpoint_dsp_process(chorus_endpoint_dsp_t *d, uint8_t *block, uint32_t frames,

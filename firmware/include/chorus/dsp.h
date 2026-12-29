@@ -39,13 +39,22 @@
 #define CHORUS_DSP_MIN_RATE_HZ 8000u
 #define CHORUS_DSP_MAX_RATE_HZ 384000u
 #define CHORUS_DSP_MAX_CHANNELS 8u
+/* A build may lower this bound and the look-ahead's to what its output stage has
+ * (firmware/main/CMakeLists.txt does): a chain that needs more is refused. */
+#ifndef CHORUS_DSP_MAX_OUTPUTS
 #define CHORUS_DSP_MAX_OUTPUTS 8u
+#endif
 /* One delay line's maximum: 50 ms at 96 kHz. */
 #define CHORUS_DSP_DELAY_MAX_FRAMES 4800u
 /* What a chain's outputs may hold between them: two lines at the maximum. */
 #define CHORUS_DSP_DELAY_POOL_FRAMES (2u * CHORUS_DSP_DELAY_MAX_FRAMES)
+/* Frames the chain's per-channel filters take at a time. Any value gives the
+ * same samples; this is the playout path's own call. */
+#define CHORUS_DSP_CHAIN_RUN_FRAMES 32u
 /* The longest look-ahead: 2 ms at 384 kHz. */
+#ifndef CHORUS_DSP_LIMITER_MAX_LOOKAHEAD
 #define CHORUS_DSP_LIMITER_MAX_LOOKAHEAD 768u
+#endif
 /* The chain's look-ahead, us. ASSUMED: 2 ms (docs/dsp.md). */
 #define CHORUS_DSP_LIMITER_LOOKAHEAD_US 2000u
 /* The chain's limiter release, ms. ASSUMED: 100 ms. */
@@ -370,7 +379,8 @@ typedef struct {
     uint32_t lookahead;
     chorus_dsp_limiter_t limiter;
     uint32_t outputs;
-    float frame[CHORUS_DSP_MAX_CHANNELS];
+    /* The input after stages 1 to 3, one run of frames at a time. */
+    float block[CHORUS_DSP_CHAIN_RUN_FRAMES * CHORUS_DSP_MAX_CHANNELS];
     float out[CHORUS_DSP_MAX_OUTPUTS];
 } chorus_dsp_chain_t;
 

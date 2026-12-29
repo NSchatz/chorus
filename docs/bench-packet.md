@@ -281,7 +281,7 @@ the S3), both decodes matching their references, `console_stack_free_bytes` abov
 differently, which the tolerance allows); a pull request `bench/<date>-embedded5-decode-cost`
 opens. The run takes under a minute after the console answers. Nothing is graded against a bound:
 the figures feed the playout and DSP budgets. If the reply is `error dsp-cost
-reason=chain-failed detail="no memory for a 72680 byte chain"`, the board has not the internal RAM
+reason=chain-failed detail="no memory for a ... byte chain"`, the board has not the internal RAM
 for a second chain beside the playout path's; the report is FAIL with that line, and the decode
 figures are still in it. What changes: goal 6's host-only decode cost gets its S3 counterpart and
 the DSP chain gets its first figure anywhere on the chip, so a headroom claim for the chain can

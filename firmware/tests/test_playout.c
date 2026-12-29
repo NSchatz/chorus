@@ -481,6 +481,91 @@ static void test_hook_and_error(void)
                  st.starved_frames);
 }
 
+/* A wire sample left-justified in 32 bits, worked out here from the format's
+ * definition rather than by the unit. */
+static int32_t left_justified(uint8_t format, const uint8_t *s)
+{
+    if (format == CHORUS_FMT_PCM_F32LE) {
+        float f;
+        memcpy(&f, s, sizeof(f));
+        double scaled = (double)f * 2147483648.0;
+        if (!(scaled > -2147483648.0)) {
+            return INT32_MIN;
+        }
+        return (scaled >= 2147483648.0) ? INT32_MAX : (int32_t)scaled;
+    }
+    uint32_t bytes = (uint32_t)chorus_sample_format_bytes(format), v = 0;
+    for (uint32_t i = 0; i < bytes; i++) {
+        v |= (uint32_t)s[i] << (8u * (4u - bytes + i));
+    }
+    return (int32_t)v;
+}
+
+/* Every wire format, mono and stereo, into every slot width, over a ring whose
+ * end falls inside a chunk: each byte that is played is the wire sample's. */
+static void test_formats_across_the_ring_end(void)
+{
+    chorus_section("every format into every slot width, across the ring's end");
+    enum {
+        FRAMES = 23,
+        CAPACITY = 64,
+        CHUNKS = 40
+    };
+    static const struct {
+        uint8_t format;
+        const char *name;
+    } formats[] = {{CHORUS_FMT_PCM_S16LE, "s16le"},
+                   {CHORUS_FMT_PCM_S24LE, "s24le"},
+                   {CHORUS_FMT_PCM_F32LE, "f32le"}};
+    static const float edges[] = {0.0f, -0.0f, 1.0f, -1.0f, 2.0f, -2.0f, 0.99999994f, INFINITY};
+    for (size_t k = 0; k < sizeof(formats) / sizeof(formats[0]); k++) {
+        uint8_t format = formats[k].format;
+        size_t in_bytes = chorus_sample_format_bytes(format);
+        for (uint16_t channels = 1; channels <= 2; channels++) {
+            for (uint8_t bytes = 2; bytes <= 4; bytes++) {
+                chorus_playout_config_t config = make_config();
+                config.capacity_frames = CAPACITY;
+                config.out_sample_bytes = bytes;
+                static uint8_t ring[CAPACITY * 2 * 4];
+                static chorus_playout_t p;
+                (void)chorus_playout_init(&p, &config, ring, chunk_storage, fake_clock);
+                p.acquired = 1; /* the conversion, apart from the loop */
+                uint32_t wrong = 0, played = 0;
+                for (uint32_t n = 0; n < CHUNKS; n++) {
+                    uint8_t pcm[FRAMES * 2 * 4], out[FRAMES * 2 * 4];
+                    for (uint32_t i = 0; i < (uint32_t)FRAMES * channels; i++) {
+                        if (format == CHORUS_FMT_PCM_F32LE) {
+                            float f =
+                                (i < 8u) ? edges[i] : (float)(int32_t)(lcg() << 1) / 2147483648.0f;
+                            memcpy(pcm + i * in_bytes, &f, sizeof(f));
+                        } else {
+                            for (size_t b = 0; b < in_bytes; b++) {
+                                pcm[i * in_bytes + b] = (uint8_t)(lcg() >> 16);
+                            }
+                        }
+                    }
+                    if (chorus_playout_offer(&p, 1000000000ull + n * 1000000ull, n + 1u, format,
+                                             channels, RATE, pcm,
+                                             FRAMES) != CHORUS_PLAYOUT_QUEUED) {
+                        break;
+                    }
+                    played += chorus_playout_fill(&p, out, FRAMES);
+                    for (uint32_t i = 0; i < 2u * FRAMES; i++) {
+                        uint32_t from = (channels == 1) ? i / 2u : i;
+                        uint32_t v = (uint32_t)left_justified(format, pcm + from * in_bytes);
+                        for (uint8_t b = 0; b < bytes; b++) {
+                            wrong += out[i * bytes + b] != (uint8_t)(v >> (8u * (4u - bytes + b)));
+                        }
+                    }
+                }
+                chorus_check(wrong == 0 && played == (uint32_t)CHUNKS * FRAMES,
+                             "%s, %s, %u-byte slots: %u frames, %u bytes wrong", formats[k].name,
+                             (channels == 1) ? "mono" : "stereo", bytes, played, wrong);
+            }
+        }
+    }
+}
+
 static void test_buffer_rules(void)
 {
     chorus_section("the jitter buffer: late, duplicate, overflow, refused, underrun");
@@ -764,6 +849,7 @@ int main(void)
     test_sync_conf();
     test_hook_and_error();
     test_buffer_rules();
+    test_formats_across_the_ring_end();
     test_modelled_runs();
     test_marker_and_fifo();
     return chorus_test_report("test_playout");
