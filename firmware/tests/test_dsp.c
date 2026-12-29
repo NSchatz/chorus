@@ -1001,6 +1001,7 @@ static void test_a_run_is_its_frames(void)
         s.loudness = true;
         s.night = true;
         s.speech = true;
+        s.room_eq_enabled = true;
         s.eq_count = 2;
         s.eq[0] = (chorus_dsp_eq_filter_t){60, -600, 2000};
         s.eq[1] = (chorus_dsp_eq_filter_t){200, 300, 1000};
