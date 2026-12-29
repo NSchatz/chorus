@@ -1,7 +1,8 @@
 # 0347: the Rust sound chain ends a filter's decay at 1e-30, and the C chain does not; the shared fixtures hold the two to each other down to 1e-12
 
-- Status: proposed (2026-12-29). It asks for an exception to conventions rule 9, so it waits for the
-  owner
+- Status: accepted, 2026-12-29
+- Decided by: the owner, who was asked and accepted this as an exception to conventions rule 9,
+  over giving the C chain the same step
 - Recorded by: the pull request that adds it
 - Implemented in: `crates/dsp/src/chain.rs` (`Chain::settle`, `SETTLE_EVERY`),
   `crates/dsp/src/biquad.rs` (`SETTLED`), `crossover.rs`, `compressor.rs`;
@@ -24,7 +25,8 @@ emulator) for a gain nobody has shown.
 
 ADR 0082 says both cores run the same operations in the same order, and conventions rule 9 says a
 behaviour change changes a fixture and never a constant in one language only. This change adds a
-constant to the Rust core only.
+constant to the Rust core only. The owner accepted that exception for this one step; the rule stands
+for everything else.
 
 ## Decision
 
@@ -48,8 +50,9 @@ constant to the Rust core only.
 ## Not chosen
 
 - **The same step in the C chain.** It would keep the two identical, and it is written and tested (it
-  adds 12 to 15 instructions per frame in the emulator). It is the way to go if the owner prefers one
-  algorithm without an exception: then point 3 falls and the fixture's tolerance can go to zero.
+  adds 12 to 15 instructions per frame in the emulator). The owner chose the
+  recorded difference instead. If a chip is ever shown to be slow on these numbers, this is the way
+  back to one algorithm: point 3 then falls.
 - **Telling the processor to treat subnormals as zero.** It has the same effect and needs `unsafe`
   code for every kind of processor, in a crate that forbids it.
 - **Adding a tiny constant or noise to the input.** It changes the output of a flat chain, which is
