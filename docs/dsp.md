@@ -109,8 +109,12 @@ setting changes nothing. A new stream (rate or channel map) or new endpoint conf
 new chain.
 
 Fixed maximums (both languages): 8 stream channels, 8 outputs, 4800 delay frames per output and
-9600 for all outputs together, a 768-frame look-ahead. A `chorus_dsp_chain_t` is 72872 bytes (goal 13's mix rows and ambient filters included),
-one static object; nothing on the audio path allocates.
+9600 for all outputs together, a 768-frame look-ahead. A `chorus_dsp_chain_t` with that room
+is about 74 KB, one object; nothing on the audio path allocates. The ESP32-S3's image is built with
+less room, for what its two I2S slots play: 2 outputs and a 192-frame look-ahead (2 ms at 96 kHz),
+set in `firmware/main/CMakeLists.txt`. Its whole sound object is then 47,392 bytes instead of
+76,024, and a chain that needs more outputs or a higher rate is refused there.
+`make -C firmware endpoint-dsp` runs the object's suite with both.
 
 ## The theater maps (goal 13)
 

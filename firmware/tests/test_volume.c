@@ -75,6 +75,38 @@ static int32_t expect(int32_t value, uint32_t g)
     return (int32_t)((int64_t)value * (int64_t)g / (int64_t)CHORUS_VOLUME_UNITY);
 }
 
+/* Every slot width has a loop of its own: each holds to the product, over
+ * samples of every size and sign and over the whole range of gains. */
+static void test_every_width_is_the_product(void)
+{
+    chorus_section("a scaled sample is the product, in each slot width's own loop");
+    enum {
+        SAMPLES = 2 * 64
+    };
+    for (uint8_t bytes = 2; bytes <= 4; bytes++) {
+        uint32_t seed = 7, wrong = 0, count = 0;
+        for (uint32_t thousandths = 1; thousandths < 1000; thousandths++) {
+            chorus_volume_t v;
+            chorus_volume_init(&v, 1000);
+            chorus_volume_set(&v, 1000, thousandths, 0, RATE);
+            uint8_t pcm[SAMPLES * 4];
+            int32_t want[SAMPLES];
+            for (int i = 0; i < SAMPLES; i++) {
+                seed = seed * 1664525u + 1013904223u;
+                /* A sample of the slot's width, from a few bits to all of them. */
+                put_slot(pcm + (size_t)i * bytes, bytes, (int32_t)seed / (1 << (seed >> 8) % 24u));
+                want[i] = expect(slot(pcm + (size_t)i * bytes, bytes), q(thousandths));
+            }
+            chorus_volume_apply(&v, pcm, SAMPLES / 2, 2, bytes);
+            for (int i = 0; i < SAMPLES; i++, count++) {
+                wrong += slot(pcm + (size_t)i * bytes, bytes) != want[i];
+            }
+        }
+        chorus_check(wrong == 0, "%u-byte slots: %u of %u samples differ from the product", bytes,
+                     wrong, count);
+    }
+}
+
 /* The ramp's closed form at frame k of N, from `from` to `to`. */
 static uint32_t closed_form(uint32_t from, uint32_t to, uint64_t k, uint64_t n)
 {
@@ -612,6 +644,7 @@ int main(void)
     }
     test_conversion_and_parse();
     test_startup_and_clamps();
+    test_every_width_is_the_product();
     test_ramp();
     test_mute();
     test_playout_path();

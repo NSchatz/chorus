@@ -280,11 +280,11 @@ void app_main(void)
     /* The sound chain (goal 12, chorus/endpoint_dsp.h), configured from
      * endpoint.conf's two-way and from each `sound` and stream_format the
      * session hands the playout path; out of the path until a `sound` arrives
-     * or the two-way is on. It is one object of about 73 KB (the chain alone
-     * is 72680 bytes) and nothing on the audio path allocates, but as a static
-     * it does not fit the linker's static DRAM region beside the rest of the
-     * image (it overflowed dram0_0_seg by 38256 bytes), so it is taken from
-     * the internal heap once, here at boot, as the jitter buffer is
+     * or the two-way is on. It is one object of 47,392 bytes with this
+     * image's bounds (CMakeLists.txt) and nothing on the audio path allocates.
+     * At the library's bounds it did not fit the linker's static DRAM region
+     * beside the rest of the image (dram0_0_seg, over by 38256 bytes), so it is
+     * taken from the internal heap once, here at boot, as the jitter buffer is
      * (esp_playout.c), never from external RAM (firmware/endpoint-units.conf
      * rule 3). Without the RAM the endpoint plays as before goal 12, with the
      * room's gain, and says so. The subwoofer's level and phase knobs reach

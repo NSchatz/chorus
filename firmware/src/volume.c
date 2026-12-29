@@ -120,23 +120,40 @@ void chorus_volume_skip(chorus_volume_t *v, uint64_t frames)
         (v->to_q16 > v->from_q16) ? v->from_q16 + (uint32_t)moved : v->from_q16 - (uint32_t)moved;
 }
 
-/* One signed little-endian sample of `bytes` bytes, scaled by `g` (Q16) and
- * truncated toward zero. The magnitude never grows (g is at most unity), so
- * the result always fits the slot it came from. */
-static void scale_sample(uint8_t *s, uint8_t bytes, uint32_t g)
+/* `count` signed little-endian samples of `bytes` bytes, each scaled by `g`
+ * (Q16) and truncated toward zero. The magnitude never grows (g is at most
+ * unity), so the result always fits the slot it came from. Each width has its
+ * own loop, so no sample pays for a width it does not have; the sample is read
+ * into the top of 32 bits and brought down with its sign. */
+static void scale_samples(uint8_t *s, size_t count, uint8_t bytes, uint32_t g)
 {
-    uint32_t raw = 0;
-    for (uint8_t i = 0; i < bytes; i++) {
-        raw |= (uint32_t)s[i] << (8u * i);
-    }
-    int64_t value = (int64_t)raw;
-    if ((raw >> (8u * bytes - 1u)) & 1u) {
-        value -= (int64_t)1 << (8u * bytes);
-    }
-    int64_t scaled = value * (int64_t)g / (int64_t)CHORUS_VOLUME_UNITY;
-    uint64_t out = (uint64_t)scaled;
-    for (uint8_t i = 0; i < bytes; i++) {
-        s[i] = (uint8_t)(out >> (8u * i));
+    int32_t gain = (int32_t)g;
+    if (bytes == 3) {
+        for (; count > 0; count--, s += 3) {
+            int32_t v =
+                (int32_t)((uint32_t)s[0] << 8 | (uint32_t)s[1] << 16 | (uint32_t)s[2] << 24) / 256;
+            uint32_t out = (uint32_t)((int64_t)v * gain / (int64_t)CHORUS_VOLUME_UNITY);
+            s[0] = (uint8_t)out;
+            s[1] = (uint8_t)(out >> 8);
+            s[2] = (uint8_t)(out >> 16);
+        }
+    } else if (bytes == 2) {
+        for (; count > 0; count--, s += 2) {
+            int32_t v = (int32_t)((uint32_t)s[0] << 16 | (uint32_t)s[1] << 24) / 65536;
+            uint32_t out = (uint32_t)((int64_t)v * gain / (int64_t)CHORUS_VOLUME_UNITY);
+            s[0] = (uint8_t)out;
+            s[1] = (uint8_t)(out >> 8);
+        }
+    } else {
+        for (; count > 0; count--, s += 4) {
+            int32_t v = (int32_t)((uint32_t)s[0] | (uint32_t)s[1] << 8 | (uint32_t)s[2] << 16 |
+                                  (uint32_t)s[3] << 24);
+            uint32_t out = (uint32_t)((int64_t)v * gain / (int64_t)CHORUS_VOLUME_UNITY);
+            s[0] = (uint8_t)out;
+            s[1] = (uint8_t)(out >> 8);
+            s[2] = (uint8_t)(out >> 16);
+            s[3] = (uint8_t)(out >> 24);
+        }
     }
 }
 
@@ -155,18 +172,13 @@ void chorus_volume_apply(chorus_volume_t *v, uint8_t *pcm, uint32_t frames, uint
             memset(pcm, 0, (size_t)frames * frame_bytes);
             return;
         }
-        for (size_t at = 0; at < (size_t)frames * channels; at++) {
-            scale_sample(pcm + at * sample_bytes, sample_bytes, g);
-        }
+        scale_samples(pcm, (size_t)frames * channels, sample_bytes, g);
         return;
     }
     for (uint32_t f = 0; f < frames; f++) {
         uint32_t g = chorus_volume_applied_q16(v);
         if (g < CHORUS_VOLUME_UNITY) {
-            uint8_t *frame = pcm + (size_t)f * frame_bytes;
-            for (uint8_t ch = 0; ch < channels; ch++) {
-                scale_sample(frame + (size_t)ch * sample_bytes, sample_bytes, g);
-            }
+            scale_samples(pcm + (size_t)f * frame_bytes, channels, sample_bytes, g);
         }
         step_one(v);
     }

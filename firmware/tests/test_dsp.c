@@ -977,6 +977,61 @@ static void test_gain_change_keeps_state(void)
                  "the bass shelf's state survives a bass change (z1 %g)", (double)z1);
 }
 
+/* The per-channel filters run over a run of frames at a time. Handed one frame
+ * at a time, no run is longer than a frame and every stage goes frame by
+ * frame, so the two have to be the same bits, whatever lengths a run is cut
+ * to. Everything on, and an LFE channel that passes the filters by. */
+static void test_a_run_is_its_frames(void)
+{
+    chorus_section("a chain gives the same bits however its frames are handed to it");
+    enum {
+        FRAMES = 4096
+    };
+    static const uint8_t maps[2][6] = {{1, 2}, {1, 2, 3, 4, 5, 6}};
+    static const uint32_t cuts[] = {CHORUS_DSP_CHAIN_RUN_FRAMES, CHORUS_DSP_CHAIN_RUN_FRAMES - 1u,
+                                    CHORUS_DSP_CHAIN_RUN_FRAMES + 1u, 240u, FRAMES};
+    for (int layout = 0; layout < 2; layout++) {
+        uint32_t n = (layout == 0) ? 2u : 6u;
+        chorus_dsp_sound_t s;
+        chorus_dsp_endpoint_t e;
+        chorus_dsp_sound_default(&s);
+        chorus_dsp_endpoint_default(&e);
+        s.bass_db = 6;
+        s.treble_db = -4;
+        s.loudness = true;
+        s.night = true;
+        s.speech = true;
+        s.eq_count = 2;
+        s.eq[0] = (chorus_dsp_eq_filter_t){60, -600, 2000};
+        s.eq[1] = (chorus_dsp_eq_filter_t){200, 300, 1000};
+        uint32_t seed = 3;
+        for (uint32_t i = 0; i < FRAMES * n; i++) {
+            seed = seed * 1664525u + 1013904223u;
+            interleaved_in[i] = (float)(int32_t)seed / 2147483648.0f;
+        }
+        chorus_dsp_chain_t *c = &chain_under_test;
+        uint32_t outputs = 0;
+        for (size_t k = 0; k <= sizeof(cuts) / sizeof(cuts[0]); k++) {
+            uint32_t cut = (k == 0) ? 1u : cuts[k - 1];
+            float *out = (k == 0) ? first_run : interleaved_out;
+            if (chorus_dsp_chain_init(c, &s, &e, maps[layout], n, 48000, NULL) != CHORUS_DSP_OK) {
+                chorus_check(0, "the chain initialises");
+                return;
+            }
+            outputs = chorus_dsp_chain_out_channels(c);
+            for (uint32_t at = 0; at < FRAMES; at += cut) {
+                uint32_t len = (FRAMES - at < cut) ? FRAMES - at : cut;
+                chorus_dsp_chain_process(c, &interleaved_in[at * n], &out[at * outputs], len, 0.3f,
+                                         0.8f);
+            }
+            if (k > 0) {
+                chorus_check(memcmp(first_run, out, FRAMES * outputs * sizeof(float)) == 0,
+                             "%u channels, %u frames at a time: the bits of one at a time", n, cut);
+            }
+        }
+    }
+}
+
 /* The gain's rule with nothing skipped: every kept frame looked at on every
  * frame, oldest first. `required[0]` is the oldest. */
 #define SEARCHED_MAX 98u
@@ -1102,6 +1157,7 @@ int main(void)
     run_fixtures();
     test_refusals();
     test_gain_change_keeps_state();
+    test_a_run_is_its_frames();
     test_limiter_skips_only_idle_windows();
     test_room_eq_bounds_match_the_wire();
     return chorus_test_report("test_dsp");
