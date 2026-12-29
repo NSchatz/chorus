@@ -31,7 +31,7 @@ constant to the Rust core only.
 1. **The Rust chain looks every 256 frames for a decay that is over.** A filter whose two states are
    both under 1e-30 is set to zero, and so is the night compressor's smoothed gain (in dB). 1e-30 is
    600 dB below full scale and still a normal `f32`. ASSUMED. The first version said 1e-20, and
-   that can be heard by a 24-bit slot: with eight 20 Hz filters in a row at 352.8 kHz and above the
+   that can move a 24-bit sample: with eight 20 Hz filters in a row at 352.8 kHz and above the
    first is over while the last still plays (up to 2e-6 apart at 384 kHz and Q 10).
 2. **The frames are counted over the stream, not per call**, so the output does not depend on the
    block size. The shared fixtures' readers hold that bit for bit, and a version that looked once per
