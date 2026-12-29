@@ -47,7 +47,8 @@ fixture says so and allows for it).
    linear ramp that reaches it as it plays; then the output is clamped to the ceiling. So no
    sample ever exceeds the ceiling, and input that never exceeds it comes out delayed, bit for
    bit. The release runs on the distance below unity as its own state and snaps to exactly 1.0
-   below 1e-6, so a chain that has limited becomes bit-exact again.
+   below 1e-6, so a chain that has limited becomes bit-exact again. While no kept frame needs a
+   gain below 1, no ramp can pull the gain down, and neither core looks through them.
 5. **Night compressor** (`compressor`, `chorus_dsp_compressor_*`): feed-forward, the detector in the
    log domain after the gain computer (Giannoulis, Massberg and Reiss 2012's recommendation), the
    soft-knee static curve, attack and release smoothing of the computed gain with

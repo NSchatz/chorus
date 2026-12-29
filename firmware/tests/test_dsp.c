@@ -977,6 +977,93 @@ static void test_gain_change_keeps_state(void)
                  "the bass shelf's state survives a bass change (z1 %g)", (double)z1);
 }
 
+/* The gain's rule with nothing skipped: every kept frame looked at on every
+ * frame, oldest first. `required[0]` is the oldest. */
+#define SEARCHED_MAX 98u
+static struct {
+    float required[SEARCHED_MAX];
+    float gain;
+    float gap;
+} searched;
+
+static void searched_reset(void)
+{
+    for (uint32_t d = 0; d < SEARCHED_MAX; d++) {
+        searched.required[d] = 1.0f;
+    }
+    searched.gain = 1.0f;
+    searched.gap = 0.0f;
+}
+
+static float searched_gain(const float *frame, float ceiling, uint32_t len, float release)
+{
+    float a = fabsf(frame[0]), b = fabsf(frame[1]);
+    float peak = (a > 0.0f) ? a : 0.0f;
+    peak = (b > peak) ? b : peak;
+    memmove(&searched.required[0], &searched.required[1], (len - 1u) * sizeof(float));
+    searched.required[len - 1u] = (peak > ceiling) ? ceiling / peak : 1.0f;
+    float gap = searched.gap * release;
+    if (gap < CHORUS_DSP_LIMITER_RELEASE_SNAP) {
+        gap = 0.0f;
+    }
+    float released = 1.0f - gap;
+    float g = (searched.required[0] < released) ? searched.required[0] : released;
+    for (uint32_t d = 1; d < len; d++) {
+        if (searched.required[d] < searched.gain) {
+            float step = 1.0f / ((float)d + 1.0f);
+            float term = searched.gain + (searched.required[d] - searched.gain) * step;
+            g = (term < g) ? term : g;
+        }
+    }
+    searched.gap = (g < released) ? 1.0f - g : gap;
+    searched.gain = g;
+    return g;
+}
+
+/* The window is searched only while a kept frame is over the ceiling: the gain
+ * is the bits of a search on every frame. The same signal as
+ * skipping_an_idle_window_changes_no_bit_of_the_gain in
+ * crates/dsp/src/limiter.rs. */
+static void test_limiter_skips_only_idle_windows(void)
+{
+    chorus_section("a limiter that skips an idle window has the gain of one that never does");
+    static const uint32_t lookaheads[] = {0, 1, 2, 7, 8, 9, 96, 97};
+    chorus_dsp_limiter_t *l = &limiter_under_test;
+    for (size_t i = 0; i < sizeof(lookaheads) / sizeof(lookaheads[0]); i++) {
+        uint32_t la = lookaheads[i], seed = 1, reduced = 0, idle = 0, wrong = 0;
+        chorus_dsp_limiter_init(l, 2, la, 5.0, 48000.0);
+        searched_reset();
+        for (uint32_t n = 0; n < 20000; n++) {
+            if (n == 15000) {
+                chorus_dsp_limiter_reset(l);
+                searched_reset();
+            }
+            float ceiling = (n < 12000) ? 0.5f : 0.25f;
+            chorus_dsp_limiter_set_ceiling(l, ceiling);
+            seed = seed * 1664525u + 1013904223u;
+            float noise = (float)(seed >> 16) / 65536.0f;
+            float frame[2] = {noise * 0.2f, -noise * 0.25f};
+            if (n >= 5000 && n < 6000) {
+                frame[1] *= 12.0f;
+            } else if (n == 9000) {
+                frame[0] = INFINITY;
+            } else if (n == 9500) {
+                frame[0] = NAN;
+            } else if (n % 997 == 0 || n % 1091 == 0) {
+                frame[0] = 0.5f + noise;
+            }
+            float want = searched_gain(frame, ceiling, la + 1u, l->release);
+            chorus_dsp_limiter_process_frame(l, frame);
+            wrong += memcmp(&l->gain, &want, sizeof(float)) != 0;
+            reduced += want < 1.0f;
+            idle += l->unity_frames == la + 1u;
+        }
+        chorus_check(wrong == 0 && reduced > 1000 && idle > 1000,
+                     "look-ahead %u: every gain is the same bits (%u reduced, %u frames idle)", la,
+                     reduced, idle);
+    }
+}
+
 /* THE room-correction bounds exist twice in C: the library's
  * CHORUS_DSP_ROOM_EQ_* (what the chain designs) and the wire codec's
  * CHORUS_V2_SOUND_EQ_* (what a `sound` message may carry). Equal, or a filter
@@ -1015,6 +1102,7 @@ int main(void)
     run_fixtures();
     test_refusals();
     test_gain_change_keeps_state();
+    test_limiter_skips_only_idle_windows();
     test_room_eq_bounds_match_the_wire();
     return chorus_test_report("test_dsp");
 }
