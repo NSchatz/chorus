@@ -31,9 +31,9 @@ compiler   rustc 1.98.1, the release profile
 | signal and settings | before | after | ratio of medians |
 |---|---|---|---|
 | stereo, flat, never over the ceiling | 11,101 (10,108 to 11,860) | 3,382 (2,728 to 3,642) | 3.28 |
-| stereo, 8 EQ bands, never over the ceiling | 15,609 (14,268 to 16,210) | 8,325 (5,427 to 8,774) | 1.88 |
-| stereo, night mode | 19,323 (19,083 to 20,124) | 11,668 (8,201 to 12,172) | 1.66 |
-| 5.1 to stereo, 8 EQ bands | 24,675 (20,973 to 26,263) | 16,810 (10,914 to 17,659) | 1.47 |
+| stereo, 8 EQ bands with bass, treble and loudness, never over the ceiling | 15,609 (14,268 to 16,210) | 8,325 (5,427 to 8,774) | 1.88 |
+| stereo, the same with night mode and speech | 19,323 (19,083 to 20,124) | 11,668 (8,201 to 12,172) | 1.66 |
+| 5.1 to stereo, 8 EQ bands with bass, treble and loudness | 24,675 (20,973 to 26,263) | 16,810 (10,914 to 17,659) | 1.47 |
 
 ## The C core, in the emulator
 

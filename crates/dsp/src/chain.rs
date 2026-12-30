@@ -235,6 +235,9 @@ enum Source {
     Ambient(usize, usize),
 }
 
+/// Frames between two looks for a decay that is over: about 5 ms at 48 kHz.
+const SETTLE_EVERY: u32 = 256;
+
 /// The running chain. See the module for the order.
 #[derive(Clone, Debug)]
 pub struct Chain {
@@ -263,6 +266,9 @@ pub struct Chain {
     two_way: Option<(Lr4, [f32; 2])>,
     delays: Vec<Delay>,
     limiter: Limiter,
+    /// Frames until the next [`Chain::settle`]: counted over the stream and
+    /// not over a call, so the output does not depend on the block size.
+    until_settle: u32,
     frame: Vec<f32>,
     out: Vec<f32>,
 }
@@ -331,6 +337,7 @@ impl Chain {
             two_way: None,
             delays: Vec::new(),
             limiter: Limiter::new(0, lookahead, limiter::DEFAULT_RELEASE_MS, rate)?,
+            until_settle: SETTLE_EVERY,
             frame: vec![0.0; n],
             out: Vec::new(),
         };
@@ -807,15 +814,35 @@ impl Chain {
             // 10. Limiter.
             self.limiter.process_frame(&mut self.out);
             output[f * outs..(f + 1) * outs].copy_from_slice(&self.out);
+            self.until_settle -= 1;
+            if self.until_settle == 0 {
+                self.until_settle = SETTLE_EVERY;
+                self.settle();
+            }
         }
         Ok(frames)
+    }
+
+    /// Ends every recursion's inaudible decay ([`Biquad::settle`]).
+    fn settle(&mut self) {
+        let eq = self.eq.iter_mut().flatten();
+        let shelves = self.tone.iter_mut().chain(self.loud.iter_mut()).flatten();
+        eq.chain(shelves)
+            .chain(self.ambient.iter_mut())
+            .chain(std::iter::once(&mut self.speech))
+            .for_each(Biquad::settle);
+        self.bass.settle();
+        if let Some((split, _)) = &mut self.two_way {
+            split.settle();
+        }
+        self.night.settle();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{Driver, TwoWay};
+    use crate::settings::{Driver, RoomEqFilter, TwoWay};
 
     #[test]
     fn a_flat_chain_is_the_input_times_gain_delayed() {
@@ -837,6 +864,167 @@ mod tests {
         for i in 2 * lat..2000 {
             assert_eq!(out[i].to_bits(), (input[i - 2 * lat] * 0.7).to_bits());
         }
+    }
+
+    /// Four speakers that run every kind of recursion of the chain between
+    /// them (a subwoofer's own low-pass is the two-way's): a plain one, a
+    /// two-way, a front beside a subwoofer and a surround that is given the
+    /// ambience of a stereo stream. Room EQ, tone, loudness, speech
+    /// and night in each.
+    fn busy() -> Vec<(&'static str, Chain)> {
+        let plain = SoundSettings {
+            bass_db: 6,
+            treble_db: -4,
+            loudness: true,
+            night: true,
+            speech: true,
+            room_eq_enabled: true,
+            room_eq: vec![
+                RoomEqFilter {
+                    freq_hz: 45,
+                    gain_cdb: -600,
+                    q_milli: 4000,
+                },
+                RoomEqFilter {
+                    freq_hz: 200,
+                    gain_cdb: 300,
+                    q_milli: 1000,
+                },
+            ],
+            ..SoundSettings::default()
+        };
+        let front = SoundSettings {
+            role: position::FL,
+            sub_present: true,
+            ..plain.clone()
+        };
+        let surround = SoundSettings {
+            role: position::SR,
+            tv_upmix: crate::settings::TV_UPMIX_AMBIENT,
+            ..front.clone()
+        };
+        let one = EndpointDsp::default();
+        let two_way = EndpointDsp {
+            two_way: Some(TwoWay {
+                crossover_hz: 2000,
+                woofer: Driver::default(),
+                tweeter: Driver::default(),
+            }),
+            ..EndpointDsp::default()
+        };
+        [
+            ("plain", &plain, &one),
+            ("two-way", &plain, &two_way),
+            ("front", &front, &one),
+            ("surround", &surround, &one),
+        ]
+        .map(|(name, s, e)| (name, Chain::new(s, e, &[1, 2], 48000).unwrap()))
+        .into()
+    }
+
+    fn noise(frames: usize) -> Vec<f32> {
+        let mut seed = 1u32;
+        (0..2 * frames)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                seed as i32 as f32 / 2_147_483_648.0
+            })
+            .collect()
+    }
+
+    fn states(c: &Chain) -> Vec<f32> {
+        let shelves = c.tone.iter().chain(&c.loud).flatten();
+        let mut all: Vec<f32> =
+            c.eq.iter()
+                .flatten()
+                .chain(shelves)
+                .chain(&c.ambient)
+                .chain(std::iter::once(&c.speech))
+                .flat_map(Biquad::state)
+                .collect();
+        all.extend(c.bass.states());
+        all.extend(c.two_way.iter().flat_map(|(split, _)| split.states()));
+        all.push(c.night.smoothed_db());
+        all
+    }
+
+    /// Silence after music: every state is zero, and none is left in the
+    /// subnormal floats, where it would stay for good.
+    #[test]
+    fn silence_after_music_leaves_no_state_behind() {
+        for (name, mut c) in busy() {
+            let mut out = vec![0.0; 240 * c.out_channels()];
+            for block in noise(24_000).chunks(480) {
+                c.process(block, &mut out, 0.3, 0.8).unwrap();
+            }
+            // The night mode's release is the slow one: 500 ms from 10 to 90 %.
+            for _ in 0..200 * 20 {
+                c.process(&[0.0; 480], &mut out, 0.3, 0.8).unwrap();
+            }
+            let silence = states(&c);
+            assert!(silence.iter().all(|z| *z == 0.0), "{name}: {silence:?}");
+        }
+        // Each speaker does run the stage it is here for.
+        let mut chains = busy();
+        for (_, c) in &mut chains {
+            let mut out = vec![0.0; 240 * c.out_channels()];
+            c.process(&noise(240), &mut out, 0.3, 0.8).unwrap();
+        }
+        let ran = |states: &[f32]| states.iter().any(|z| *z != 0.0);
+        assert!(ran(&chains[0].1.eq[0][1].state()));
+        assert!(ran(&chains[1].1.two_way.as_ref().unwrap().0.states()));
+        assert!(ran(&chains[2].1.bass.states()));
+        assert!(ran(&chains[3].1.ambient[1].state()));
+    }
+
+    /// Plays `input` through a chain that ends its decays and through one that
+    /// never does: the two may not differ by a 24-bit sample, or by 1e-12.
+    fn ending_is_not_heard(name: &str, mut ends: Chain, input: &[f32]) {
+        let mut never_ends = ends.clone();
+        never_ends.until_settle = u32::MAX;
+        let len = input.len() / ends.map.len() * ends.out_channels();
+        let (mut ended, mut never) = (vec![0.0; len], vec![0.0; len]);
+        ends.process(input, &mut ended, 0.3, 0.8).unwrap();
+        never_ends.process(input, &mut never, 0.3, 0.8).unwrap();
+        let slot = |x: f32| (f64::from(x) * 8_388_608.0) as i32;
+        for (n, (a, b)) in ended.iter().zip(&never).enumerate() {
+            assert!((a - b).abs() <= 1e-12, "{name}, sample {n}: {a} and {b}");
+            assert_eq!(slot(*a), slot(*b), "{name}, sample {n}");
+        }
+    }
+
+    /// Music, silence and music again.
+    #[test]
+    fn ending_a_decay_moves_no_24_bit_sample() {
+        let mut input = noise(24_000);
+        input.resize(2 * 72_000, 0.0);
+        input.extend(noise(24_000));
+        for (name, c) in busy() {
+            ending_is_not_heard(name, c, &input);
+        }
+    }
+
+    /// The hard case for [`crate::biquad::SETTLED`]: eight filters at the
+    /// lowest corner and a high rate ring for seconds and one after another, so
+    /// the first is over while the last still plays. A limit of 1e-20 fails here.
+    #[test]
+    fn a_long_cascade_is_not_cut_short() {
+        let sound = SoundSettings {
+            room_eq_enabled: true,
+            room_eq: vec![
+                RoomEqFilter {
+                    freq_hz: 20,
+                    gain_cdb: 300,
+                    q_milli: 5000,
+                };
+                8
+            ],
+            ..SoundSettings::default()
+        };
+        let c = Chain::new(&sound, &EndpointDsp::default(), &[0], 352_800).unwrap();
+        let mut input: Vec<f32> = noise(88_200).iter().map(|x| x * 0.05).collect();
+        input.resize(352_800 * 9 / 2, 0.0);
+        ending_is_not_heard("a long cascade", c, &input);
     }
 
     #[test]

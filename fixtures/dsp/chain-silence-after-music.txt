@@ -1,0 +1,28 @@
+# Half a second of music and half a second of silence through room EQ,
+# tone, loudness, speech and night. The end is silence: at most 1e-12, 100 dB below the
+# last bit of a 24-bit slot. Below that the two cores are not held to each other:
+# crates/dsp ends a filter's decay at 1e-30, and firmware/src/dsp.c lets it run on
+# (docs/decisions/0347-a-filters-decay-ends-in-the-rust-chain-only.md).
+
+kind = chain
+source = docs/dsp.md
+read = 2026-12-29
+rate_hz = 48000
+channel_map = 1 2
+frames = 48000
+room_gain = 0.3
+limit_gain = 1
+bass_db = 4
+treble_db = -3
+loudness = 1
+night = 1
+speech = 1
+room_eq_enabled = 1
+room_eq = 120 -600 1000 250 200 1500
+input.0 = burst 55 0.6 0 24000
+input.1 = burst 2500 0.4 0 24000
+out_channels = 2
+samples_from = 47984
+samples_tolerance = 1e-12
+samples.0 = 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+samples.1 = 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0

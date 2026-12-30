@@ -1,0 +1,1 @@
+- A Linux speaker on an x86 processor no longer works hardest when its room is silent: with an equaliser, loudness or tone set, silence after music took up to twenty times the processor time of the music.

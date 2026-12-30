@@ -154,6 +154,13 @@ impl Compressor {
         self.smoothed_db
     }
 
+    /// Ends an inaudible release ([`crate::biquad::Biquad::settle`]).
+    pub fn settle(&mut self) {
+        if self.smoothed_db.abs() < crate::biquad::SETTLED {
+            self.smoothed_db = 0.0;
+        }
+    }
+
     /// One frame through the compressor, in place.
     pub fn process_frame(&mut self, frame: &mut [f32]) {
         let mut peak = FLOOR;

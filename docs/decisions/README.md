@@ -163,3 +163,4 @@ the number of the pull request that added it.
 | 0283 | [a pull request merges when an independent reviewer passes it and its CI run is green, through the merge queue](0283-a-merge-waits-for-its-pull-requests-ci.md) |
 | 0330 | [the control plane answers only a request addressed to this server by a name that can be its own: an address, a local name, a reverse proxy's name, or one given with `--control-host`](0330-the-control-plane-answers-to-its-own-names.md) |
 | 0336 | [the firmware's host suites run a second time under the address and undefined-behaviour sanitizers](0336-the-firmware-suites-run-under-the-sanitizers.md) |
+| 0347 | [the Rust sound chain ends a filter's decay at 1e-30, and the C chain does not; the shared fixtures hold the two to each other down to 1e-12](0347-a-filters-decay-ends-in-the-rust-chain-only.md) |

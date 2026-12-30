@@ -86,6 +86,18 @@ impl Lr4 {
         }
     }
 
+    /// Ends an inaudible decay ([`Biquad::settle`]).
+    pub fn settle(&mut self) {
+        let all = self.low.iter_mut().chain(self.high.iter_mut());
+        all.for_each(Biquad::settle);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn states(&self) -> Vec<f32> {
+        let all = self.low.iter().chain(&self.high);
+        all.flat_map(Biquad::state).collect()
+    }
+
     /// Clears the state.
     pub fn reset(&mut self) {
         for q in self.low.iter_mut().chain(self.high.iter_mut()) {
