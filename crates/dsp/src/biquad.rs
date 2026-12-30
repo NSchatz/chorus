@@ -277,7 +277,8 @@ impl Biquad {
         self.z2 = 0.0;
     }
 
-    /// Ends a decay nobody can hear: a state under [`SETTLED`] becomes zero.
+    /// Ends a decay nobody can hear: when both states are under [`SETTLED`]
+    /// they become zero.
     /// Left alone after the last sound, a recursion's state shrinks into the
     /// subnormal floats and stays there for good (each step rounds back to
     /// where it was), and an x86 processor takes a slow path for every

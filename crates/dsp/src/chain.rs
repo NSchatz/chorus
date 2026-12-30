@@ -866,9 +866,10 @@ mod tests {
         }
     }
 
-    /// Four speakers that run every recursion of the chain between them: a
-    /// plain one, a two-way, a front beside a subwoofer and a surround that is
-    /// given the ambience of a stereo stream. Room EQ, tone, loudness, speech
+    /// Four speakers that run every kind of recursion of the chain between
+    /// them (a subwoofer's own low-pass is the two-way's): a plain one, a
+    /// two-way, a front beside a subwoofer and a surround that is given the
+    /// ambience of a stereo stream. Room EQ, tone, loudness, speech
     /// and night in each.
     fn busy() -> Vec<(&'static str, Chain)> {
         let plain = SoundSettings {

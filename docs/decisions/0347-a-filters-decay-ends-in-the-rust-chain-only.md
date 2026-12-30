@@ -14,9 +14,10 @@
 A recursive filter that is given silence after music decays towards zero and never gets there. In
 `f32` its state shrinks into the subnormal numbers (below 1.2e-38) and stays at one of them for good,
 because each step rounds back to where it was. On the x86-64 host that was measured every operation
-on such a number takes a slow path: a chain with 8 EQ bands costs more than twenty times as much in
-silence as with music, from about two seconds after the music until the next sound. A Linux speaker
-on that kind of processor therefore works hardest when its room is silent.
+on such a number takes a slow path: a chain with 8 EQ bands, bass, treble and loudness costs
+more than twenty times as much in silence as with music, from about two seconds after the music
+until the next sound. A Linux speaker on that kind of processor therefore works hardest when its
+room is silent.
 
 The firmware's chain has the same states. The ESP32-S3's processor family handles subnormals in
 hardware, by its vendor's instruction set summary, and no slow path is documented for it. Ending the
