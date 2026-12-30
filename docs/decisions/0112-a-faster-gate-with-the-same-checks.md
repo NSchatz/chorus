@@ -276,3 +276,12 @@ Measured on the pull request's own run, 50988917744, green: `endpoint` 212 s, `a
 that much). The run took 14 min 22 s, no less than before, because the parts waited up to 2 min 26 s
 for a runner while other pull requests' full gates held them. Its longest chain, `checks`, `emulator`
 and `verdict`, is 12 min 35 s of work. One run is one sample.
+
+## Note, 2026-12-29: one crate of chorus's own is optimised in test builds
+
+The owner allowed it for `chorus-decode` alone (#349); the choice for the other crates, under "Not
+done here", stays open. `gapless_across_a_rate_change_keeps_every_frame` plays through the
+resampler in real time. Unoptimised, that took 0.60 to 0.66 s for 0.68 s of audio on the
+development host, so a slower runner played gaps (run 52628827750); optimised it takes 6 ms. The
+crate decodes and resamples; the server's own code, whose scheduling the determinism step looks
+at, is compiled as before.

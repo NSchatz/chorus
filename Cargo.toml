@@ -53,8 +53,15 @@ todo = "warn"
 # optimised in debug and test builds too (goal 13, the tv-path ADR): the TV
 # relay's end-to-end tests seal and open about 3000 ChaCha20-Poly1305
 # datagrams a second, which an unoptimised build cannot keep up with on a
-# shared host. chorus's own crates stay at the debug level.
+# shared host. chorus's own crates stay at the debug level, but for the one below.
 [profile.dev.package."*"]
+opt-level = 2
+
+# One crate of chorus's own as well: `crates/server/tests/media_player.rs` plays through the
+# resampler in real time, and unoptimised its four-at-a-time sums take about as long as the
+# audio they make (0.60 to 0.66 s for 0.68 s here; 6 ms optimised). A runner a little slower
+# plays gaps. Overflow checks and debug assertions stay on: they do not follow the level.
+[profile.dev.package.chorus-decode]
 opt-level = 2
 
 # Debug and test builds carry line tables, not full debug info (docs/decisions/0112-a-faster-gate-with-the-same-checks.md).
